@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Drupal\beantragt_schema\Controller;
 
 use Drupal\beantragt_schema\Entity\FormSchemaInterface;
+use Drupal\beantragt_schema\Service\PublicFieldContract;
 use Drupal\beantragt_schema\Service\PublicFieldDefault;
 use Drupal\beantragt_schema\Trait\PublicApiFloodTrait;
 use Drupal\Core\Cache\CacheableJsonResponse;
@@ -62,23 +63,6 @@ final class PublicFormApiController extends ControllerBase {
    * Max localized text length projected publicly.
    */
   private const MAX_PUBLIC_I18N_TEXT_LENGTH = 5000;
-
-  /**
-   * Field types exposed by the public form contract.
-   */
-  private const PUBLIC_FIELD_TYPES = [
-    'text',
-    'textarea',
-    'email',
-    'tel',
-    'number',
-    'date',
-    'select',
-    'radio',
-    'checkbox',
-    'address',
-    'file',
-  ];
 
   /**
    * Public field types that may expose canonical options.
@@ -706,6 +690,9 @@ final class PublicFormApiController extends ControllerBase {
     if (!is_array($sections) || !array_is_list($sections)) {
       return [];
     }
+    // Conditions may depend on a field in any section, so the lookup covers
+    // the whole form. Submission resolves dependencies with the same lookup.
+    $public_field_ids = PublicFieldContract::publicFieldIds($sections);
     $out = [];
     foreach ($sections as $section) {
       if (!is_array($section) || array_is_list($section)) {
@@ -713,7 +700,7 @@ final class PublicFormApiController extends ControllerBase {
       }
       $id = $this->stringValue($section['id'] ?? NULL);
       $title = $this->stringValue($section['title'] ?? NULL);
-      $fields = $this->fieldProjections($section['fields'] ?? NULL);
+      $fields = $this->fieldProjections($section['fields'] ?? NULL, $public_field_ids);
       if ($id === NULL || $title === NULL || $fields === []) {
         continue;
       }
@@ -751,25 +738,26 @@ final class PublicFormApiController extends ControllerBase {
   /**
    * Projects schema fields.
    *
+   * @param mixed $fields
+   *   Stored fields of one section.
+   * @param array<string, true> $public_field_ids
+   *   Public field ID lookup for the whole form.
+   *
    * @return array<int, array<string, mixed>>
    *   Field projections.
    */
-  private function fieldProjections(mixed $fields): array {
+  private function fieldProjections(mixed $fields, array $public_field_ids): array {
     if (!is_array($fields) || !array_is_list($fields)) {
       return [];
     }
-    $projected = [];
-    $public_field_ids = [];
+    $out = [];
     foreach ($fields as $field) {
-      if (!is_array($field) || array_is_list($field)) {
+      if (!PublicFieldContract::isPublicField($field)) {
         continue;
       }
-      $id = $this->stringValue($field['id'] ?? NULL);
-      $type = $this->stringValue($field['type'] ?? NULL);
-      $label = $this->stringValue($field['label'] ?? NULL);
-      if ($id === NULL || $type === NULL || $label === NULL || !in_array($type, self::PUBLIC_FIELD_TYPES, TRUE)) {
-        continue;
-      }
+      $id = (string) $field['id'];
+      $type = (string) $field['type'];
+      $label = (string) $field['label'];
       $projection = [
         'id' => $id,
         'type' => $type,
@@ -809,7 +797,7 @@ final class PublicFormApiController extends ControllerBase {
       if ($i18n !== []) {
         $projection['i18n'] = $i18n;
       }
-      $validation = $this->validationProjection($field['validation'] ?? NULL);
+      $validation = $this->validationProjection($field, $type);
       if ($validation !== []) {
         $projection['validation'] = $validation;
       }
@@ -824,17 +812,7 @@ final class PublicFormApiController extends ControllerBase {
       if ($default !== NULL) {
         $projection['defaultValue'] = $default;
       }
-      $public_field_ids[$id] = TRUE;
-      $projected[] = [
-        'field' => $projection,
-        'conditionalOn' => $field['conditionalOn'] ?? NULL,
-      ];
-    }
-
-    $out = [];
-    foreach ($projected as $item) {
-      $projection = $item['field'];
-      $conditional = $this->conditionalProjection($item['conditionalOn'], $public_field_ids);
+      $conditional = $this->conditionalProjection($field['conditionalOn'] ?? NULL, $public_field_ids);
       if ($conditional !== NULL) {
         $projection['conditionalOn'] = $conditional;
       }
@@ -1001,19 +979,37 @@ final class PublicFormApiController extends ControllerBase {
   /**
    * Projects public validation rules.
    *
-   * @return array<string, int|float>
+   * File fields always carry the effective attachment limits that upload,
+   * claim and submission enforce, resolved from validation or field-level
+   * keys and capped by the platform limits. Other field types carry no file
+   * limits. A stored pattern is published exactly when submission applies it.
+   *
+   * @param array<string, mixed> $field
+   *   Stored schema field.
+   * @param string $type
+   *   Public field type.
+   *
+   * @return array<string, int|float|string>
    *   Validation rules.
    */
-  private function validationProjection(mixed $validation): array {
-    if (!is_array($validation) || array_is_list($validation)) {
-      return [];
-    }
+  private function validationProjection(array $field, string $type): array {
+    $validation = $field['validation'] ?? NULL;
     $out = [];
-    foreach (['minLength', 'maxLength', 'min', 'max', 'step', 'maxFiles', 'maxSizeBytes', 'maxFileSizeBytes'] as $key) {
-      $value = $this->numberValue($validation[$key] ?? NULL);
-      if ($value !== NULL) {
-        $out[$key] = $value;
+    if (is_array($validation) && !array_is_list($validation)) {
+      foreach (['minLength', 'maxLength', 'min', 'max', 'step'] as $key) {
+        $value = $this->numberValue($validation[$key] ?? NULL);
+        if ($value !== NULL) {
+          $out[$key] = $value;
+        }
       }
+      $pattern = PublicFieldContract::validationPattern($validation);
+      if ($pattern !== NULL) {
+        $out['pattern'] = $pattern;
+      }
+    }
+    if ($type === 'file') {
+      $out['maxFiles'] = PublicFieldContract::fileFieldMaxFiles($field);
+      $out['maxSizeBytes'] = PublicFieldContract::fileFieldMaxBytes($field);
     }
     return $out;
   }
@@ -1112,8 +1108,8 @@ final class PublicFormApiController extends ControllerBase {
    *
    * @param mixed $conditional
    *   Stored conditional metadata.
-   * @param array<string, bool> $public_field_ids
-   *   Public field ID lookup for this section.
+   * @param array<string, true> $public_field_ids
+   *   Public field ID lookup for the whole form.
    *
    * @return array<string, mixed>|null
    *   Conditional metadata.

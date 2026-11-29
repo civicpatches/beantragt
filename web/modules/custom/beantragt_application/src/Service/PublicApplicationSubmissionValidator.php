@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Drupal\beantragt_application\Service;
 
+use Drupal\beantragt_schema\Service\PublicFieldContract;
 use Drupal\Core\StringTranslation\TranslationInterface;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -21,7 +22,7 @@ final class PublicApplicationSubmissionValidator {
   ) {}
 
   private const MAX_FIELDS = 200;
-  private const MAX_ATTACHMENTS_PER_FIELD = 5;
+  private const MAX_ATTACHMENTS_PER_FIELD = PublicFieldContract::MAX_FILES_PER_FIELD;
   private const MAX_STRING_BYTES = 50000;
   private const MAX_ARRAY_ITEMS = 100;
   private const MAX_ARRAY_ITEM_BYTES = 1000;
@@ -33,23 +34,8 @@ final class PublicApplicationSubmissionValidator {
     '__beantragt_encrypted',
     '__beantragt_redacted',
   ];
-  private const MAX_VALIDATION_PATTERN_LENGTH = 160;
-  private const VALIDATION_PATTERN_MATCH_LIMIT = 10000;
-  private const VALIDATION_PATTERN_RECURSION_LIMIT = 1000;
   private const EMAIL_PATTERN = '/^[^\s@]+@[^\s@]+\.[^\s@]+$/u';
-  private const FIELD_TYPES = [
-    'text',
-    'textarea',
-    'email',
-    'tel',
-    'number',
-    'date',
-    'select',
-    'radio',
-    'checkbox',
-    'address',
-    'file',
-  ];
+  private const FIELD_TYPES = PublicFieldContract::FIELD_TYPES;
   private const STRING_VALUE_FIELD_TYPES = [
     'text',
     'textarea',
@@ -69,14 +55,24 @@ final class PublicApplicationSubmissionValidator {
    *
    * @param array<string, mixed> $field
    *   Raw schema field.
+   * @param array<string, true>|null $public_field_ids
+   *   Public field ID lookup of the whole form, as the public form projection
+   *   builds it. A condition whose dependency is not a public field is not
+   *   published, so it is not enforced either: the field stays visible. NULL
+   *   keeps every stored condition.
    *
    * @return array<string, mixed>|null
    *   Normalized field or NULL when not part of the public contract.
    */
-  public function normalizeField(array $field): ?array {
+  public function normalizeField(array $field, ?array $public_field_ids = NULL): ?array {
     $type = $field['type'] ?? NULL;
     if (!is_string($type) || !in_array($type, self::FIELD_TYPES, TRUE)) {
       return NULL;
+    }
+    $conditional = is_array($field['conditionalOn'] ?? NULL) ? $field['conditionalOn'] : NULL;
+    if ($conditional !== NULL && $public_field_ids !== NULL && is_string($conditional['fieldId'] ?? NULL)
+      && !isset($public_field_ids[$conditional['fieldId']])) {
+      $conditional = NULL;
     }
     $normalized = [
       'id' => (string) $field['id'],
@@ -85,7 +81,7 @@ final class PublicApplicationSubmissionValidator {
       'options' => $this->stringArray($field['options'] ?? NULL),
       'format' => is_string($field['format'] ?? NULL) ? $field['format'] : NULL,
       'validation' => is_array($field['validation'] ?? NULL) ? $field['validation'] : [],
-      'conditionalOn' => is_array($field['conditionalOn'] ?? NULL) ? $field['conditionalOn'] : NULL,
+      'conditionalOn' => $conditional,
     ];
     foreach (['maxFiles', 'maxSizeBytes', 'maxFileSizeBytes'] as $quota_key) {
       if (array_key_exists($quota_key, $field)) {
@@ -327,28 +323,11 @@ final class PublicApplicationSubmissionValidator {
     if (is_numeric($validation['maxLength'] ?? NULL) && mb_strlen($value) > (int) $validation['maxLength']) {
       $issues[] = 'maxLength';
     }
-    if (is_string($validation['pattern'] ?? NULL) && strlen($validation['pattern']) <= self::MAX_VALIDATION_PATTERN_LENGTH) {
-      if ($this->validationPatternMatches($validation['pattern'], $value) !== TRUE) {
-        $issues[] = $field['format'] ? 'format' : 'pattern';
-      }
+    $pattern = PublicFieldContract::validationPattern($validation);
+    if ($pattern !== NULL && PublicFieldContract::matchValidationPattern($pattern, $value) !== TRUE) {
+      $issues[] = $field['format'] ? 'format' : 'pattern';
     }
     return $issues;
-  }
-
-  /**
-   * Runs a schema validation pattern with bounded PCRE resources.
-   */
-  private function validationPatternMatches(string $pattern, string $value): bool {
-    $regex = sprintf(
-      '/(*LIMIT_MATCH=%d)(*LIMIT_RECURSION=%d)%s/u',
-      self::VALIDATION_PATTERN_MATCH_LIMIT,
-      self::VALIDATION_PATTERN_RECURSION_LIMIT,
-      str_replace('/', '\/', $pattern),
-    );
-    set_error_handler(static fn(): bool => TRUE);
-    $matched = preg_match($regex, $value);
-    restore_error_handler();
-    return $matched === 1;
   }
 
   /**

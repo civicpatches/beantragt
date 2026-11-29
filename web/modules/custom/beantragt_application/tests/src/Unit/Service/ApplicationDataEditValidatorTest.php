@@ -161,6 +161,20 @@ final class ApplicationDataEditValidatorTest extends UnitTestCase {
   }
 
   /**
+   * Staff edits apply a pattern with an escaped slash like submissions do.
+   */
+  public function testValidateAppliesEscapedSlashPattern(): void {
+    $schema = $this->schemaEntity([
+      ['id' => 'period', 'type' => 'text', 'label' => 'Period', 'validation' => ['pattern' => '^\d{2}\/\d{2}$']],
+    ]);
+    $this->validator->validate($schema, ['period' => '04/26'], ['period' => '03/26']);
+
+    $this->expectException(UnprocessableEntityHttpException::class);
+    $this->expectExceptionMessage('Field "period" does not match the required pattern.');
+    $this->validator->validate($schema, ['period' => '04-26'], ['period' => '03/26']);
+  }
+
+  /**
    * Staff number edits reject the same ambiguous notation as submissions.
    */
   #[DataProvider('ambiguousNumberStrings')]

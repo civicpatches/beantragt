@@ -29,6 +29,7 @@ use Drupal\beantragt_application\Service\AttachmentStorageQuota;
 use Drupal\beantragt_application\Service\StaffAttachmentAnalysis;
 use Drupal\beantragt_roles_api\BeantragtRoles;
 use Drupal\beantragt_schema\Entity\FormSchemaInterface;
+use Drupal\beantragt_schema\Service\PublicFieldContract;
 use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Component\Utility\Environment;
 use Drupal\Component\Uuid\Uuid;
@@ -2589,35 +2590,7 @@ final class ApplicationAttachmentApiController extends ControllerBase {
    *   Schema field definition.
    */
   private function fileFieldMaxBytes(array $field): int {
-    $validation = is_array($field['validation'] ?? NULL) ? $field['validation'] : [];
-    $candidates = [
-      $validation['maxSizeBytes'] ?? NULL,
-      $validation['maxFileSizeBytes'] ?? NULL,
-      $field['maxSizeBytes'] ?? NULL,
-      $field['maxFileSizeBytes'] ?? NULL,
-    ];
-
-    foreach ($candidates as $candidate) {
-      $value = $this->positiveInteger($candidate);
-      if ($value !== NULL) {
-        return min($value, self::MAX_FILE_SIZE);
-      }
-    }
-
-    return self::MAX_FILE_SIZE;
-  }
-
-  /**
-   * Normalizes a positive integer-like schema value.
-   */
-  private function positiveInteger(mixed $value): ?int {
-    if (is_int($value) && $value > 0) {
-      return $value;
-    }
-    if (is_string($value) && preg_match('/^[1-9][0-9]{0,11}$/', $value) === 1) {
-      return (int) $value;
-    }
-    return NULL;
+    return PublicFieldContract::fileFieldMaxBytes($field);
   }
 
   /**

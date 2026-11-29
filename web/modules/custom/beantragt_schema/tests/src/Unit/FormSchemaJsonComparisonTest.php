@@ -152,6 +152,15 @@ class FormSchemaJsonComparisonTest extends UnitTestCase {
   }
 
   /**
+   * Tests patterns with escaped and unescaped slashes can be saved.
+   */
+  public function testSlashValidationPatternsAreAccepted(): void {
+    $this->validateValidationPattern('^\d{2}\/\d{2}$');
+    $this->validateValidationPattern('^\d{2}/\d{2}$');
+    $this->addToAssertionCount(2);
+  }
+
+  /**
    * Tests form schema root shape validation.
    */
   public function testFormSchemaRootMustBeJsonObject(): void {

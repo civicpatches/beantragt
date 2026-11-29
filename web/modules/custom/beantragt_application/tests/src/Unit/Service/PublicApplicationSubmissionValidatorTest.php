@@ -10,6 +10,7 @@ use Drupal\beantragt_schema\Service\PublicFieldDefault;
 use Drupal\Core\StringTranslation\TranslationInterface;
 use Drupal\Tests\UnitTestCase;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -242,6 +243,76 @@ final class PublicApplicationSubmissionValidatorTest extends UnitTestCase {
   }
 
   /**
+   * Stored patterns are PCRE without delimiters, matched unanchored in UTF-8.
+   */
+  #[DataProvider('validationPatternCases')]
+  public function testValidationPatternMatching(string $pattern, string $answer, bool $accepted): void {
+    $result = $this->validator->sanitizeAndValidateData(
+      ['code' => $answer],
+      ['fields' => [$this->patternField($pattern)]],
+    );
+
+    if ($accepted) {
+      $this->assertNull($result['error']);
+      $this->assertSame(['code' => $answer], $result['data']);
+      return;
+    }
+    $this->assertSame('application.validation_failed', $result['error']['code']);
+    $this->assertSame(['field' => 'code', 'issue' => 'pattern'], $result['error']['details']);
+  }
+
+  /**
+   * Pattern, answer and whether submission accepts the answer.
+   */
+  public static function validationPatternCases(): array {
+    return [
+      'escaped slash matches' => ['^\d{2}\/\d{2}$', '03/26', TRUE],
+      'escaped slash rejects' => ['^\d{2}\/\d{2}$', '03-26', FALSE],
+      'unescaped slash matches' => ['^\d{2}/\d{2}$', '03/26', TRUE],
+      'unescaped slash rejects' => ['^\d{2}/\d{2}$', '0326', FALSE],
+      'escaped slash in a class' => ['^[\d\/]+$', '1/2', TRUE],
+      'escaped backslash before a slash' => ['^\\\\/$', '\\/', TRUE],
+      'anchored matches' => ['^[A-Z]{2}$', 'AB', TRUE],
+      'anchored rejects a longer answer' => ['^[A-Z]{2}$', 'ABC', FALSE],
+      'unanchored matches inside the answer' => ['[0-9]', 'ab1', TRUE],
+      'unanchored rejects' => ['[0-9]', 'abc', FALSE],
+      'unicode word characters' => ['^\w+$', 'Jürgen', TRUE],
+      'unicode word rejects punctuation' => ['^\w+$', 'Jürgen!', FALSE],
+      'non-compiling pattern' => ['([a-z]', 'abc', FALSE],
+    ];
+  }
+
+  /**
+   * A pattern that does not compile still allows an empty optional answer.
+   */
+  public function testNonCompilingPatternAllowsEmptyOptionalAnswer(): void {
+    $result = $this->validator->sanitizeAndValidateData(
+      ['code' => ''],
+      ['fields' => [$this->patternField('([a-z]')]],
+    );
+
+    $this->assertNull($result['error']);
+  }
+
+  /**
+   * Builds an optional normalized text field with a validation pattern.
+   *
+   * @return array<string, mixed>
+   *   Normalized schema field.
+   */
+  private function patternField(string $pattern): array {
+    return [
+      'id' => 'code',
+      'type' => 'text',
+      'required' => FALSE,
+      'options' => [],
+      'format' => NULL,
+      'validation' => ['pattern' => $pattern],
+      'conditionalOn' => NULL,
+    ];
+  }
+
+  /**
    * Select and radio fields without options fail closed.
    */
   public function testSanitizeAndValidateDataRejectsSelectWithoutOptions(): void {
@@ -264,6 +335,31 @@ final class PublicApplicationSubmissionValidatorTest extends UnitTestCase {
 
     $this->assertSame('application.validation_failed', $result['error']['code']);
     $this->assertSame('options_missing', $result['error']['details']['issue']);
+  }
+
+  /**
+   * Only conditions on published fields are enforced when a lookup is given.
+   */
+  public function testNormalizeFieldDropsConditionsOnUnpublishedDependencies(): void {
+    $public = ['kind' => TRUE];
+    $field = static fn(mixed $condition): array => [
+      'id' => 'details',
+      'type' => 'text',
+      'label' => 'Details',
+      'required' => TRUE,
+      'conditionalOn' => $condition,
+    ];
+
+    $published = ['fieldId' => 'kind', 'value' => 'A'];
+    $unpublished = ['fieldId' => 'removed_question', 'value' => 'secret'];
+    $this->assertSame($published, $this->validator->normalizeField($field($published), $public)['conditionalOn']);
+    $this->assertNull($this->validator->normalizeField($field($unpublished), $public)['conditionalOn']);
+    $this->assertSame($unpublished, $this->validator->normalizeField($field($unpublished))['conditionalOn']);
+
+    // Without the condition the required field is visible and enforced.
+    $normalized = $this->validator->normalizeField($field($unpublished), $public);
+    $result = $this->validator->sanitizeAndValidateData([], ['fields' => [$normalized]]);
+    $this->assertSame('required', $result['error']['details']['issue']);
   }
 
   /**

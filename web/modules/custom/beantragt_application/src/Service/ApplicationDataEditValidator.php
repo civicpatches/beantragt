@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Drupal\beantragt_application\Service;
 
 use Drupal\beantragt_schema\Entity\FormSchemaInterface;
+use Drupal\beantragt_schema\Service\PublicFieldContract;
 use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
 use Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException;
 
@@ -175,8 +176,6 @@ final class ApplicationDataEditValidator {
     ],
   ];
   private const MAX_VALIDATION_PATTERN_LENGTH = 160;
-  private const VALIDATION_PATTERN_MATCH_LIMIT = 10000;
-  private const VALIDATION_PATTERN_RECURSION_LIMIT = 1000;
 
   /**
    * Rejects object keys that can mutate prototypes in JavaScript clients.
@@ -1269,14 +1268,7 @@ final class ApplicationDataEditValidator {
       return NULL;
     }
 
-    $regex = sprintf(
-          '/(*LIMIT_MATCH=%d)(*LIMIT_RECURSION=%d)%s/u',
-          self::VALIDATION_PATTERN_MATCH_LIMIT,
-          self::VALIDATION_PATTERN_RECURSION_LIMIT,
-          str_replace('/', '\/', $pattern),
-      );
-    $result = @preg_match($regex, $value);
-    return $result === FALSE ? NULL : $result === 1;
+    return PublicFieldContract::matchValidationPattern($pattern, $value);
   }
 
   /**

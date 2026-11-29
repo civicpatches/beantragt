@@ -158,9 +158,12 @@ final class PublicFormApiControllerTest extends UnitTestCase {
     $this->assertSame('Full name', $payload['data']['schema']['sections'][0]['fields'][0]['i18n']['en']['label']);
     $this->assertSame('Enter your full name', $payload['data']['schema']['sections'][0]['fields'][0]['i18n']['en']['placeholder']);
     $this->assertSame('full_name', $payload['data']['schema']['sections'][0]['fields'][0]['id']);
-    $this->assertArrayNotHasKey('pattern', $payload['data']['schema']['sections'][0]['fields'][0]['validation']);
-    $this->assertSame(1, $payload['data']['schema']['sections'][0]['fields'][0]['validation']['maxFiles']);
-    $this->assertSame(10485760, $payload['data']['schema']['sections'][0]['fields'][0]['validation']['maxSizeBytes']);
+    // The pattern submission applies is published; file limits stored on a
+    // text field are not enforced there and stay unpublished.
+    $this->assertSame([
+      'minLength' => 3,
+      'pattern' => '^.+$',
+    ], $payload['data']['schema']['sections'][0]['fields'][0]['validation']);
     $this->assertTrue($payload['data']['schema']['sections'][0]['fields'][0]['sensitive']);
     $this->assertSame('special_category', $payload['data']['schema']['sections'][0]['fields'][0]['privacy']['kind']);
     $this->assertArrayNotHasKey('internalBasis', $payload['data']['schema']['sections'][0]['fields'][0]['privacy']);
@@ -501,6 +504,85 @@ final class PublicFormApiControllerTest extends UnitTestCase {
     $this->assertSame(Response::HTTP_OK, $response->getStatusCode());
     $this->assertArrayNotHasKey('conditionalOn', $fields[0]);
     $this->assertSame(['fieldId' => 'kind', 'value' => 'A'], $fields[2]['conditionalOn']);
+    // A dependency in another section keeps its condition; a dependency the
+    // projection does not publish (no label, invalid section) drops it.
+    $later = $payload['data']['schema']['sections'][1]['fields'];
+    $this->assertSame(['fieldId' => 'kind', 'value' => 'B'], $later[0]['conditionalOn']);
+    $this->assertSame(['fieldId' => 'confirm_later'], $fields[3]['conditionalOn']);
+    $this->assertArrayNotHasKey('conditionalOn', $later[2]);
+    $this->assertArrayNotHasKey('conditionalOn', $later[3]);
+    $this->assertCount(2, $payload['data']['schema']['sections']);
+  }
+
+  /**
+   * File fields publish the effective attachment limits submission enforces.
+   */
+  public function testGetFormPublishesEffectiveFileLimitsAndPattern(): void {
+    $jurisdiction = $this->mockGroup('jur', 3, '339d18f8-3b25-4ac9-a2d8-96e9d7d26b39', 'musterstadt', 'Stadt Musterstadt');
+    $form = $this->mockForm(
+      12,
+      'fbc3b086-ac53-412e-9bbf-ccb03f286923',
+      'Smoke Antrag: Buergerbuero',
+      (string) json_encode([
+        'title' => 'Limits',
+        'sections' => [
+          [
+            'id' => 'proofs',
+            'title' => 'Proofs',
+            'fields' => [
+              ['id' => 'plain', 'type' => 'file', 'label' => 'Plain'],
+              [
+                'id' => 'field_level',
+                'type' => 'file',
+                'label' => 'Field level',
+                'maxFiles' => '2',
+                'maxFileSizeBytes' => 2048,
+              ],
+              [
+                'id' => 'capped',
+                'type' => 'file',
+                'label' => 'Capped',
+                'maxFiles' => 1,
+                'validation' => ['maxFiles' => 9, 'maxFileSizeBytes' => 99999999, 'maxSizeBytes' => 0],
+              ],
+              [
+                'id' => 'code',
+                'type' => 'text',
+                'label' => 'Code',
+                'validation' => ['pattern' => '^[A-Z]{2}[0-9]+$', 'maxFiles' => 1],
+              ],
+              [
+                'id' => 'long_pattern',
+                'type' => 'text',
+                'label' => 'Long pattern',
+                'validation' => ['pattern' => str_repeat('a', 161), 'maxLength' => 40],
+              ],
+            ],
+          ],
+        ],
+      ], JSON_THROW_ON_ERROR),
+      $jurisdiction,
+    );
+    $this->formStorage->method('loadByProperties')->willReturn([$form]);
+    $this->groupStorage->method('loadByProperties')->willReturnCallback(
+      static fn(array $properties): array => ($properties['type'] ?? NULL) === 'jur' && ($properties['field_slug'] ?? NULL) === 'musterstadt'
+        ? [$jurisdiction]
+        : []
+    );
+
+    $response = $this->controller->getForm(
+      Request::create('/api/v1/forms/fbc3b086-ac53-412e-9bbf-ccb03f286923?jurisdiction=musterstadt'),
+      'fbc3b086-ac53-412e-9bbf-ccb03f286923',
+    );
+    $payload = json_decode((string) $response->getContent(), TRUE);
+    $validation = array_column($payload['data']['schema']['sections'][0]['fields'], 'validation', 'id');
+
+    $this->assertSame(Response::HTTP_OK, $response->getStatusCode());
+    $this->assertSame(['maxFiles' => 5, 'maxSizeBytes' => 10485760], $validation['plain']);
+    $this->assertSame(['maxFiles' => 2, 'maxSizeBytes' => 2048], $validation['field_level']);
+    $this->assertSame(['maxFiles' => 5, 'maxSizeBytes' => 10485760], $validation['capped']);
+    $this->assertSame(['pattern' => '^[A-Z]{2}[0-9]+$'], $validation['code']);
+    $this->assertSame(['maxLength' => 40], $validation['long_pattern']);
   }
 
   /**
@@ -518,7 +600,7 @@ final class PublicFormApiControllerTest extends UnitTestCase {
         'label' => $case['name'],
         'defaultValue' => $case['value'],
       ] + $case['field'];
-      $projected = $project->invoke($this->controller, [$field]);
+      $projected = $project->invoke($this->controller, [$field], []);
       if ($case['name'] === 'choice after hundredth option') {
         $this->assertCount(101, $projected[0]['options']);
         $this->assertSame('Type 100', $projected[0]['i18n']['en']['options']['option_100']);
@@ -889,6 +971,54 @@ final class PublicFormApiControllerTest extends UnitTestCase {
                 'value' => 'A',
               ],
             ],
+            [
+              'id' => 'early_note',
+              'type' => 'text',
+              'label' => 'Early note',
+              'conditionalOn' => ['fieldId' => 'confirm_later'],
+            ],
+          ],
+        ],
+        [
+          'id' => 'more',
+          'title' => 'More',
+          'fields' => [
+            [
+              'id' => 'kind_b_reason',
+              'type' => 'text',
+              'label' => 'Reason for B',
+              'conditionalOn' => [
+                'fieldId' => 'kind',
+                'value' => 'B',
+              ],
+            ],
+            [
+              'id' => 'confirm_later',
+              'type' => 'checkbox',
+              'label' => 'Confirm',
+            ],
+            [
+              'id' => 'unlabelled_dependant',
+              'type' => 'text',
+              'label' => 'Depends on unlabelled',
+              'conditionalOn' => ['fieldId' => 'no_label'],
+            ],
+            [
+              'id' => 'orphan_dependant',
+              'type' => 'text',
+              'label' => 'Depends on untitled section',
+              'conditionalOn' => ['fieldId' => 'orphan', 'value' => TRUE],
+            ],
+            [
+              'id' => 'no_label',
+              'type' => 'text',
+            ],
+          ],
+        ],
+        [
+          'id' => 'untitled',
+          'fields' => [
+            ['id' => 'orphan', 'type' => 'checkbox', 'label' => 'Orphan'],
           ],
         ],
       ],

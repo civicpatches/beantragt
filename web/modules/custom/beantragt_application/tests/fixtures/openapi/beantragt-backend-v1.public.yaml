@@ -1,0 +1,5149 @@
+openapi: 3.1.0
+info:
+  title: beantragt.ai Backend API
+  version: 1.0.0
+  summary: Stable API v1 contract for external and staff clients.
+  description: |
+    This OpenAPI document is the curated API v1 surface for beantragt.ai.
+    It documents only routes that are intended for external API clients or
+    explicit staff clients.
+
+    Citizen-facing v1 routes use UUIDs, slugs and public tokens. Admin routes, first-party Nuxt proxies and legacy
+    endpoints are outside this contract.
+
+    ## Scope of v1
+
+    Citizen flows (catalogue, form schema, uploads, submission, email confirmation, sign-in,
+    own applications, messages and status) and staff reads for integrations work without the
+    reference UI. Staff case work (status changes, messages, assignment) runs in the
+    first-party casework UI outside v1; a Staff API v1 is planned. Profile prefill from the
+    applicant profile is available only in the reference UI in this version: v1 shows the
+    consent offers and accepts consent on submission, but returns no profile values.
+
+    ## Browser frontends and proxies
+
+    The API is meant for server-side callers on the internal network of the installation.
+    It sends no CORS headers, and the session cookie is `HttpOnly` with `SameSite=Lax`.
+    A browser frontend therefore calls the API through a server-side proxy on its own
+    origin, as the reference UI does. The proxy forwards `Cookie` to the backend and
+    `Set-Cookie` back to the browser, and passes `X-CSRF-Token` on mutating cookie requests.
+
+    Rate limits are counted per client address. Behind a proxy, every citizen shares the
+    proxy's address unless the proxy sends `X-Forwarded-For` with the citizen's address and
+    the operator lists the proxy's address in `DRUPAL_REVERSE_PROXY_ADDRESSES`. Only then does
+    the backend count each citizen separately. The installation guide describes the setting.
+
+    ## Links in emails
+
+    Emails contain links to frontend routes. The backend builds them from one
+    installation-wide base URL, `frontend_base_url` (set from `UI_PUBLIC_URL` at install).
+    The frontend at that address must serve these routes:
+
+    - `{frontend_base_url}/confirm/{token}`: email confirmation; the page sends the token to
+      POST /api/v1/public/applications/confirm.
+    - `{frontend_base_url}/{jurisdiction}[/{organisation}]/form/{formUuid}/status/{statusToken}`:
+      status page; it reads GET /api/v1/status/{public_status_token}. The receipt contains
+      this link when the application needs no email confirmation.
+    - `{frontend_base_url}/{jurisdiction}[/{organisation}]/meine-antraege/{applicationUuid}`:
+      the citizen's application; it reads GET /api/v1/applications/{application_uuid}. The
+      receipt after email confirmation and later notifications use this link.
+
+    Without a base URL the backend sends no links. Because the base URL is global, only one
+    frontend per installation receives the links.
+servers:
+  - url: https://backend.example.org
+    description: Example origin. The internal HTTPS origin of the installation replaces it.
+tags:
+  - name: Public Auth
+    description: Public citizen authentication session helpers.
+  - name: Public Config
+    description: Public jurisdiction bootstrap configuration.
+  - name: Public Content
+    description: Public jurisdiction content pages, HTML info sections and editorial downloads such as privacy policy, legal notice and form leaflets.
+  - name: Public Forms
+    description: Public form catalogue and public FormSchema projection.
+  - name: Public Applications
+    description: Public application submission, authenticated reads and comments.
+  - name: Staff Applications
+    description: Scoped staff reads for integrations. Case work (status changes, messages, assignment) runs in the first-party casework UI outside v1; a Staff API v1 is planned. Integrations use a dedicated staff account (service-account profiles are refused) with HTTP Basic over TLS on the internal network only. Staff session cookies come from the first-party sign-in outside v1. List entries expose current status and last update. Detail includes a timeline of visible status changes, collapsing consecutive identical statuses. allowedNextIds, reviewCode and assignment are informational; v1 has no write route for them.
+  - name: Public Status
+    description: Public no-PII status lookup by one-time status token.
+x-beantragt-contract:
+  status: public-v1
+  apiFirstReady: true
+  description: apiFirstReady means that the citizen flows and the staff reads of this contract are usable without the reference UI. Staff case-work writes and profile prefill are not yet part of v1. A frontend that replaces the reference UI must serve the email link routes at `frontend_base_url` (see Links in emails).
+  identifiers:
+    - jurisdiction slugs
+    - organisation slugs
+    - FormSchema UUIDs
+    - Application UUIDs
+    - public status tokens
+    - attachment UUIDs
+    - comment UUIDs
+    - user UUIDs
+  excludes:
+    - numeric Drupal entity IDs (the document `revisionId` is a cache key only)
+    - admin routes
+    - first-party Nuxt proxy routes
+    - legacy non-v1 routes
+paths:
+  /api/v1/auth/request-code:
+    post:
+      tags:
+        - Public Auth
+      operationId: requestPasswordlessCodeV1
+      summary: Request a passwordless email code.
+      description: Starts a citizen passwordless login by sending an OTP code to the provided email address. The response never returns the code itself. It opens an anonymous Drupal session, returns its cookie in `Set-Cookie` and stores a challenge in that session. The client keeps the cookie and sends it with POST /api/v1/auth/verify-code together with the returned challengeId; without the cookie the verification fails with HTTP 403 `auth.challenge_invalid`. Each request replaces the previous challenge of the session. A browser frontend relays the cookie through its proxy.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PublicAuthCodeRequestV1Request"
+      responses:
+        "200":
+          description: Passwordless code request accepted. The anonymous session cookie carries the challenge.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PrivateNoStore"
+            Set-Cookie:
+              $ref: "#/components/headers/SessionCookie"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicAuthCodeRequestV1Response"
+        "400":
+          $ref: "#/components/responses/PublicBadRequestNoStore"
+        "403":
+          $ref: "#/components/responses/PublicForbiddenNoStore"
+        "429":
+          description: Too many code requests. The limits are installation settings; the defaults are 3 requests per email address and 10 per client address per hour. With `auth.rate_limited`, `details.challengeId` carries a new challenge in the session cookie of this response; a code sent earlier that is still valid can be verified with it.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PrivateNoStore"
+            Set-Cookie:
+              $ref: "#/components/headers/SessionCookie"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicApiErrorResponse"
+              examples:
+                rateLimited:
+                  value:
+                    error:
+                      code: auth.rate_limited
+                      message: Too many code requests. Please try again in an hour.
+                      details:
+                        challengeId: 3f0a9c2e7d41b8a65e9f0c1d2b3a4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f
+                    meta:
+                      apiVersion: "1.0"
+        "500":
+          $ref: "#/components/responses/PublicServerErrorNoStore"
+  /api/v1/auth/verify-code:
+    post:
+      tags:
+        - Public Auth
+      operationId: verifyPasswordlessCodeV1
+      summary: Verify a passwordless email code.
+      description: Verifies an OTP code and creates a Drupal citizen session cookie. Clients must send the challengeId returned by POST /api/v1/auth/request-code together with the session cookie set by that response. The response projects only external user identifiers and does not include numeric Drupal user or applicant IDs. Staff, administrator and service-account profiles are outside this citizen auth profile.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PublicAuthVerifyCodeV1Request"
+      responses:
+        "200":
+          description: Passwordless verification succeeded and a citizen session is active.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PrivateNoStore"
+            Set-Cookie:
+              $ref: "#/components/headers/SessionCookie"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicAuthSessionV1Response"
+        "400":
+          $ref: "#/components/responses/PublicBadRequestNoStore"
+        "401":
+          $ref: "#/components/responses/PublicUnauthorizedNoStore"
+        "403":
+          $ref: "#/components/responses/PublicForbiddenNoStore"
+        "429":
+          $ref: "#/components/responses/PublicRateLimitedNoStore"
+        "500":
+          $ref: "#/components/responses/PublicServerErrorNoStore"
+  /api/v1/auth/status:
+    get:
+      tags:
+        - Public Auth
+      operationId: getAuthSessionV1
+      summary: Return the current auth session.
+      description: Returns an unauthenticated session envelope without a cookie, or the active citizen profile when a valid session cookie or Basic Auth profile is supplied.
+      security:
+        - {}
+        - CitizenSessionCookie: []
+        - CitizenBasicAuth: []
+      responses:
+        "200":
+          description: Current public auth session.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PrivateNoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicAuthSessionV1Response"
+  /api/v1/auth/logout:
+    post:
+      tags:
+        - Public Auth
+      operationId: logoutAuthSessionV1
+      summary: End the current cookie auth session.
+      description: Logs out the current citizen session. Cookie-session clients must send X-CSRF-Token from Drupal's /session/token endpoint.
+      security:
+        - CitizenSessionCookie: []
+      parameters:
+        - $ref: "#/components/parameters/CsrfTokenHeader"
+      responses:
+        "200":
+          description: Session ended. The response expires the Drupal session cookie when present.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PrivateNoStore"
+            Set-Cookie:
+              $ref: "#/components/headers/SessionCookie"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicAuthSessionV1Response"
+        "403":
+          $ref: "#/components/responses/PublicForbiddenNoStore"
+  /api/v1/jurisdictions/{slug}/config:
+    get:
+      tags:
+        - Public Config
+      operationId: getPublicJurisdictionConfigV1
+      summary: Return public jurisdiction bootstrap configuration.
+      description: Returns a data/meta envelope with public tenant display, theme and language data.
+      security: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/PublicSlug"
+      responses:
+        "200":
+          description: Public jurisdiction configuration.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PublicCachePolicy"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicJurisdictionConfigV1Response"
+              examples:
+                musterstadt:
+                  value:
+                    data:
+                      jurisdiction:
+                        slug: musterstadt
+                        uuid: 339d18f8-3b25-4ac9-a2d8-96e9d7d26b39
+                        name: Stadt Musterstadt
+                      theme:
+                        primary: "#16a34a"
+                        secondary: null
+                        neutral: null
+                      languages:
+                        default: de
+                        available:
+                          - de
+                          - en
+                      general:
+                        contactEmail: service@musterstadt.example
+                        website: https://musterstadt.example
+                        phone: +49 30 23125 000
+                      legal:
+                        legalNotice: ""
+                        privacyPolicy: ""
+                      customCss: ""
+                    meta:
+                      apiVersion: "1.0"
+                      resource: jurisdictionConfig
+        "404":
+          description: Jurisdiction not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicApiErrorResponse"
+  /api/v1/jurisdictions/{slug}/boundary:
+    get:
+      tags:
+        - Public Config
+      operationId: getPublicJurisdictionBoundaryV1
+      summary: Return the public area boundary of a jurisdiction.
+      description: Returns the stored area boundary of a published jurisdiction as a normalized GeoJSON FeatureCollection with Polygon and MultiPolygon features, closed rings and positions as [longitude, latitude]. `data.boundary` is null when no boundary is configured or the stored geometry does not pass validation. The backend does not restrict addresses to the boundary.
+      security: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/PublicSlug"
+      responses:
+        "200":
+          description: Public jurisdiction boundary.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PublicCachePolicy"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicJurisdictionBoundaryV1Response"
+              examples:
+                musterstadt:
+                  value:
+                    data:
+                      boundary:
+                        type: FeatureCollection
+                        features:
+                          - type: Feature
+                            properties: []
+                            geometry:
+                              type: Polygon
+                              coordinates:
+                                - - - 10
+                                    - 53
+                                  - - 11
+                                    - 53
+                                  - - 11
+                                    - 54
+                                  - - 10
+                                    - 53
+                    meta:
+                      apiVersion: "1.0"
+                      resource: jurisdictionBoundary
+        "404":
+          description: Jurisdiction not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicApiErrorResponse"
+  /api/v1/jurisdictions/{slug}/pages:
+    get:
+      tags:
+        - Public Content
+      operationId: listPublicContentPagesV1
+      summary: List public jurisdiction content pages.
+      description: Returns published content page route metadata such as title, optional page key, localized route slug and footer visibility. Without an organisation query, the list is scoped to the jurisdiction. With an organisation query, organisation pages are returned first and jurisdiction pages fill the gaps. Use this endpoint to build public footer or navigation links. The municipality decides which published pages appear by assigning public slugs and visibility metadata. Body HTML is not included in the list response.
+      security: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/PublicSlug"
+        - name: lang
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - de
+              - en
+          description: Optional localized translation for titles and route slugs. Unsupported languages fall back to the source page.
+        - $ref: "#/components/parameters/OrganisationQuery"
+      responses:
+        "200":
+          description: Public content page list.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PublicCachePolicy"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicContentPageListV1Response"
+              examples:
+                musterstadt:
+                  value:
+                    data:
+                      - type: page
+                        id: 7fd2601c-7b47-4f78-8a1d-e2a8fa372584
+                        attributes:
+                          key: privacy
+                          title: Privacy Policy
+                          langcode: en
+                          changed: 1781431200
+                          slug: privacy
+                          path: /pages/privacy
+                          footerVisible: true
+                          order: 10
+                      - type: page
+                        id: bdecbf4a-307e-40f3-b173-28bb0d684c78
+                        attributes:
+                          key: legal_notice
+                          title: Legal Notice
+                          langcode: en
+                          changed: 1781431200
+                          slug: legal-notice
+                          path: /pages/legal-notice
+                          footerVisible: true
+                          order: 20
+                    meta:
+                      apiVersion: "1.0"
+                      resource: contentPageList
+        "404":
+          description: Jurisdiction not found.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PublicCachePolicy"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicApiErrorResponse"
+              examples:
+                pageNotFound:
+                  value:
+                    error:
+                      code: page.not_found
+                      message: Page not found.
+                    meta:
+                      apiVersion: "1.0"
+  /api/v1/jurisdictions/{slug}/pages/{identifier}:
+    get:
+      tags:
+        - Public Content
+      operationId: getPublicContentPageV1
+      summary: Return one public jurisdiction content page.
+      description: Returns a published content page such as privacy policy, legal notice, accessibility statement, contact, easy language or sign language. The identifier accepts the stable page key or the public slug chosen by the municipality. Without an organisation query, the page is scoped to the jurisdiction. With an organisation query, an organisation page is preferred and the jurisdiction page is used as fallback. Numeric Drupal group IDs are not part of the public contract. Body HTML is emitted only from the sanitized basic_html format, and the raw body value is always empty.
+      security: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/PublicSlug"
+        - name: identifier
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: ^[a-z0-9](?:[a-z0-9_-]{0,126}[a-z0-9])?$
+          description: Stable page key or public page slug.
+        - name: lang
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - de
+              - en
+          description: Optional localized translation. Unsupported languages fall back to the source page.
+        - $ref: "#/components/parameters/OrganisationQuery"
+      responses:
+        "200":
+          description: Public content page.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PublicCachePolicy"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicContentPageV1Response"
+              examples:
+                privacy:
+                  value:
+                    data:
+                      type: page
+                      id: 7fd2601c-7b47-4f78-8a1d-e2a8fa372584
+                      attributes:
+                        key: privacy
+                        title: Privacy Policy
+                        body:
+                          value: ""
+                          processed: <p>This privacy policy is demo content.</p>
+                          format: basic_html
+                        langcode: en
+                        changed: 1781431200
+                    meta:
+                      apiVersion: "1.0"
+                      resource: contentPage
+        "404":
+          description: Page not found or hidden by scope.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PublicCachePolicy"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicApiErrorResponse"
+              examples:
+                pageNotFound:
+                  value:
+                    error:
+                      code: page.not_found
+                      message: Page not found.
+                    meta:
+                      apiVersion: "1.0"
+  /api/v1/jurisdictions/{slug}/documents:
+    get:
+      tags:
+        - Public Content
+      operationId: listPublicDocumentsV1
+      summary: List public editorial documents.
+      description: Returns published public downloads such as form leaflets, fee sheets, instructions or public image files. Documents are editorial content and are intentionally separate from private citizen submission attachments. Without organisation or form query parameters, the list is scoped to jurisdiction-level documents. When organisation or form is supplied, exact scoped documents are returned first and jurisdiction defaults fill the list. File bytes are served through a scope-checked download route, not through a direct webserver file URL.
+      security: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/PublicSlug"
+        - name: lang
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - de
+              - en
+          description: Optional localized translation for titles and descriptions. Unsupported languages fall back to the source document.
+        - $ref: "#/components/parameters/OrganisationQuery"
+        - $ref: "#/components/parameters/FormQuery"
+        - $ref: "#/components/parameters/PublicDocumentPlacementQuery"
+      responses:
+        "200":
+          description: Public document list.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PublicCachePolicy"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicDocumentListV1Response"
+              examples:
+                formLeaflet:
+                  value:
+                    data:
+                      - type: publicDocument
+                        id: 64b678f2-3804-4129-a69b-7dbb758e50a3
+                        attributes:
+                          title: Merkblatt Antragstellung
+                          description:
+                            value: ""
+                            processed: <p>Bitte vor dem Ausfüllen lesen.</p>
+                            format: basic_html
+                          placement: form_sidebar
+                          order: 10
+                          file:
+                            filename: merkblatt.pdf
+                            mimeType: application/pdf
+                            size: 415
+                            url: /api/v1/jurisdictions/musterstadt/documents/64b678f2-3804-4129-a69b-7dbb758e50a3/file?placement=form_sidebar&organisation=citizen-services&form=4ebef1d0-c8d4-49fa-9957-0338b8fcbe17
+                          form:
+                            id: 4ebef1d0-c8d4-49fa-9957-0338b8fcbe17
+                            title: Baugenehmigung beantragen
+                          langcode: de
+                          changed: 1781431200
+                    meta:
+                      apiVersion: "1.0"
+                      resource: publicDocumentList
+        "400":
+          description: Invalid query, for example an unsupported placement.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PublicCachePolicy"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicApiErrorResponse"
+              examples:
+                invalidQuery:
+                  value:
+                    error:
+                      code: document.invalid_query
+                      message: Invalid document query.
+                    meta:
+                      apiVersion: "1.0"
+        "404":
+          description: Jurisdiction, organisation or form scope not found.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PublicCachePolicy"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicApiErrorResponse"
+        "429":
+          description: Rate limit exceeded.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PublicCachePolicy"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicApiErrorResponse"
+              examples:
+                rateLimited:
+                  value:
+                    error:
+                      code: rate_limit.exceeded
+                      message: Too many requests. Please try again later.
+                    meta:
+                      apiVersion: "1.0"
+  /api/v1/jurisdictions/{slug}/documents/{document_uuid}/file:
+    get:
+      tags:
+        - Public Content
+      operationId: downloadPublicDocumentFileV1
+      summary: Download a public editorial document file.
+      description: Streams the file bytes for a published public document through the same jurisdiction, organisation, form and placement scope contract as the public document list. The file is stored outside the public webroot and is never served through a direct `/sites/default/files/...` URL.
+      security: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/PublicSlug"
+        - name: document_uuid
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Public document UUID from the list response.
+        - $ref: "#/components/parameters/OrganisationQuery"
+        - $ref: "#/components/parameters/FormQuery"
+        - $ref: "#/components/parameters/PublicDocumentPlacementQuery"
+      responses:
+        "200":
+          description: Public document file bytes.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PrivateNoStore"
+            Content-Disposition:
+              $ref: "#/components/headers/ContentDisposition"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/XContentTypeOptions"
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            image/png:
+              schema:
+                type: string
+                format: binary
+        "404":
+          description: Document or requested scope not found.
+        "429":
+          description: Rate limit exceeded.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PublicCachePolicy"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicApiErrorResponse"
+  /api/v1/jurisdictions/{slug}/sections:
+    get:
+      tags:
+        - Public Content
+      operationId: listPublicContentSectionsV1
+      summary: List public HTML content sections.
+      description: Returns published HTML info sections for organisation start pages, form intros, form sidebars and submission success pages. Sections are editorial content without file bytes. Without organisation or form query parameters, the list is scoped to jurisdiction-level sections. When organisation or form is supplied, exact scoped sections are returned first and jurisdiction defaults fill the list. Body HTML is emitted only from the sanitized basic_html format, and the raw body value is always empty.
+      security: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/PublicSlug"
+        - name: lang
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - de
+              - en
+          description: Optional localized translation for titles and body HTML. Unsupported languages fall back to the source section.
+        - $ref: "#/components/parameters/OrganisationQuery"
+        - $ref: "#/components/parameters/FormQuery"
+        - $ref: "#/components/parameters/PublicSectionPlacementQuery"
+      responses:
+        "200":
+          description: Public content section list.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PublicCachePolicy"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicContentSectionListV1Response"
+              examples:
+                formIntro:
+                  value:
+                    data:
+                      - type: contentSection
+                        id: 75b678f2-3804-4129-a69b-7dbb758e50a3
+                        attributes:
+                          title: Vor dem Ausfüllen
+                          body:
+                            value: ""
+                            processed: <p>Bitte lesen Sie die Hinweise vor dem Absenden.</p>
+                            format: basic_html
+                          placement: form_intro
+                          order: 10
+                          form:
+                            id: 4ebef1d0-c8d4-49fa-9957-0338b8fcbe17
+                            title: Baugenehmigung beantragen
+                          langcode: de
+                          changed: 1781431200
+                    meta:
+                      apiVersion: "1.0"
+                      resource: contentSectionList
+        "400":
+          description: Invalid query, for example an unsupported placement.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PublicCachePolicy"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicApiErrorResponse"
+              examples:
+                invalidQuery:
+                  value:
+                    error:
+                      code: section.invalid_query
+                      message: Invalid content section query.
+                    meta:
+                      apiVersion: "1.0"
+        "404":
+          description: Jurisdiction, organisation or form scope not found.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PublicCachePolicy"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicApiErrorResponse"
+        "429":
+          description: Rate limit exceeded.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PublicCachePolicy"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicApiErrorResponse"
+              examples:
+                rateLimited:
+                  value:
+                    error:
+                      code: rate_limit.exceeded
+                      message: Too many requests. Please try again later.
+                    meta:
+                      apiVersion: "1.0"
+  /api/v1/jurisdictions/{slug}/forms:
+    get:
+      tags:
+        - Public Forms
+      operationId: listPublicFormsV1
+      summary: List public forms for a jurisdiction.
+      description: Returns published internet forms for a jurisdiction and optional organisation scope.
+      security: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/PublicSlug"
+        - $ref: "#/components/parameters/OrganisationQuery"
+      responses:
+        "200":
+          description: Public form catalogue.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PublicCachePolicy"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicFormsV1Response"
+        "404":
+          description: Jurisdiction or organisation not found.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PublicCachePolicy"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicApiErrorResponse"
+        "429":
+          description: Rate limit exceeded.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PublicCachePolicy"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicApiErrorResponse"
+  /api/v1/forms/{form_schema_uuid}:
+    get:
+      tags:
+        - Public Forms
+      operationId: getPublicFormV1
+      summary: Return one public form schema.
+      description: Returns a public allowlisted FormSchema projection by UUID.
+      security: []
+      parameters:
+        - name: form_schema_uuid
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/JurisdictionQuery"
+        - $ref: "#/components/parameters/OrganisationQuery"
+      responses:
+        "200":
+          description: Public form schema.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PublicCachePolicy"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicFormV1Response"
+        "404":
+          description: Form not found or hidden by scope.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PublicCachePolicy"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicApiErrorResponse"
+              examples:
+                formNotFound:
+                  value:
+                    error:
+                      code: form.not_found
+                      message: Form not found.
+                    meta:
+                      apiVersion: "1.0"
+        "429":
+          description: Rate limit exceeded.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PublicCachePolicy"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicApiErrorResponse"
+  /api/v1/attachments:
+    post:
+      tags:
+        - Public Applications
+      operationId: uploadPublicApplicationAttachmentV1
+      summary: Upload one public application attachment.
+      description: Uploads one file for a public form file field before final application submission. The upload is stored privately and scanned before a claim token is issued. Allowed types are PDF, JPG, JPEG and PNG for the whole platform; there is no per-field type list. The effective per-file size and file count of a field appear as `validation.maxSizeBytes` and `validation.maxFiles` (capped at 10 MB and 5 files; see PublicFieldValidationV1 for backend 0.8.0). Open unclaimed uploads for the same form field are also bounded by the aggregate attachment cap. Quarantined files receive no claim token and cannot be submitted or downloaded.
+      security: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: "#/components/schemas/PublicApplicationAttachmentUploadV1Request"
+      responses:
+        "201":
+          description: Attachment uploaded and ready to claim during application submission.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PrivateNoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicApplicationAttachmentCreatedV1Response"
+        "400":
+          $ref: "#/components/responses/PublicBadRequestNoStore"
+        "401":
+          $ref: "#/components/responses/PublicUnauthorizedNoStore"
+        "404":
+          description: Form not found, not public, or field is not a file field.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PrivateNoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicApiErrorResponse"
+              examples:
+                formNotFound:
+                  value:
+                    error:
+                      code: form.not_found
+                      message: Form not found.
+                    meta:
+                      apiVersion: "1.0"
+        "413":
+          description: File or open upload quota is too large.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PrivateNoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicApiErrorResponse"
+              examples:
+                fileTooLarge:
+                  value:
+                    error:
+                      code: attachment.file_too_large
+                      message: File exceeds the configured maximum size.
+                    meta:
+                      apiVersion: "1.0"
+                totalSizeExceeded:
+                  value:
+                    error:
+                      code: attachment.total_size_exceeded
+                      message: Total attachment size exceeds the application limit.
+                      details:
+                        limit: 52428800
+                    meta:
+                      apiVersion: "1.0"
+        "422":
+          $ref: "#/components/responses/PublicUnprocessableNoStore"
+          description: Unsupported extension, file content mismatch, or malware quarantine.
+        "429":
+          $ref: "#/components/responses/PublicRateLimitedNoStore"
+        "500":
+          $ref: "#/components/responses/PublicServerErrorNoStore"
+  /api/v1/applications:
+    get:
+      tags:
+        - Public Applications
+      operationId: listOwnApplicationsV1
+      summary: List authenticated citizen applications.
+      description: Returns applications owned by the authenticated citizen account or claimable through the account's verified email. The endpoint uses only Application UUIDs and redacts protected data by keeping submitted field data out of the list response. Mailbox-based access requires a confirmed anonymous submission of a public form. The currently verified account address must match the first confirmed application revision.
+      security:
+        - CitizenSessionCookie: []
+        - CitizenBasicAuth: []
+      parameters:
+        - $ref: "#/components/parameters/JurisdictionRequiredQuery"
+        - $ref: "#/components/parameters/OrganisationQuery"
+        - $ref: "#/components/parameters/LimitQuery"
+        - $ref: "#/components/parameters/OffsetQuery"
+        - $ref: "#/components/parameters/StaffApplicationSortQuery"
+      responses:
+        "200":
+          description: Authenticated citizen application list.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PrivateNoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicApplicationsV1Response"
+        "400":
+          $ref: "#/components/responses/PublicBadRequestNoStore"
+        "401":
+          $ref: "#/components/responses/PublicUnauthorizedNoStore"
+        "403":
+          $ref: "#/components/responses/PublicForbiddenNoStore"
+        "404":
+          $ref: "#/components/responses/PublicNotFoundNoStore"
+    post:
+      tags:
+        - Public Applications
+      operationId: createPublicApplicationV1
+      summary: Submit a public application.
+      description: Creates an application from a published internet form. `data` holds one value per field id; file fields are left out of `data` and submitted as attachment claims produced by POST /api/v1/attachments. Validation follows the published form schema and stops at the first failing field in schema order (422 `application.validation_failed`). When `confirmation.required` is true, the backend sends an email with a link to `{frontend_base_url}/confirm/{token}`, and the status route answers only after confirmation. Otherwise the receipt email links to the status page `{frontend_base_url}/{jurisdiction}[/{organisation}]/form/{formUuid}/status/{statusToken}` (see Links in emails). Clients may send Idempotency-Key for network retries. Keys are scoped to this endpoint plus caller/form/auth context, accepted for 15 minutes and replay the same 201 response for the same JSON payload. The replay response includes the short-lived escrowed status token. Reusing a key with a different payload returns 409.
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PublicApplicationSubmissionV1Request"
+      responses:
+        "201":
+          description: Application created. The plaintext status token is returned in the create response and, for the 15 minute idempotency window, in same-payload replay responses.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PrivateNoStore"
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicApplicationCreatedV1Response"
+        "400":
+          $ref: "#/components/responses/PublicBadRequestNoStore"
+        "401":
+          $ref: "#/components/responses/PublicUnauthorizedNoStore"
+        "404":
+          $ref: "#/components/responses/PublicNotFoundNoStore"
+        "409":
+          $ref: "#/components/responses/PublicConflictNoStore"
+        "413":
+          description: Attachment count, per-file size, or aggregate attachment size exceeds policy.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PrivateNoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicApiErrorResponse"
+              examples:
+                tooManyForField:
+                  value:
+                    error:
+                      code: attachment.too_many_for_field
+                      message: Too many attachments for one field.
+                      details:
+                        field: evidence
+                    meta:
+                      apiVersion: "1.0"
+                fileTooLarge:
+                  value:
+                    error:
+                      code: attachment.file_too_large
+                      message: Attachment exceeds the field size limit.
+                      details:
+                        attachmentId: 84d2566f-b9a9-4240-8a05-127efb25a3dc
+                        field: evidence
+                    meta:
+                      apiVersion: "1.0"
+                totalSizeExceeded:
+                  value:
+                    error:
+                      code: attachment.total_size_exceeded
+                      message: Total attachment size exceeds the application limit.
+                      details:
+                        limit: 52428800
+                    meta:
+                      apiVersion: "1.0"
+        "422":
+          $ref: "#/components/responses/PublicUnprocessableNoStore"
+          description: Submitted application data is not valid for the public form schema, or an attachment claim was quarantined.
+        "429":
+          $ref: "#/components/responses/PublicRateLimitedNoStore"
+        "500":
+          $ref: "#/components/responses/PublicServerErrorNoStore"
+  /api/v1/public/applications/confirm:
+    post:
+      tags:
+        - Public Applications
+      operationId: confirmPublicApplicationEmailV1
+      summary: Confirm the email address for a public application.
+      description: |
+        Submit the opaque token from the confirmation email. The email links to
+        `{frontend_base_url}/confirm/{token}`; the frontend page at that route sends the token
+        here (see Links in emails). A valid token
+        authorises confirmation and returns the confirmation status, application
+        reference, stored jurisdiction and optional organisation slugs, and a
+        receipt when the stored context is available. A replay returns `already_confirmed` with the same application context
+        while the token is valid. The original
+        expiry applies to both requests.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - token
+              properties:
+                token:
+                  type: string
+                  pattern: ^[A-Za-z0-9_-]{64,}$
+      responses:
+        "200":
+          description: First confirmation or replay within the token lifetime.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PrivateNoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicApplicationConfirmationV1Response"
+        "404":
+          description: The token is invalid, expired or has no matching application.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PrivateNoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicApplicationConfirmationV1Error"
+              example:
+                error:
+                  code: confirmation.invalid
+        "429":
+          description: Confirmation request rate limit exceeded.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PrivateNoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicApplicationConfirmationV1Error"
+              example:
+                error:
+                  code: rate_limit.exceeded
+  /api/v1/public/applications/confirm/resend:
+    post:
+      tags:
+        - Public Applications
+      operationId: resendPublicApplicationConfirmationV1
+      summary: Request a new email confirmation link.
+      description: |
+        A matching reference and email address for a pending application cause
+        a new confirmation email with a link to `{frontend_base_url}/confirm/{token}`. The new
+        token replaces the previous one, including for
+        applications with protected data. The generic response reveals neither
+        a match nor whether a message was sent. The per-client and per-address
+        rate limits are each three requests per hour.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - reference
+                - email
+              properties:
+                reference:
+                  type: string
+                email:
+                  type: string
+                  format: email
+      responses:
+        "200":
+          description: Generic acknowledgement for matching or invalid details.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PrivateNoStore"
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - status
+                additionalProperties: false
+                properties:
+                  status:
+                    const: accepted
+        "429":
+          description: Confirmation resend rate limit exceeded.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PrivateNoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicApplicationConfirmationV1Error"
+              example:
+                error:
+                  code: rate_limit.exceeded
+  /api/v1/applications/{application_uuid}:
+    get:
+      tags:
+        - Public Applications
+      operationId: getOwnApplicationV1
+      summary: Return one authenticated citizen application.
+      description: Returns a detail projection for one application owned by the authenticated citizen account or claimable through the account's verified email. Protected submitted fields are redacted in submittedData and never revealed through this Public-v1 endpoint. Mailbox-based access requires a confirmed anonymous submission of a public form and a currently verified account address matching the first confirmed application revision. The association does not transfer ownership.
+      security:
+        - CitizenSessionCookie: []
+        - CitizenBasicAuth: []
+      parameters:
+        - name: application_uuid
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/JurisdictionRequiredQuery"
+        - $ref: "#/components/parameters/OrganisationQuery"
+      responses:
+        "200":
+          description: Authenticated citizen application detail.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PrivateNoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicApplicationV1Response"
+        "401":
+          $ref: "#/components/responses/PublicUnauthorizedNoStore"
+        "403":
+          $ref: "#/components/responses/PublicForbiddenNoStore"
+        "404":
+          $ref: "#/components/responses/PublicNotFoundNoStore"
+  /api/v1/applications/{application_uuid}/comments:
+    get:
+      tags:
+        - Public Applications
+      operationId: listApplicationCommentsV1
+      summary: List authenticated application comments.
+      description: Returns visible text comments for one application owned by the authenticated citizen account or claimable through the account's verified email. Requires an explicit jurisdiction scope and uses Comment UUIDs only. Staff accounts use first-party admin flows or a future Staff Partner API, not this citizen profile. The list includes only public comments for mailbox-authorized citizen access.
+      security:
+        - CitizenSessionCookie: []
+        - CitizenBasicAuth: []
+      parameters:
+        - name: application_uuid
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/JurisdictionRequiredQuery"
+        - $ref: "#/components/parameters/OrganisationQuery"
+        - $ref: "#/components/parameters/LimitQuery"
+        - $ref: "#/components/parameters/OffsetQuery"
+      responses:
+        "200":
+          description: Authenticated application comments.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PrivateNoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicApplicationCommentsV1Response"
+        "400":
+          $ref: "#/components/responses/PublicBadRequestNoStore"
+        "401":
+          $ref: "#/components/responses/PublicUnauthorizedNoStore"
+        "403":
+          $ref: "#/components/responses/PublicForbiddenNoStore"
+        "404":
+          $ref: "#/components/responses/PublicNotFoundNoStore"
+    post:
+      tags:
+        - Public Applications
+      operationId: createApplicationCommentV1
+      summary: Create an authenticated application comment.
+      description: Creates one text comment on an application owned by the authenticated citizen account or claimable through the account's verified email. This mutating comment endpoint currently supports cookie-session clients and requires X-CSRF-Token from Drupal's /session/token endpoint. Optional attachment claims come from POST /api/v1/applications/{application_uuid}/comment-attachments and are consumed exactly once. Staff accounts use first-party admin flows or a future Staff Partner API. Mailbox-authorized citizens with comment permission can reply publicly. Unconfirmed or inaccessible cases return 404.
+      security:
+        - CitizenSessionCookie: []
+      parameters:
+        - name: application_uuid
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/JurisdictionRequiredQuery"
+        - $ref: "#/components/parameters/OrganisationQuery"
+        - $ref: "#/components/parameters/CsrfTokenHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PublicApplicationCommentCreateV1Request"
+      responses:
+        "201":
+          description: Application comment created.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PrivateNoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicApplicationCommentV1Response"
+        "400":
+          $ref: "#/components/responses/PublicBadRequestNoStore"
+        "401":
+          $ref: "#/components/responses/PublicUnauthorizedNoStore"
+        "403":
+          $ref: "#/components/responses/PublicForbiddenNoStore"
+        "404":
+          $ref: "#/components/responses/PublicNotFoundNoStore"
+        "409":
+          $ref: "#/components/responses/PublicConflictNoStore"
+        "413":
+          $ref: "#/components/responses/PublicPayloadTooLargeNoStore"
+        "422":
+          $ref: "#/components/responses/PublicUnprocessableNoStore"
+          description: Comment body or attachment claim is invalid, expired, or quarantined.
+        "429":
+          $ref: "#/components/responses/PublicRateLimitedNoStore"
+        "500":
+          $ref: "#/components/responses/PublicServerErrorNoStore"
+  /api/v1/applications/{application_uuid}/comment-attachments:
+    post:
+      tags:
+        - Public Applications
+      operationId: uploadApplicationCommentAttachmentV1
+      summary: Upload one authenticated comment attachment.
+      description: Uploads one PDF, JPG, JPEG or PNG file for a later application comment. This mutating comment endpoint currently supports cookie-session clients, requires the same workspace query as comments and returns a one-time claim token after a private malware scan. Clients attach the file by sending the returned attachment id and claimToken in POST /api/v1/applications/{application_uuid}/comments. Quarantined files receive no claim token and cannot be submitted or downloaded. Mailbox-authorized citizens with comment permission can upload files for public replies. Unconfirmed or inaccessible cases return 404.
+      security:
+        - CitizenSessionCookie: []
+      parameters:
+        - name: application_uuid
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/JurisdictionRequiredQuery"
+        - $ref: "#/components/parameters/OrganisationQuery"
+        - $ref: "#/components/parameters/CsrfTokenHeader"
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: "#/components/schemas/PublicApplicationCommentAttachmentUploadV1Request"
+      responses:
+        "201":
+          description: Comment attachment uploaded and ready to claim during comment creation.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PrivateNoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicApplicationCommentAttachmentCreatedV1Response"
+        "400":
+          $ref: "#/components/responses/PublicBadRequestNoStore"
+        "401":
+          $ref: "#/components/responses/PublicUnauthorizedNoStore"
+        "403":
+          $ref: "#/components/responses/PublicForbiddenNoStore"
+        "404":
+          $ref: "#/components/responses/PublicNotFoundNoStore"
+        "413":
+          $ref: "#/components/responses/PublicPayloadTooLargeNoStore"
+        "422":
+          $ref: "#/components/responses/PublicUnprocessableNoStore"
+          description: Unsupported extension, file content mismatch, or malware quarantine.
+        "429":
+          $ref: "#/components/responses/PublicRateLimitedNoStore"
+        "500":
+          $ref: "#/components/responses/PublicServerErrorNoStore"
+  /api/v1/staff/applications:
+    get:
+      tags:
+        - Staff Applications
+      operationId: listStaffApplicationsV1
+      summary: List scoped staff applications.
+      description: Returns confirmed applications visible to the authenticated staff account in an explicit jurisdiction or organisation scope. Organisation staff must provide an organisation scope. Jurisdiction-wide reads require a jurisdiction admin membership or bypass permission. Set `confirmation=unconfirmed` to return only unconfirmed applications in the same scope as read-only summaries. Unconfirmed applications are excluded from staff detail, event counters, counts and reports. The confirmed list includes form, workflow, assignment and safe applicant summary data. Use `include=submittedData` only on the confirmed list with one explicit form UUID. The regular list uses offset pagination. With `unreadMessages=true`, use cursor pagination. External references use UUIDs and slugs only.
+      security:
+        - StaffSessionCookie: []
+        - StaffBasicAuth: []
+      parameters:
+        - $ref: "#/components/parameters/JurisdictionRequiredQuery"
+        - $ref: "#/components/parameters/OrganisationQuery"
+        - $ref: "#/components/parameters/StaffApplicationLimitQuery"
+        - $ref: "#/components/parameters/OffsetQuery"
+        - $ref: "#/components/parameters/FormQuery"
+        - $ref: "#/components/parameters/StaffApplicationSortQuery"
+        - $ref: "#/components/parameters/StaffApplicationIncludeQuery"
+        - $ref: "#/components/parameters/StaffApplicationConfirmationQuery"
+        - $ref: "#/components/parameters/StaffApplicationUnreadMessagesQuery"
+        - $ref: "#/components/parameters/StaffApplicationAfterQuery"
+      responses:
+        "200":
+          description: Scoped staff application list.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PrivateNoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StaffApplicationsV1Response"
+        "400":
+          description: Invalid staff list query. Unsupported confirmation values produce `confirmation.invalid`. Combining `confirmation=unconfirmed` with `include=submittedData` produces `include.confirmation_conflict`. See the `unreadMessages` and `after` parameters for their validation errors and conflicts.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PrivateNoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicApiErrorResponse"
+        "401":
+          $ref: "#/components/responses/PublicUnauthorizedNoStore"
+        "403":
+          $ref: "#/components/responses/PublicForbiddenNoStore"
+        "404":
+          $ref: "#/components/responses/PublicNotFoundNoStore"
+  /api/v1/staff/applications/{application_uuid}:
+    get:
+      tags:
+        - Staff Applications
+      operationId: getStaffApplicationV1
+      summary: Return one scoped staff application.
+      description: Returns one application visible to the authenticated staff account in an explicit jurisdiction or organisation scope. Protected submitted fields are redacted unless the account has the protected-data reveal permission. Service accounts must use a future partner API profile, not this staff profile.
+      security:
+        - StaffSessionCookie: []
+        - StaffBasicAuth: []
+      parameters:
+        - name: application_uuid
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/JurisdictionRequiredQuery"
+        - $ref: "#/components/parameters/OrganisationQuery"
+      responses:
+        "200":
+          description: Scoped staff application detail.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PrivateNoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StaffApplicationV1Response"
+        "400":
+          $ref: "#/components/responses/PublicBadRequestNoStore"
+        "401":
+          $ref: "#/components/responses/PublicUnauthorizedNoStore"
+        "403":
+          $ref: "#/components/responses/PublicForbiddenNoStore"
+        "404":
+          $ref: "#/components/responses/PublicNotFoundNoStore"
+  /api/v1/status/{public_status_token}:
+    get:
+      tags:
+        - Public Status
+      operationId: getStatusByPublicTokenV1
+      summary: Return public no-PII status by token.
+      description: Uses the public status token returned once by POST /api/v1/applications, typically through `statusUrl`. An application that needs email confirmation returns 404 `status.not_found` until the address is confirmed. Labels are in the current site language.
+      security: []
+      parameters:
+        - name: public_status_token
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 32
+            maxLength: 96
+            pattern: ^[A-Za-z0-9_-]+$
+        - name: schemaId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/JurisdictionQuery"
+        - $ref: "#/components/parameters/OrganisationQuery"
+      responses:
+        "200":
+          description: Public no-PII application status data.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PrivateNoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicStatusV1Response"
+        "404":
+          $ref: "#/components/responses/PublicNotFoundNoStore"
+        "429":
+          $ref: "#/components/responses/PublicRateLimitedNoStore"
+  /api/v1/staff/applications/counts:
+    get:
+      operationId: getStaffApplicationCountsV1
+      tags:
+        - Staff Applications
+      summary: Return workspace totals and counts by form and form group.
+      security:
+        - StaffBasicAuth: []
+        - StaffSessionCookie: []
+      parameters:
+        - name: jurisdiction
+          in: query
+          required: true
+          schema:
+            $ref: "#/components/schemas/PublicSlug"
+          description: Jurisdiction slug for the staff workspace.
+        - name: organisation
+          in: query
+          schema:
+            $ref: "#/components/schemas/PublicSlug"
+          description: Restrict the workspace to this organisation slug.
+      responses:
+        "200":
+          description: Return workspace totals and counts by form and form group.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PrivateNoStore"
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                  - meta
+                properties:
+                  data:
+                    type: object
+                    required:
+                      - total
+                      - applicationsByForm
+                      - applicationsByFormGroup
+                      - formGroupsByForm
+                      - formGroups
+                    properties:
+                      total:
+                        type: integer
+                        minimum: 0
+                      applicationsByForm:
+                        type: object
+                        propertyNames:
+                          type: string
+                          format: uuid
+                        additionalProperties:
+                          type: integer
+                          minimum: 0
+                      applicationsByFormGroup:
+                        type: object
+                        propertyNames:
+                          type: string
+                          format: uuid
+                        additionalProperties:
+                          type: integer
+                          minimum: 0
+                      formGroupsByForm:
+                        type: object
+                        propertyNames:
+                          type: string
+                          format: uuid
+                        additionalProperties:
+                          type: integer
+                          minimum: 0
+                      formGroups:
+                        type: array
+                        items:
+                          type: object
+                          required:
+                            - id
+                            - label
+                            - formIds
+                          properties:
+                            id:
+                              type: string
+                              format: uuid
+                            label:
+                              type: string
+                            formIds:
+                              type: array
+                              items:
+                                type: string
+                                format: uuid
+                  meta:
+                    type: object
+                    required:
+                      - apiVersion
+                      - resource
+                      - scope
+                    properties:
+                      apiVersion:
+                        type: string
+                        const: "1.0"
+                      resource:
+                        type: string
+                        const: staffApplicationCounts
+                      scope:
+                        type: object
+                        required:
+                          - jurisdiction
+                          - organisation
+                        properties:
+                          jurisdiction:
+                            type:
+                              - string
+                              - "null"
+                          organisation:
+                            type:
+                              - string
+                              - "null"
+        "400":
+          $ref: "#/components/responses/PublicBadRequestNoStore"
+        "401":
+          $ref: "#/components/responses/PublicUnauthorizedNoStore"
+        "403":
+          $ref: "#/components/responses/PublicForbiddenNoStore"
+        "404":
+          $ref: "#/components/responses/PublicNotFoundNoStore"
+  /api/v1/staff/applications/report:
+    get:
+      operationId: getStaffApplicationReportV1
+      tags:
+        - Staff Applications
+      summary: Return workspace totals, deadlines and breakdowns by status, form and day.
+      security:
+        - StaffBasicAuth: []
+        - StaffSessionCookie: []
+      parameters:
+        - name: jurisdiction
+          in: query
+          required: true
+          schema:
+            $ref: "#/components/schemas/PublicSlug"
+          description: Jurisdiction slug for the staff workspace.
+        - name: organisation
+          in: query
+          schema:
+            $ref: "#/components/schemas/PublicSlug"
+          description: Restrict the workspace to this organisation slug.
+        - name: form
+          in: query
+          schema:
+            type: string
+            format: uuid
+          description: Restrict the report to a form visible in this workspace. The aliases schema and formSchema are also accepted.
+        - name: from
+          in: query
+          schema:
+            type: string
+          description: Inclusive creation-time boundary. Use a date (YYYY-MM-DD) in the report time zone or an ISO 8601 date-time with offset.
+        - name: to
+          in: query
+          schema:
+            type: string
+          description: Inclusive creation-time boundary. Use a date (YYYY-MM-DD) in the report time zone or an ISO 8601 date-time with offset.
+      responses:
+        "200":
+          description: Return workspace totals, deadlines and breakdowns by status, form and day.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/PrivateNoStore"
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - data
+                  - meta
+                properties:
+                  data:
+                    type: object
+                    required:
+                      - totals
+                      - deadlines
+                      - byStatus
+                      - byForm
+                      - byDay
+                    properties:
+                      totals:
+                        type: object
+                        required:
+                          - applications
+                          - completed
+                          - open
+                          - followUps
+                          - averageProcessingHours
+                          - medianProcessingHours
+                        properties:
+                          applications:
+                            type: integer
+                            minimum: 0
+                          completed:
+                            type: integer
+                            minimum: 0
+                          open:
+                            type: integer
+                            minimum: 0
+                          followUps:
+                            type: integer
+                            minimum: 0
+                          averageProcessingHours:
+                            type:
+                              - number
+                              - "null"
+                            minimum: 0
+                          medianProcessingHours:
+                            type:
+                              - number
+                              - "null"
+                            minimum: 0
+                      deadlines:
+                        type: object
+                        required:
+                          - overdue
+                          - dueToday
+                          - dueSoon
+                          - today
+                          - horizonDays
+                        properties:
+                          overdue:
+                            type: integer
+                            minimum: 0
+                          dueToday:
+                            type: integer
+                            minimum: 0
+                          dueSoon:
+                            type: integer
+                            minimum: 0
+                          today:
+                            type: string
+                            format: date
+                          horizonDays:
+                            type: integer
+                            minimum: 0
+                      byStatus:
+                        type: array
+                        items:
+                          type: object
+                          required:
+                            - key
+                            - label
+                            - color
+                            - completed
+                            - count
+                          properties:
+                            key:
+                              type: string
+                            label:
+                              type: string
+                            color:
+                              type:
+                                - string
+                                - "null"
+                            completed:
+                              type: boolean
+                            count:
+                              type: integer
+                              minimum: 0
+                      byForm:
+                        type: array
+                        items:
+                          type: object
+                          required:
+                            - key
+                            - label
+                            - count
+                            - averageProcessingHours
+                            - followUpCount
+                          properties:
+                            key:
+                              type: string
+                            label:
+                              type: string
+                            count:
+                              type: integer
+                              minimum: 0
+                            averageProcessingHours:
+                              type:
+                                - number
+                                - "null"
+                              minimum: 0
+                            followUpCount:
+                              type: integer
+                              minimum: 0
+                      byDay:
+                        type: array
+                        items:
+                          type: object
+                          required:
+                            - date
+                            - count
+                          properties:
+                            date:
+                              type: string
+                              format: date
+                            count:
+                              type: integer
+                              minimum: 0
+                  meta:
+                    type: object
+                    required:
+                      - apiVersion
+                      - resource
+                      - scope
+                      - generatedAt
+                      - filters
+                      - timeZone
+                      - dayTimeZone
+                      - truncated
+                    properties:
+                      apiVersion:
+                        type: string
+                        const: "1.0"
+                      resource:
+                        type: string
+                        const: staffApplicationReport
+                      scope:
+                        type: object
+                        required:
+                          - jurisdiction
+                          - organisation
+                        properties:
+                          jurisdiction:
+                            type:
+                              - string
+                              - "null"
+                          organisation:
+                            type:
+                              - string
+                              - "null"
+                      generatedAt:
+                        type: string
+                        format: date-time
+                      filters:
+                        type: object
+                        required:
+                          - form
+                          - from
+                          - to
+                        properties:
+                          form:
+                            type:
+                              - string
+                              - "null"
+                            format: uuid
+                          from:
+                            type:
+                              - string
+                              - "null"
+                            format: date-time
+                          to:
+                            type:
+                              - string
+                              - "null"
+                            format: date-time
+                      timeZone:
+                        type: string
+                        description: IANA time zone for deadline dates and date-only filters.
+                      dayTimeZone:
+                        type: string
+                        const: UTC
+                      truncated:
+                        type: boolean
+                        const: false
+        "400":
+          $ref: "#/components/responses/PublicBadRequestNoStore"
+        "401":
+          $ref: "#/components/responses/PublicUnauthorizedNoStore"
+        "403":
+          $ref: "#/components/responses/PublicForbiddenNoStore"
+        "404":
+          $ref: "#/components/responses/PublicNotFoundNoStore"
+components:
+  securitySchemes:
+    CitizenSessionCookie:
+      type: apiKey
+      in: header
+      name: Cookie
+      description: Authenticated Drupal citizen session cookie, for example the secure `SSESS...` cookie returned by the passwordless flow. The exact cookie name is deployment-specific. The account must have the endpoint-specific citizen permission and must not be a service account.
+    CitizenBasicAuth:
+      type: http
+      scheme: basic
+      description: Optional deployment profile. HTTP Basic can satisfy the same authenticated citizen context when enabled by Drupal and backed by a non-service-account user with the endpoint-specific citizen permission.
+    StaffSessionCookie:
+      type: apiKey
+      in: header
+      name: Cookie
+      description: Authenticated Drupal staff session cookie. Staff sessions come from the first-party sign-in of the casework UI, which is outside v1; the v1 auth routes refuse staff accounts. Integrations use StaffBasicAuth on the read routes. The account must have the operation-specific staff permissions and workspace access. Cookie-session mutations require X-CSRF-Token. Service accounts are excluded.
+    StaffBasicAuth:
+      type: http
+      scheme: basic
+      description: Optional deployment profile for operations that declare StaffBasicAuth. Drupal must enable HTTP Basic for a non-service account with the operation-specific staff permissions and workspace access.
+  parameters:
+    JurisdictionQuery:
+      name: jurisdiction
+      in: query
+      required: false
+      schema:
+        $ref: "#/components/schemas/PublicSlug"
+    JurisdictionRequiredQuery:
+      name: jurisdiction
+      in: query
+      required: true
+      schema:
+        $ref: "#/components/schemas/PublicSlug"
+      description: Required tenant scope for authenticated citizen application reads.
+    OrganisationQuery:
+      name: organisation
+      in: query
+      required: false
+      schema:
+        $ref: "#/components/schemas/PublicSlug"
+      description: Optional organisation slug that narrows a jurisdiction-scoped resource to one organisation. When supported by a resource, organisation-specific content overrides or complements jurisdiction defaults.
+    FormQuery:
+      name: form
+      in: query
+      required: false
+      schema:
+        type: string
+        format: uuid
+      description: Optional public FormSchema UUID used by public content resources that can attach content to one form.
+    PublicDocumentPlacementQuery:
+      name: placement
+      in: query
+      required: false
+      schema:
+        type: string
+        enum:
+          - org_start
+          - form_intro
+          - form_downloads
+          - form_sidebar
+          - submission_success
+      description: Optional display placement for public documents. Unsupported values including the retired `footer` return HTTP 400 with `document.invalid_query` on the list and HTTP 404 on the download.
+    PublicSectionPlacementQuery:
+      name: placement
+      in: query
+      required: false
+      schema:
+        type: string
+        enum:
+          - org_start
+          - form_intro
+          - form_sidebar
+          - submission_success
+      description: Optional display placement for public HTML content sections. Invalid values return `section.invalid_query`.
+    LimitQuery:
+      name: limit
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+      description: Page size for authenticated application lists.
+    StaffApplicationLimitQuery:
+      name: limit
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 500
+        default: 20
+      description: Page size for the consolidated Staff application list.
+    OffsetQuery:
+      name: offset
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 0
+        maximum: 10000
+        default: 0
+      description: Zero-based application list offset.
+    StaffApplicationSortQuery:
+      name: sort
+      in: query
+      required: false
+      schema:
+        type: string
+        enum:
+          - updated
+          - created
+        default: updated
+      description: Sort order for Staff application lists. `updated` sorts by changed time descending, then created time descending. `created` aligns first-party admin list projections with created time descending, then changed time descending.
+    StaffApplicationIncludeQuery:
+      name: include
+      in: query
+      required: false
+      schema:
+        type: string
+        enum:
+          - submittedData
+      description: Includes redacted submitted form data in the confirmed list projection. This value is accepted only together with the `form` query parameter and limits the page size to 100 records.
+    StaffApplicationConfirmationQuery:
+      name: confirmation
+      in: query
+      required: false
+      schema:
+        type: string
+        enum:
+          - unconfirmed
+      description: Omit the parameter for confirmed applications. Set it to `unconfirmed` for read-only summaries of applications awaiting email confirmation.
+    StaffApplicationUnreadMessagesQuery:
+      name: unreadMessages
+      in: query
+      required: false
+      schema:
+        type: boolean
+        default: false
+      description: |
+        Use `true` to select applications with unread published public applicant
+        messages for the authenticated staff account. Messages with attachments
+        count once. The filter respects application and message access and is
+        applied within the selected workspace and optional form. Start without
+        `after`, then follow `meta.page.nextCursor` until `hasMore` is false,
+        including after a page with no matches. Omit `offset` or use zero.
+        A positive offset returns HTTP 400 with
+        `pagination.offset_with_unread_messages`. Combining with
+        `confirmation=unconfirmed` returns HTTP 400 with
+        `unread_messages.confirmation_conflict`. Omit the parameter or use
+        `false` for the regular offset-paginated list. Other values return
+        HTTP 400 with `unread_messages.invalid`.
+    StaffApplicationAfterQuery:
+      name: after
+      in: query
+      required: false
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+        pattern: ^[A-Za-z0-9_-]+$
+      description: |
+        Opaque cursor from the previous unread-filter response. Reuse it
+        verbatim with the same staff account, workspace, optional form and
+        sort. The cursor continues a live list in descending timestamp order
+        with application ID as the final tie-breaker. Scope and form access
+        are checked first. An invalid, modified or mismatched cursor returns
+        HTTP 400 with `pagination.cursor_invalid`.
+        Supplying `after` without `unreadMessages=true` returns HTTP 400 with
+        `pagination.cursor_requires_unread_messages`.
+    IdempotencyKeyHeader:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema:
+        type: string
+        pattern: ^[A-Za-z0-9._:-]{32,128}$
+        minLength: 32
+        maxLength: 128
+        example: retry-550e8400-e29b-41d4-a716-446655440000
+      description: Optional high-entropy client-supplied key for retrying POST /api/v1/applications without creating duplicates. Treat it as a temporary secret retry credential. The key is scoped to this endpoint plus caller/form/auth context and kept for 15 minutes.
+    CsrfTokenHeader:
+      name: X-CSRF-Token
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 16
+      description: CSRF token for cookie-session mutations. Cookie clients fetch it from Drupal's /session/token endpoint after authentication.
+  headers:
+    PrivateNoStore:
+      description: Response is private and not cacheable.
+      schema:
+        type: string
+        example: private, no-store
+    IdempotencyReplayed:
+      description: Present with value true when a response was replayed from an Idempotency-Key record.
+      schema:
+        type: string
+        enum:
+          - "true"
+    PublicCachePolicy:
+      description: Public endpoints attach Drupal cache metadata.
+      schema:
+        type: string
+        example: public, max-age=300
+    ContentDisposition:
+      description: Attachment disposition with a sanitized filename.
+      schema:
+        type: string
+        example: attachment; filename="merkblatt.pdf"
+    XContentTypeOptions:
+      description: Browser MIME-sniffing protection.
+      schema:
+        type: string
+        enum:
+          - nosniff
+        example: nosniff
+    SessionCookie:
+      description: Drupal session cookie. Name and attributes are deployment-specific.
+      schema:
+        type: string
+        example: SSESSabc=...; Path=/; Secure; HttpOnly; SameSite=Lax
+  responses:
+    PublicBadRequestNoStore:
+      description: Invalid request body, path, query parameter or consent state.
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/PrivateNoStore"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/PublicApiErrorResponse"
+          examples:
+            invalidJson:
+              value:
+                error:
+                  code: request.invalid_json
+                  message: Request body must be valid JSON.
+                meta:
+                  apiVersion: "1.0"
+            localeInvalid:
+              value:
+                error:
+                  code: locale.invalid
+                  message: Submission locale is invalid.
+                meta:
+                  apiVersion: "1.0"
+            paginationInvalid:
+              value:
+                error:
+                  code: pagination.invalid
+                  message: Query parameter limit must be an integer between 1 and 100.
+                meta:
+                  apiVersion: "1.0"
+    PublicUnauthorizedNoStore:
+      description: The request requires an authenticated API profile.
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/PrivateNoStore"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/PublicApiErrorResponse"
+    PublicForbiddenNoStore:
+      description: The authenticated account is not allowed to use this v1 resource.
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/PrivateNoStore"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/PublicApiErrorResponse"
+    PublicNotFoundNoStore:
+      description: Resource not found or hidden by scope.
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/PrivateNoStore"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/PublicApiErrorResponse"
+          examples:
+            statusNotFound:
+              value:
+                error:
+                  code: status.not_found
+                  message: Status not found.
+                meta:
+                  apiVersion: "1.0"
+            formNotFound:
+              value:
+                error:
+                  code: form.not_found
+                  message: Form not found.
+                meta:
+                  apiVersion: "1.0"
+            pageNotFound:
+              value:
+                error:
+                  code: page.not_found
+                  message: Page not found.
+                meta:
+                  apiVersion: "1.0"
+    PublicConflictNoStore:
+      description: Attachment claim is already being processed, an idempotent submission is still in progress or an Idempotency-Key was reused with a different payload.
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/PrivateNoStore"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/PublicApiErrorResponse"
+          examples:
+            idempotencyConflict:
+              value:
+                error:
+                  code: idempotency.conflict
+                  message: Idempotency-Key was already used with a different request payload.
+                meta:
+                  apiVersion: "1.0"
+            idempotencyInProgress:
+              value:
+                error:
+                  code: idempotency.in_progress
+                  message: An application submission with this idempotency key is still in progress.
+                meta:
+                  apiVersion: "1.0"
+    PublicPayloadTooLargeNoStore:
+      description: Request body, file or field value exceeds public v1 limits.
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/PrivateNoStore"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/PublicApiErrorResponse"
+    PublicUnprocessableNoStore:
+      description: Submitted application data, comment body or attachment content is not valid. `application.validation_failed` names the first failing visible field in schema order in `details.field` and the reason in `details.issue`. A client that validates against the published form schema before submitting avoids most of these errors.
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/PrivateNoStore"
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/PublicApiErrorResponse"
+              - type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      details:
+                        type: object
+                        properties:
+                          field:
+                            type: string
+                            description: Id of the first failing field.
+                          issue:
+                            type: string
+                            enum:
+                              - required
+                              - format
+                              - option
+                              - options_missing
+                              - minLength
+                              - maxLength
+                              - pattern
+                              - min
+                              - max
+                              - step
+                              - number_format
+                              - number_ambiguous
+                              - date
+                            description: "`required` missing answer, `format` wrong type, email, telephone, built-in format or address, a custom pattern on a field with a built-in format, or more than 5 files on a file field, `option` value not among the options, `options_missing` choice field without options, `minLength` and `maxLength` trimmed text length, `pattern` custom pattern, `min`, `max` and `step` numeric bounds, `number_format` not a number, `number_ambiguous` decimal separator unclear, `date` not a valid calendar date (YYYY-MM-DD)."
+          examples:
+            validationFailed:
+              value:
+                error:
+                  code: application.validation_failed
+                  message: Application data failed validation.
+                  details:
+                    field: activity_description
+                    issue: minLength
+                meta:
+                  apiVersion: "1.0"
+            mimeMismatch:
+              value:
+                error:
+                  code: attachment.mime_mismatch
+                  message: File content does not match the file extension.
+                meta:
+                  apiVersion: "1.0"
+            quarantined:
+              value:
+                error:
+                  code: attachment.quarantined
+                  message: Attachment was quarantined by malware scanning.
+                  details:
+                    attachmentId: 84d2566f-b9a9-4240-8a05-127efb25a3dc
+                    scanStatus: quarantined
+                meta:
+                  apiVersion: "1.0"
+            commentBodyRequired:
+              value:
+                error:
+                  code: comment.body_required
+                  message: The comment body is required.
+                meta:
+                  apiVersion: "1.0"
+    PublicRateLimitedNoStore:
+      description: Rate limit exceeded.
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/PrivateNoStore"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/PublicApiErrorResponse"
+    PublicServerErrorNoStore:
+      description: Server-side processing failed.
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/PrivateNoStore"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/PublicApiErrorResponse"
+  schemas:
+    PublicSlug:
+      type: string
+      pattern: ^(?=.*[a-z])[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?$
+      example: musterstadt
+    ApiV1Meta:
+      type: object
+      required:
+        - apiVersion
+        - resource
+      properties:
+        apiVersion:
+          type: string
+          example: "1.0"
+        resource:
+          type: string
+          example: jurisdictionConfig
+      additionalProperties: false
+    ApiV1ListMeta:
+      type: object
+      required:
+        - apiVersion
+        - resource
+        - count
+      properties:
+        apiVersion:
+          type: string
+          example: "1.0"
+        resource:
+          type: string
+          example: forms
+        count:
+          type: integer
+          minimum: 0
+      additionalProperties: false
+    PublicAuthCodeRequestMetaV1:
+      type: object
+      required:
+        - apiVersion
+        - resource
+      properties:
+        apiVersion:
+          type: string
+          example: "1.0"
+        resource:
+          type: string
+          enum:
+            - authCodeRequest
+      additionalProperties: false
+    PublicAuthSessionMetaV1:
+      type: object
+      required:
+        - apiVersion
+        - resource
+      properties:
+        apiVersion:
+          type: string
+          example: "1.0"
+        resource:
+          type: string
+          enum:
+            - authSession
+      additionalProperties: false
+    PublicAuthCodeRequestV1Request:
+      type: object
+      required:
+        - email
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        langcode:
+          type: string
+          minLength: 2
+          maxLength: 12
+          example: de
+      additionalProperties: false
+    PublicAuthCodeRequestV1Response:
+      type: object
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          $ref: "#/components/schemas/PublicAuthCodeRequestV1"
+        meta:
+          $ref: "#/components/schemas/PublicAuthCodeRequestMetaV1"
+      additionalProperties: false
+    PublicAuthCodeRequestV1:
+      type: object
+      required:
+        - type
+        - delivery
+        - expiresIn
+        - codeLength
+        - challengeId
+      properties:
+        type:
+          type: string
+          enum:
+            - auth_code_request
+        delivery:
+          type: string
+          enum:
+            - email
+        expiresIn:
+          type: integer
+          minimum: 1
+          description: Seconds until the OTP code expires.
+        codeLength:
+          type: integer
+          minimum: 4
+          maximum: 9
+        challengeId:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+          description: Server-side session-bound challenge, valid for 600 seconds. Submit this value with the session cookie from the same response when verifying the OTP code.
+      additionalProperties: false
+    PublicAuthVerifyCodeV1Request:
+      type: object
+      required:
+        - email
+        - code
+        - challengeId
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        code:
+          type: string
+          pattern: ^[0-9]{4,9}$
+        challengeId:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+      additionalProperties: false
+    PublicAuthSessionV1Response:
+      type: object
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          $ref: "#/components/schemas/PublicAuthSessionV1"
+        meta:
+          $ref: "#/components/schemas/PublicAuthSessionMetaV1"
+      additionalProperties: false
+    PublicAuthSessionV1:
+      type: object
+      required:
+        - type
+        - authenticated
+        - user
+      properties:
+        type:
+          type: string
+          enum:
+            - auth_session
+        authenticated:
+          type: boolean
+        user:
+          oneOf:
+            - $ref: "#/components/schemas/PublicAuthUserV1"
+            - type: "null"
+      additionalProperties: false
+    PublicAuthUserV1:
+      type: object
+      required:
+        - type
+        - id
+        - name
+        - email
+        - roles
+        - authProvider
+        - assuranceLevel
+      properties:
+        type:
+          type: string
+          enum:
+            - user
+        id:
+          oneOf:
+            - type: string
+              format: uuid
+            - type: "null"
+        name:
+          type: string
+        email:
+          type: string
+          format: email
+        roles:
+          type: array
+          items:
+            type: string
+        authProvider:
+          type: string
+          pattern: ^[A-Za-z0-9_-]+$
+          example: passwordless
+        assuranceLevel:
+          type:
+            - string
+            - "null"
+      additionalProperties: false
+    PublicPaginationV1:
+      type: object
+      required:
+        - limit
+        - offset
+        - hasMore
+      properties:
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+        offset:
+          type: integer
+          minimum: 0
+          maximum: 10000
+        hasMore:
+          type: boolean
+        nextOffset:
+          type: integer
+          minimum: 1
+      additionalProperties: false
+    StaffPaginationV1:
+      type: object
+      required:
+        - limit
+        - offset
+        - hasMore
+      properties:
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 500
+        offset:
+          type: integer
+          minimum: 0
+          maximum: 10000
+        hasMore:
+          type: boolean
+        nextOffset:
+          type: integer
+          minimum: 1
+      additionalProperties: false
+    StaffUnreadMessagePaginationV1:
+      type: object
+      required:
+        - limit
+        - hasMore
+      properties:
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 500
+        hasMore:
+          type: boolean
+          description: True if the scan stopped at a full page or reached its candidate budget and further candidates remain. A later page may be empty.
+        nextCursor:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: ^[A-Za-z0-9_-]+$
+          description: Present exactly when hasMore is true. Pass this value as after to resume after the last scanned candidate.
+      if:
+        properties:
+          hasMore:
+            const: true
+      then:
+        required:
+          - nextCursor
+      else:
+        properties:
+          nextCursor: false
+      additionalProperties: false
+    PublicApplicationListMetaV1:
+      type: object
+      required:
+        - apiVersion
+        - resource
+        - count
+        - page
+      properties:
+        apiVersion:
+          type: string
+          example: "1.0"
+        resource:
+          type: string
+          enum:
+            - applications
+        count:
+          type: integer
+          minimum: 0
+        page:
+          $ref: "#/components/schemas/PublicPaginationV1"
+      additionalProperties: false
+    PublicApplicationDetailMetaV1:
+      type: object
+      required:
+        - apiVersion
+        - resource
+        - protectedDataRedacted
+      properties:
+        apiVersion:
+          type: string
+          example: "1.0"
+        resource:
+          type: string
+          enum:
+            - application
+        protectedDataRedacted:
+          type: boolean
+          description: True when the submitted schema contains protected fields or the schema could not be resolved fail-closed.
+      additionalProperties: false
+    StaffApplicationListMetaV1:
+      type: object
+      required:
+        - apiVersion
+        - resource
+        - count
+        - page
+        - workflowStatuses
+        - events
+      properties:
+        apiVersion:
+          type: string
+          example: "1.0"
+        resource:
+          type: string
+          enum:
+            - staffApplications
+        count:
+          type: integer
+          minimum: 0
+          description: Number of applications returned on this page.
+        page:
+          oneOf:
+            - $ref: "#/components/schemas/StaffPaginationV1"
+            - $ref: "#/components/schemas/StaffUnreadMessagePaginationV1"
+        workflowStatuses:
+          type: array
+          description: Render-ready workflow statuses referenced by this result page. Empty for the unconfirmed list.
+          items:
+            $ref: "#/components/schemas/StaffWorkflowStatusV1"
+        events:
+          type: object
+          description: Sparse event counts by confirmed application UUID and event kind. An empty object for the unconfirmed list.
+          additionalProperties:
+            $ref: "#/components/schemas/StaffApplicationEventCountsV1"
+      additionalProperties: false
+    StaffApplicationDetailMetaV1:
+      type: object
+      required:
+        - apiVersion
+        - resource
+        - protectedDataRedacted
+        - events
+      properties:
+        apiVersion:
+          type: string
+          example: "1.0"
+        resource:
+          type: string
+          enum:
+            - staffApplication
+        protectedDataRedacted:
+          type: boolean
+          description: True when protected submitted fields were redacted for this staff account.
+        events:
+          $ref: "#/components/schemas/StaffApplicationEventsV1"
+      additionalProperties: false
+    StaffApplicationEventCountsV1:
+      type: object
+      description: Only accessible kinds with positive counts are included. The message count is personal and covers published public applicant messages.
+      additionalProperties:
+        type: integer
+        minimum: 1
+    StaffApplicationEventsV1:
+      type: object
+      required:
+        - counts
+        - previousSeenAt
+        - seenAt
+        - newEventIds
+        - newMessageIds
+        - seenTokens
+      properties:
+        counts:
+          $ref: "#/components/schemas/StaffApplicationEventCountsV1"
+        previousSeenAt:
+          type: object
+          additionalProperties:
+            type:
+              - integer
+              - "null"
+          description: Prior section visit times as Unix timestamps, keyed by event kind. Read-only.
+        seenAt:
+          type: object
+          additionalProperties:
+            type:
+              - integer
+              - "null"
+          description: Last recorded section visit times of the first-party staff UI as Unix timestamps, keyed by event kind. Reading the application does not record a visit. Read-only.
+        newEventIds:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              type: string
+        newMessageIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+        seenTokens:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              type: string
+              pattern: ^[a-f0-9]{64}$
+          description: Opaque tokens of the new events, keyed by event kind, with which the first-party staff UI acknowledges them. Read-only; v1 has no route that accepts them.
+      additionalProperties: false
+      description: "New events and messages of one application for the requesting staff account. previousSeenAt, seenAt and seenTokens reflect the read state of the first-party staff UI. They are read-only information for integrations: v1 has no route that sets or consumes them."
+    PublicApplicationCommentListMetaV1:
+      type: object
+      required:
+        - apiVersion
+        - resource
+        - count
+        - page
+      properties:
+        apiVersion:
+          type: string
+          example: "1.0"
+        resource:
+          type: string
+          enum:
+            - applicationComments
+        count:
+          type: integer
+          minimum: 0
+        page:
+          $ref: "#/components/schemas/PublicPaginationV1"
+      additionalProperties: false
+    PublicApplicationCommentMetaV1:
+      type: object
+      required:
+        - apiVersion
+        - resource
+      properties:
+        apiVersion:
+          type: string
+          example: "1.0"
+        resource:
+          type: string
+          enum:
+            - applicationComment
+      additionalProperties: false
+    PublicApiErrorResponse:
+      type: object
+      required:
+        - error
+        - meta
+      properties:
+        error:
+          type: object
+          required:
+            - code
+            - message
+          properties:
+            code:
+              type: string
+              example: jurisdiction.not_found
+            message:
+              type: string
+              example: Jurisdiction not found.
+            details:
+              type: object
+              additionalProperties: true
+          additionalProperties: false
+        meta:
+          type: object
+          required:
+            - apiVersion
+          properties:
+            apiVersion:
+              type: string
+              example: "1.0"
+          additionalProperties: false
+      additionalProperties: false
+    PublicJurisdictionBoundaryV1Response:
+      type: object
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          type: object
+          required:
+            - boundary
+          properties:
+            boundary:
+              oneOf:
+                - $ref: "#/components/schemas/JurisdictionBoundaryFeatureCollection"
+                - type: "null"
+        meta:
+          type: object
+          required:
+            - apiVersion
+            - resource
+          properties:
+            apiVersion:
+              type: string
+              const: "1.0"
+            resource:
+              type: string
+              const: jurisdictionBoundary
+    JurisdictionBoundaryFeatureCollection:
+      type: object
+      required:
+        - type
+        - features
+      properties:
+        type:
+          type: string
+          const: FeatureCollection
+        features:
+          type: array
+          minItems: 1
+          maxItems: 25
+          items:
+            type: object
+            required:
+              - type
+              - properties
+              - geometry
+            properties:
+              type:
+                type: string
+                const: Feature
+              properties:
+                type:
+                  - object
+                  - array
+                description: Free feature properties, at most 4096 bytes as JSON. An empty set is serialized as an empty array.
+              geometry:
+                oneOf:
+                  - type: object
+                    required:
+                      - type
+                      - coordinates
+                    properties:
+                      type:
+                        type: string
+                        const: Polygon
+                      coordinates:
+                        $ref: "#/components/schemas/JurisdictionBoundaryPolygonCoordinates"
+                  - type: object
+                    required:
+                      - type
+                      - coordinates
+                    properties:
+                      type:
+                        type: string
+                        const: MultiPolygon
+                      coordinates:
+                        type: array
+                        minItems: 1
+                        items:
+                          $ref: "#/components/schemas/JurisdictionBoundaryPolygonCoordinates"
+    JurisdictionBoundaryPolygonCoordinates:
+      type: array
+      minItems: 1
+      description: Exterior ring first, then optional holes. Each ring is closed. At most 100000 positions in total across all features.
+      items:
+        type: array
+        minItems: 4
+        items:
+          type: array
+          minItems: 2
+          maxItems: 2
+          prefixItems:
+            - type: number
+              minimum: -180
+              maximum: 180
+            - type: number
+              minimum: -90
+              maximum: 90
+    PublicJurisdictionConfigV1Response:
+      type: object
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          $ref: "#/components/schemas/PublicJurisdictionConfigV1"
+        meta:
+          $ref: "#/components/schemas/ApiV1Meta"
+      additionalProperties: false
+    PublicJurisdictionConfigV1:
+      type: object
+      required:
+        - jurisdiction
+        - theme
+        - languages
+        - general
+        - legal
+        - customCss
+      properties:
+        jurisdiction:
+          type: object
+          required:
+            - slug
+            - uuid
+            - name
+          properties:
+            slug:
+              $ref: "#/components/schemas/PublicSlug"
+            uuid:
+              type: string
+              format: uuid
+            name:
+              type: string
+          additionalProperties: false
+        theme:
+          type: object
+          properties:
+            primary:
+              type:
+                - string
+                - "null"
+            secondary:
+              type:
+                - string
+                - "null"
+            neutral:
+              type:
+                - string
+                - "null"
+            logoDataUrl:
+              type:
+                - string
+                - "null"
+              description: Base64 data URL for the public workspace logo, if configured.
+            logoDarkDataUrl:
+              type:
+                - string
+                - "null"
+              description: Base64 data URL for the logo on dark screen views, if configured. Mails, letterheads and print use logoDataUrl only.
+            logoAlt:
+              type:
+                - string
+                - "null"
+              description: Alternative text for the public workspace logo.
+          additionalProperties: false
+        languages:
+          type: object
+          required:
+            - default
+            - available
+          properties:
+            default:
+              type: string
+              example: de
+            available:
+              type: array
+              items:
+                type: string
+          additionalProperties: false
+        general:
+          type: object
+          required:
+            - contactEmail
+            - website
+            - phone
+          properties:
+            contactEmail:
+              type: string
+            website:
+              type: string
+            phone:
+              type: string
+          additionalProperties: false
+        legal:
+          type: object
+          required:
+            - legalNotice
+            - privacyPolicy
+          properties:
+            legalNotice:
+              type: string
+            privacyPolicy:
+              type: string
+          additionalProperties: false
+        customCss:
+          type: string
+        applicantProfile:
+          $ref: "#/components/schemas/PublicApplicantProfileConfigV1"
+      additionalProperties: false
+    PublicApplicantProfileConfigV1:
+      type: object
+      description: Applicant profile switch of the jurisdiction and the backend-owned consent texts. The templates contain the placeholder `{stelle}`, which a client replaces literally with the label of the organisation or jurisdiction the consent names. The response is publicly cached for up to 3600 seconds, so switching the profile off may reach clients late; the backend stops profile synchronisation immediately.
+      required:
+        - enabled
+        - scope
+        - bankConsent
+        - consentTextVersion
+        - consentText
+        - bankConsentTextVersion
+        - bankConsentText
+      properties:
+        enabled:
+          type: boolean
+          description: Whether the jurisdiction offers the applicant profile. Default false.
+        bankConsent:
+          type: boolean
+          description: Whether the jurisdiction also offers the separate bank details checkbox. Default false; only effective together with `enabled`. While false, a submitted `bankConsent` is not stored and no bank details reach a profile.
+        scope:
+          type: string
+          enum:
+            - organisation
+            - jurisdiction
+          description: Profile scope. Only `organisation` has an effect today; `jurisdiction` is stored but reserved.
+        consentTextVersion:
+          type: string
+          example: 2026-11-20
+          description: Current version of the contact consent text.
+        consentText:
+          type: object
+          description: Legacy jurisdiction-wide contact template with the `{stelle}` placeholder. Use the form detail offer to collect consent.
+          additionalProperties:
+            type: string
+        bankConsentTextVersion:
+          type: string
+          example: 2026-11-20
+          description: Current version of the bank consent text.
+        bankConsentText:
+          type: object
+          description: Legacy jurisdiction-wide bank template with the `{stelle}` placeholder. Use the form detail offer to collect consent.
+          additionalProperties:
+            type: string
+      additionalProperties: false
+    PublicContentPageV1Response:
+      type: object
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          $ref: "#/components/schemas/PublicContentPageV1"
+        meta:
+          $ref: "#/components/schemas/ApiV1Meta"
+      additionalProperties: false
+    PublicContentPageListV1Response:
+      type: object
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/PublicContentPageSummaryV1"
+        meta:
+          $ref: "#/components/schemas/ApiV1Meta"
+      additionalProperties: false
+    PublicContentPageSummaryV1:
+      type: object
+      required:
+        - type
+        - id
+        - attributes
+      properties:
+        type:
+          type: string
+          enum:
+            - page
+        id:
+          type: string
+          format: uuid
+        attributes:
+          $ref: "#/components/schemas/PublicContentPageSummaryAttributesV1"
+      additionalProperties: false
+    PublicContentPageSummaryAttributesV1:
+      type: object
+      required:
+        - title
+        - langcode
+        - changed
+        - slug
+        - path
+        - footerVisible
+        - order
+      properties:
+        key:
+          type:
+            - string
+            - "null"
+          pattern: ^[a-z][a-z0-9_]{0,63}$
+        title:
+          type: string
+        langcode:
+          type: string
+          example: en
+        changed:
+          type: integer
+          minimum: 0
+        slug:
+          type: string
+          pattern: ^[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?$
+        path:
+          type: string
+          pattern: ^/pages/[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?$
+        footerVisible:
+          type: boolean
+        order:
+          type: integer
+      additionalProperties: false
+    PublicContentPageV1:
+      type: object
+      required:
+        - type
+        - id
+        - attributes
+      properties:
+        type:
+          type: string
+          enum:
+            - page
+        id:
+          type: string
+          format: uuid
+        attributes:
+          $ref: "#/components/schemas/PublicContentPageAttributesV1"
+      additionalProperties: false
+    PublicContentPageAttributesV1:
+      type: object
+      required:
+        - title
+        - body
+        - langcode
+        - changed
+      properties:
+        key:
+          type:
+            - string
+            - "null"
+          pattern: ^[a-z][a-z0-9_]{0,63}$
+        slug:
+          type:
+            - string
+            - "null"
+          pattern: ^[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?$
+        path:
+          type:
+            - string
+            - "null"
+          pattern: ^/pages/[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?$
+        title:
+          type: string
+        body:
+          $ref: "#/components/schemas/PublicContentPageBodyV1"
+        langcode:
+          type: string
+          example: en
+        changed:
+          type: integer
+          minimum: 0
+      additionalProperties: false
+    PublicContentPageBodyV1:
+      type: object
+      required:
+        - value
+        - processed
+        - format
+      properties:
+        value:
+          type: string
+          enum:
+            - ""
+          description: Raw body values are intentionally never emitted.
+        processed:
+          type: string
+          description: Sanitized HTML. Empty when the stored field format is not allowed for public output.
+        format:
+          type:
+            - string
+            - "null"
+          example: basic_html
+      additionalProperties: false
+    PublicDocumentListV1Response:
+      type: object
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/PublicDocumentV1"
+        meta:
+          $ref: "#/components/schemas/ApiV1Meta"
+      additionalProperties: false
+    PublicContentSectionListV1Response:
+      type: object
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/PublicContentSectionV1"
+        meta:
+          $ref: "#/components/schemas/ApiV1Meta"
+      additionalProperties: false
+    PublicContentSectionV1:
+      type: object
+      required:
+        - type
+        - id
+        - attributes
+      properties:
+        type:
+          type: string
+          enum:
+            - contentSection
+        id:
+          type: string
+          format: uuid
+        attributes:
+          $ref: "#/components/schemas/PublicContentSectionAttributesV1"
+      additionalProperties: false
+    PublicContentSectionAttributesV1:
+      type: object
+      required:
+        - title
+        - body
+        - placement
+        - order
+        - form
+        - langcode
+        - changed
+      properties:
+        title:
+          type: string
+        body:
+          $ref: "#/components/schemas/PublicContentPageBodyV1"
+        placement:
+          type: string
+          enum:
+            - org_start
+            - form_intro
+            - form_downloads
+            - form_sidebar
+            - submission_success
+          description: "`form_downloads` is a placement for documents. Sections and documents share the stored field, so a section edited outside the API can carry it; clients ignore such sections. The placement filter of this route does not accept it."
+        order:
+          type: integer
+        form:
+          oneOf:
+            - $ref: "#/components/schemas/PublicDocumentFormReferenceV1"
+            - type: "null"
+        langcode:
+          type: string
+          example: de
+        changed:
+          type: integer
+          minimum: 0
+      additionalProperties: false
+    PublicDocumentV1:
+      type: object
+      required:
+        - type
+        - id
+        - attributes
+      properties:
+        type:
+          type: string
+          enum:
+            - publicDocument
+        id:
+          type: string
+          format: uuid
+        attributes:
+          $ref: "#/components/schemas/PublicDocumentAttributesV1"
+      additionalProperties: false
+    PublicDocumentAttributesV1:
+      type: object
+      required:
+        - title
+        - description
+        - placement
+        - order
+        - file
+        - form
+        - langcode
+        - changed
+      properties:
+        title:
+          type: string
+        description:
+          $ref: "#/components/schemas/PublicContentPageBodyV1"
+        placement:
+          type: string
+          enum:
+            - org_start
+            - form_intro
+            - form_downloads
+            - form_sidebar
+            - submission_success
+        order:
+          type: integer
+        file:
+          $ref: "#/components/schemas/PublicDocumentFileV1"
+        form:
+          oneOf:
+            - $ref: "#/components/schemas/PublicDocumentFormReferenceV1"
+            - type: "null"
+        langcode:
+          type: string
+          example: de
+        revisionId:
+          type: integer
+          minimum: 1
+          description: Revision number of the editorial document. It changes when the document is edited and can serve as a cache key. It does not address any resource.
+        changed:
+          type: integer
+          minimum: 0
+      additionalProperties: false
+    PublicDocumentFileV1:
+      type: object
+      required:
+        - filename
+        - mimeType
+        - size
+        - url
+      properties:
+        filename:
+          type: string
+        mimeType:
+          type: string
+          enum:
+            - application/pdf
+            - image/jpeg
+            - image/png
+        size:
+          type: integer
+          minimum: 0
+        url:
+          type: string
+          description: Relative scope-checked download URL for the public document file. Private submission attachments are never exposed through this resource.
+          pattern: ^/api/v1/jurisdictions/[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?/documents/[0-9a-f-]{36}/file
+      additionalProperties: false
+    PublicDocumentFormReferenceV1:
+      type: object
+      required:
+        - id
+        - title
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+      additionalProperties: false
+    PublicFormsV1Response:
+      type: object
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/PublicFormSummaryV1"
+        meta:
+          $ref: "#/components/schemas/ApiV1ListMeta"
+      additionalProperties: false
+    PublicFormV1Response:
+      type: object
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          $ref: "#/components/schemas/PublicFormV1"
+        meta:
+          $ref: "#/components/schemas/ApiV1Meta"
+      additionalProperties: false
+    PublicFormSummaryV1:
+      description: Catalogue entry of a published internet form.
+      allOf:
+        - $ref: "#/components/schemas/PublicFormSummaryFieldsV1"
+      unevaluatedProperties: false
+    PublicFormSummaryFieldsV1:
+      type: object
+      description: Properties shared by the catalogue entry and the form detail. The closed variants are PublicFormSummaryV1 and PublicFormV1.
+      required:
+        - id
+        - type
+        - title
+        - description
+        - status
+        - publicationScope
+        - version
+        - jurisdiction
+        - organisation
+        - path
+        - keywords
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum:
+            - form
+        title:
+          type: string
+        description:
+          type: string
+        status:
+          type: string
+          enum:
+            - published
+        publicationScope:
+          type: string
+          enum:
+            - internet
+        version:
+          type: integer
+          minimum: 1
+        jurisdiction:
+          oneOf:
+            - $ref: "#/components/schemas/PublicGroupRefV1"
+            - type: "null"
+        organisation:
+          oneOf:
+            - $ref: "#/components/schemas/PublicGroupRefV1"
+            - type: "null"
+        path:
+          type: string
+          description: Relative route of the reference citizen UI, `/{jurisdiction}/{organisation}/form/{uuid}`, `/{jurisdiction}/form/{uuid}` or `/form/{uuid}`. It is not an API URL. Another frontend may ignore it or use the same pattern for its own routes.
+          example: /musterstadt/citizen-services/form/4ebef1d0-c8d4-49fa-9957-0338b8fcbe17
+        keywords:
+          type: array
+          maxItems: 30
+          description: Search hints from the title, description, section and field texts, including translations.
+          items:
+            type: string
+        i18n:
+          $ref: "#/components/schemas/PublicFormTextI18nV1"
+    PublicFormV1:
+      description: Form detail with the public FormSchema projection.
+      unevaluatedProperties: false
+      allOf:
+        - $ref: "#/components/schemas/PublicFormSummaryFieldsV1"
+        - type: object
+          required:
+            - schema
+            - deliveryOffer
+            - profileConsentOffers
+          properties:
+            schema:
+              $ref: "#/components/schemas/PublicFormSchemaV1"
+            deliveryOffer:
+              $ref: "#/components/schemas/DeliveryOfferV1"
+            profileConsentOffers:
+              description: Current form-specific optional offers, available before login. Null when the application module is unavailable. v1 accepts the consent on submission; prefill from the applicant profile is available only in the reference UI in this version.
+              oneOf:
+                - $ref: "#/components/schemas/PublicFormProfileConsentOffersV1"
+                - type: "null"
+    PublicFormProfileConsentOffersV1:
+      type: object
+      required:
+        - de
+        - en
+      additionalProperties: false
+      properties:
+        de:
+          $ref: "#/components/schemas/PublicFormProfileConsentLocaleV1"
+        en:
+          $ref: "#/components/schemas/PublicFormProfileConsentLocaleV1"
+    PublicFormProfileConsentLocaleV1:
+      type: object
+      required:
+        - contact
+        - bank
+      additionalProperties: false
+      properties:
+        contact:
+          oneOf:
+            - $ref: "#/components/schemas/PublicFormProfileConsentOfferV1"
+            - type: "null"
+        bank:
+          description: Available only when the form also offers contact consent and bank data reuse is enabled. Covers person.iban and person.account_holder. The values are stored for reuse by the office and are never returned for prefill in this version; `fields` names the profile keys for display only.
+          oneOf:
+            - $ref: "#/components/schemas/PublicFormProfileConsentOfferV1"
+            - type: "null"
+    PublicFormProfileConsentOfferV1:
+      type: object
+      required:
+        - id
+        - textVersion
+        - text
+        - fields
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          description: Opaque offer ID bound to consent kind, form revision, office, locale, field list and wording.
+        textVersion:
+          type: string
+          example: 2026-11-20
+        text:
+          type: string
+          description: Rendered plain text. Display verbatim before accepting consent.
+        fields:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          description: Ordered applicant CRM keys covered by the offer. Contains no submitted values.
+          items:
+            type: string
+    DeliveryRouteV1:
+      type: string
+      enum:
+        - portal
+        - postal
+        - bundid
+      description: "How the authority answers: `portal` in the citizen portal with an email notice, `postal` by post, `bundid` into the BundID postbox. Decisions always go by post in this version; a copy stays in the citizen portal."
+    DeliveryOfferV1:
+      type: object
+      description: "Delivery routes the citizen may choose on this form and the preselected one. Only routes that work today are offered: `bundid` appears only once a BundID postbox is connected. A form without an offer (`configured: false`) asks nothing; its applications use the citizen portal. Clients show a choice only when more than one route is offered."
+      required:
+        - configured
+      properties:
+        configured:
+          type: boolean
+        routes:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/DeliveryRouteV1"
+        default:
+          $ref: "#/components/schemas/DeliveryRouteV1"
+      additionalProperties: false
+      examples:
+        - configured: true
+          routes:
+            - portal
+            - postal
+          default: portal
+        - configured: false
+    PublicGroupRefV1:
+      type: object
+      required:
+        - slug
+        - name
+        - uuid
+      properties:
+        slug:
+          oneOf:
+            - $ref: "#/components/schemas/PublicSlug"
+            - type: "null"
+        name:
+          type: string
+        uuid:
+          type: string
+          format: uuid
+      additionalProperties: false
+    PublicFormSchemaV1:
+      type: object
+      required:
+        - title
+        - sections
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        description:
+          type: string
+        i18n:
+          $ref: "#/components/schemas/PublicFormTextI18nV1"
+        version:
+          type: number
+        auth:
+          $ref: "#/components/schemas/PublicFormAuthV1"
+        sections:
+          type: array
+          minItems: 1
+          description: Sections in schema order. Fields are evaluated in this order across all sections, for conditions as well as for the first validation error of a submission.
+          items:
+            $ref: "#/components/schemas/PublicFormSectionV1"
+      additionalProperties: false
+    PublicFormTextI18nV1:
+      type: object
+      description: Translations keyed by language code (for example `en`), at most 16 languages. The base texts are in the form's source language. A missing key falls back to the base text.
+      maxProperties: 16
+      propertyNames:
+        pattern: ^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$
+      additionalProperties:
+        type: object
+        minProperties: 1
+        properties:
+          title:
+            type: string
+            maxLength: 5000
+          description:
+            type: string
+            maxLength: 5000
+        additionalProperties: false
+    PublicFieldI18nV1:
+      type: object
+      description: Field translations keyed by language code, at most 16 languages. `options` holds the translated option labels either as a list in the order of `options` or as a map from the canonical option value to its label. Submissions always use the canonical option values.
+      maxProperties: 16
+      propertyNames:
+        pattern: ^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$
+      additionalProperties:
+        type: object
+        minProperties: 1
+        properties:
+          label:
+            type: string
+            maxLength: 5000
+          placeholder:
+            type: string
+            maxLength: 5000
+          options:
+            oneOf:
+              - type: array
+                items:
+                  type: string
+                  maxLength: 5000
+              - type: object
+                additionalProperties:
+                  type: string
+                  maxLength: 5000
+        additionalProperties: false
+    PublicFormSectionV1:
+      type: object
+      required:
+        - id
+        - title
+        - fields
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        description:
+          type: string
+        i18n:
+          $ref: "#/components/schemas/PublicFormTextI18nV1"
+        repeatable:
+          type: boolean
+          description: Informational in Public v1. A submission carries one instance of the section, with values keyed flat by field id like every other section. Multiple entries per section exist only for intake by the authority, not for public submissions.
+        maxInstances:
+          type: number
+          description: Informational in Public v1, see `repeatable`.
+        addressGroups:
+          type: array
+          description: Display hint that four text fields of this section form one postal address. The fields stay separate submission fields; the group creates no field of its own.
+          items:
+            $ref: "#/components/schemas/PublicAddressGroupV1"
+        fields:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/PublicFormFieldV1"
+      additionalProperties: false
+    PublicAddressGroupV1:
+      type: object
+      required:
+        - id
+        - fields
+        - autocomplete
+        - map
+        - boundary
+      properties:
+        id:
+          type: string
+        label:
+          type: string
+        fields:
+          type: object
+          description: Field ids of the section that hold the address parts.
+          required:
+            - street
+            - houseNumber
+            - postcode
+            - city
+          properties:
+            street:
+              type: string
+            houseNumber:
+              type: string
+            postcode:
+              type: string
+            city:
+              type: string
+          additionalProperties: false
+        autocomplete:
+          type: boolean
+          description: Whether the reference UI offers address suggestions.
+        map:
+          type: boolean
+          description: Whether the reference UI shows a map.
+        boundary:
+          type: string
+          enum:
+            - off
+            - advisory
+          description: "`advisory` shows a hint when the address lies outside the jurisdiction boundary (GET /api/v1/jurisdictions/{slug}/boundary). The backend does not restrict addresses."
+      additionalProperties: false
+    PublicAddressWidgetV1:
+      type: object
+      description: Display options of an `address` field. Always present on address fields.
+      required:
+        - autocomplete
+        - map
+        - boundary
+      properties:
+        autocomplete:
+          type: boolean
+        map:
+          type: boolean
+        boundary:
+          type: string
+          enum:
+            - off
+            - advisory
+      additionalProperties: false
+    PublicFormFieldV1:
+      type: object
+      required:
+        - id
+        - type
+        - label
+      properties:
+        id:
+          type: string
+        type:
+          type: string
+          enum:
+            - text
+            - textarea
+            - email
+            - tel
+            - number
+            - date
+            - select
+            - radio
+            - checkbox
+            - address
+            - file
+          description: "`checkbox` without `options` is a single checkbox with a boolean value. `checkbox` with `options` is a multiple choice; its value is a list of option values. `address` takes a PublicAddressValueV1 object. `file` fields take no value in `data`; files are bound through `attachments` of the submission."
+        label:
+          type: string
+        placeholder:
+          type: string
+        i18n:
+          $ref: "#/components/schemas/PublicFieldI18nV1"
+        sensitive:
+          type: boolean
+          const: true
+          description: Present only on fields the form marks as sensitive. Such fields never carry `crm_key`.
+        privacy:
+          type: object
+          description: Data protection classification of the field.
+          required:
+            - kind
+          properties:
+            kind:
+              type: string
+              enum:
+                - not_personal
+                - contact
+                - identity
+                - financial
+                - special_category
+                - criminal_offense
+                - other_personal
+          additionalProperties: false
+        widget:
+          $ref: "#/components/schemas/PublicAddressWidgetV1"
+        format:
+          type: string
+          enum:
+            - postal_code
+            - iban
+            - bic
+            - tax_id
+            - currency
+            - reference_number
+            - url
+        required:
+          type: boolean
+        defaultValue:
+          description: Optional published initial answer. Textual fields use strings, choices must match an option, single checkboxes use booleans, and number fields use finite numbers or unambiguous decimal strings (comma or dot). Invalid types, choices, calendar dates, email/telephone and built-in formats, trimmed lengths and numeric bounds are omitted. Required fields receive no empty default. Defaults with custom patterns are omitted; only bounded built-in patterns are evaluated. Every positive step is checked relative to min (default 0), using the submission tolerance. Currency defaults use an implicit minimum of 0 and step of 0.01 unless explicitly configured. An integral step with an integral minimum additionally requires an integer. JSON integers outside plus or minus (2^53 - 1) are omitted; larger exact values require validated numeric strings, which retain their spelling. File, address and multiple-choice checkbox defaults are omitted. The client applies defaults only to absent answers. In the reference UI, which alone offers profile prefill in this version, a later profile value may replace untouched defaults, never edited, cleared or deliberately re-entered answers. On logout or profile disable, values still equal to the applied profile value are reverted, even if retyped. Origin metadata is never submitted.
+          oneOf:
+            - type: string
+              maxLength: 10000
+            - type: number
+              minimum: -9007199254740991
+              maximum: 9007199254740991
+            - type: boolean
+        crm_key:
+          type: string
+          enum:
+            - person.full_name
+            - person.first_name
+            - person.last_name
+            - person.email
+            - person.phone
+            - person.address
+            - person.street
+            - person.house_number
+            - person.postal_code
+            - person.city
+            - person.birthdate
+            - person.gender
+            - person.nationality
+            - person.marital_status
+          description: Applicant profile key of the field. Emitted only for fields that are not sensitive, whose `privacy.kind` is `contact` or `identity` and whose type fits the key. In this version only the reference UI prefills fields from the applicant profile; Public v1 has no route that returns profile values.
+        options:
+          type: array
+          description: Canonical option values of `select`, `radio` and multiple-choice `checkbox` fields.
+          items:
+            type: string
+        validation:
+          $ref: "#/components/schemas/PublicFieldValidationV1"
+        conditionalOn:
+          $ref: "#/components/schemas/PublicFieldConditionalV1"
+      additionalProperties: false
+    PublicFieldValidationV1:
+      type: object
+      description: "Published validation limits. The backend applies the text and number rules (`minLength`, `maxLength`, `min`, `max`, `step`, `pattern`) on submission and reports the first failing field with HTTP 422. The file limits `maxFiles` and `maxSizeBytes` fail with HTTP 413 instead: an upload over the size limit with `attachment.file_too_large`, and a submission whose claims exceed a limit with `attachment.too_many_for_field` or `attachment.file_too_large`. Backend 0.8.0 does not publish custom patterns: such a field can fail with the issue `pattern`, or `format` when the field has a built-in format, without a limit being visible here. Later releases publish `pattern`."
+      properties:
+        minLength:
+          type: number
+          description: Minimum length of the trimmed text in characters.
+        maxLength:
+          type: number
+          description: Maximum length of the trimmed text in characters.
+        min:
+          type: number
+        max:
+          type: number
+        step:
+          type: number
+          description: Positive step relative to `min` (default 0).
+        pattern:
+          type: string
+          maxLength: 160
+          description: "Custom PCRE pattern without delimiters, applied in UTF-8 mode to non-empty string answers after trimming. The match is not anchored: a stored pattern that must cover the whole answer carries its own `^` and `$`. A pattern that does not compile rejects every non-empty answer. An answer whose matching exhausts the PCRE match or recursion limit is rejected as well. Up to 160 bytes. A failure reports the issue `pattern`, or `format` when the field has a built-in format. Published from the backend release after 0.8.0; earlier backends omit it."
+        maxFiles:
+          type: number
+          description: Maximum number of files for a `file` field. The backend caps it at 5 files per field, which is also the default. Backend 0.8.0 publishes only numeric values stored under `validation`, uncapped. Limits stored as digit strings or on the field itself are enforced but not published there, so a missing value does not prove the default applies. Later releases publish the effective, capped value on every file field.
+        maxSizeBytes:
+          type: number
+          description: Per-file size limit of a `file` field in bytes. The effective limit is the smaller of this value and the platform cap of 10485760 bytes (10 MB). Backend 0.8.0 publishes only numeric values stored under `validation`, uncapped. Limits stored as digit strings or on the field itself are enforced but not published there, so a missing value does not prove the default applies. Later releases publish the effective, capped value on every file field.
+        maxFileSizeBytes:
+          type: number
+          description: Alternative spelling of `maxSizeBytes` with the same meaning, published only by backend 0.8.0. When both are present, `maxSizeBytes` applies.
+      additionalProperties: false
+    PublicFieldConditionalV1:
+      type: object
+      description: "Shows the field only when another field has a matching answer. Backend 0.8.0 projects only conditions whose `fieldId` names a public field of the same section. Other conditions are omitted from the projection, but submission still applies them, so such a field can be dropped on submit although it appears unconditional here. Later releases project conditions on public fields of any section. In later releases, a condition whose `fieldId` names no public field is neither projected nor applied, so the field stays visible and can be required. Without `value`, the field is visible when the other answer is not empty: a text that is not blank, a non-empty list or a true value. With a boolean `value`, the truthiness of the other answer must match. With a string `value`, the other answer must equal it as text; numbers compare by their decimal spelling. Fields are evaluated in schema order, so a field that depends on a hidden field counts that field as absent. A hidden field is never required. The backend drops values and attachment claims of hidden fields without an error, so clients do not send them."
+      required:
+        - fieldId
+      properties:
+        fieldId:
+          type: string
+        value:
+          oneOf:
+            - type: string
+            - type: boolean
+      additionalProperties: false
+    PublicFormAuthV1:
+      type: object
+      properties:
+        mode:
+          type: string
+          enum:
+            - anonymous
+            - optional
+            - required
+        providers:
+          type: array
+          items:
+            type: string
+            enum:
+              - passwordless
+              - bundid
+        collect:
+          type: object
+          properties:
+            fullName:
+              $ref: "#/components/schemas/PublicIdentityRequirementV1"
+            email:
+              $ref: "#/components/schemas/PublicIdentityRequirementV1"
+          additionalProperties: false
+      additionalProperties: false
+    PublicIdentityRequirementV1:
+      oneOf:
+        - type: boolean
+        - type: string
+          enum:
+            - required
+            - optional
+            - none
+    PublicApplicationsV1Response:
+      type: object
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/PublicApplicationSummaryV1"
+        meta:
+          $ref: "#/components/schemas/PublicApplicationListMetaV1"
+      additionalProperties: false
+    PublicApplicationV1Response:
+      type: object
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          $ref: "#/components/schemas/PublicApplicationDetailV1"
+        meta:
+          $ref: "#/components/schemas/PublicApplicationDetailMetaV1"
+      additionalProperties: false
+    PublicApplicationCommentsV1Response:
+      type: object
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/PublicApplicationCommentV1"
+        meta:
+          $ref: "#/components/schemas/PublicApplicationCommentListMetaV1"
+      additionalProperties: false
+    PublicApplicationCommentV1Response:
+      type: object
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          $ref: "#/components/schemas/PublicApplicationCommentV1"
+        meta:
+          $ref: "#/components/schemas/PublicApplicationCommentMetaV1"
+      additionalProperties: false
+    StaffApplicationsV1Response:
+      type: object
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            oneOf:
+              - $ref: "#/components/schemas/StaffApplicationSummaryV1"
+              - $ref: "#/components/schemas/StaffUnconfirmedApplicationSummaryV1"
+        meta:
+          $ref: "#/components/schemas/StaffApplicationListMetaV1"
+      additionalProperties: false
+    StaffApplicationV1Response:
+      type: object
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          $ref: "#/components/schemas/StaffApplicationDetailV1"
+        meta:
+          $ref: "#/components/schemas/StaffApplicationDetailMetaV1"
+      additionalProperties: false
+    StaffApplicationSummaryV1:
+      type: object
+      required:
+        - type
+        - id
+        - referenceNumber
+        - form
+        - workspace
+        - status
+        - assignmentVisible
+        - submittedAt
+        - updatedAt
+        - emailConfirmed
+      properties:
+        type:
+          type: string
+          enum:
+            - staff_application
+        id:
+          type: string
+          format: uuid
+        referenceNumber:
+          type: string
+          example: MS-BB-2026-00042
+        form:
+          $ref: "#/components/schemas/PublicApplicationFormRefV1"
+        workspace:
+          $ref: "#/components/schemas/StaffApplicationWorkspaceV1"
+        status:
+          $ref: "#/components/schemas/StaffApplicationWorkflowStatusV1"
+        assignmentVisible:
+          type: boolean
+          description: True when the authenticated account may view assignment relationships. An allowed but currently unassigned application has this value set to true and may omit `assignment`.
+        assignment:
+          $ref: "#/components/schemas/StaffApplicationAssignmentV1"
+        applicant:
+          $ref: "#/components/schemas/StaffApplicationApplicantV1"
+        crmData:
+          type: object
+          description: Allowlisted CRM summary values visible to this staff account.
+          additionalProperties:
+            type: string
+        dueDate:
+          type: string
+          format: date
+        submittedAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        emailConfirmed:
+          type: boolean
+          const: true
+        submittedData:
+          type: object
+          description: Present only when `include=submittedData` is combined with an explicit form filter. Protected fields remain redacted unless the account has reveal permission.
+          additionalProperties:
+            $ref: "#/components/schemas/StaffApplicationSubmittedFieldValueV1"
+      additionalProperties: false
+    StaffUnconfirmedApplicationSummaryV1:
+      type: object
+      required:
+        - id
+        - referenceNumber
+        - form
+        - workspace
+        - submittedAt
+        - applicantName
+        - confirmationEmail
+        - emailConfirmed
+      properties:
+        id:
+          type: string
+          format: uuid
+        referenceNumber:
+          type: string
+        form:
+          $ref: "#/components/schemas/PublicApplicationFormRefV1"
+        workspace:
+          $ref: "#/components/schemas/StaffApplicationWorkspaceV1"
+        submittedAt:
+          type: string
+          format: date-time
+        applicantName:
+          type:
+            - string
+            - "null"
+          description: Name from the staff CRM projection, or null when missing or protected.
+        confirmationEmail:
+          type:
+            - string
+            - "null"
+          format: email
+          description: Address recorded for the confirmation email, or null when missing or protected.
+        emailConfirmed:
+          type: boolean
+          const: false
+      additionalProperties: false
+    StaffApplicationDetailV1:
+      type: object
+      required:
+        - type
+        - id
+        - referenceNumber
+        - form
+        - workspace
+        - status
+        - assignmentVisible
+        - submittedAt
+        - updatedAt
+        - submittedData
+        - timeline
+      properties:
+        type:
+          type: string
+          enum:
+            - staff_application
+        id:
+          type: string
+          format: uuid
+        referenceNumber:
+          type: string
+          example: MS-BB-2026-00042
+        form:
+          $ref: "#/components/schemas/PublicApplicationFormRefV1"
+        workspace:
+          $ref: "#/components/schemas/StaffApplicationWorkspaceV1"
+        status:
+          $ref: "#/components/schemas/StaffApplicationWorkflowStatusV1"
+        assignmentVisible:
+          type: boolean
+          description: True when the authenticated account may view assignment relationships.
+        assignment:
+          $ref: "#/components/schemas/StaffApplicationAssignmentV1"
+        applicant:
+          $ref: "#/components/schemas/StaffApplicationApplicantV1"
+        crmData:
+          type: object
+          description: Allowlisted CRM values visible to this staff account.
+          additionalProperties:
+            type: string
+        dueDate:
+          type: string
+          format: date
+        submittedAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        submittedData:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/StaffApplicationSubmittedFieldValueV1"
+        timeline:
+          type: array
+          items:
+            $ref: "#/components/schemas/PublicApplicationTimelineEventV1"
+        workflowAttributes:
+          type: object
+          description: Allowlisted workflow metadata for the Staff detail view.
+          additionalProperties:
+            type: string
+        profileConsent:
+          $ref: "#/components/schemas/ApplicationConsentSummaryV1"
+        bankConsent:
+          $ref: "#/components/schemas/ApplicationConsentSummaryV1"
+      additionalProperties: false
+    ApplicationConsentSummaryV1:
+      type: object
+      description: Consent stored on the application for the applicant profile. Text and hash of the consent record are not part of the projection.
+      required:
+        - given
+        - at
+        - textVersion
+        - scopeLabel
+      properties:
+        given:
+          type: boolean
+        at:
+          type:
+            - string
+            - "null"
+          format: date-time
+        textVersion:
+          type:
+            - string
+            - "null"
+          example: 2026-10-20.3
+        scopeLabel:
+          type:
+            - string
+            - "null"
+          description: Organisation or jurisdiction named in the consent text.
+      additionalProperties: false
+    StaffApplicationWorkflowStatusV1:
+      type: object
+      required:
+        - code
+        - semanticFlags
+        - allowedNextIds
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+          example: in_review
+        label:
+          type: string
+          example: In Prüfung
+        color:
+          type: string
+          example: blue
+        icon:
+          type: string
+          example: hourglass
+        weight:
+          type: integer
+        semanticFlags:
+          type: array
+          items:
+            type: string
+        allowedNextIds:
+          type: array
+          description: Informational. Effective transition target UUIDs available without additional runtime input for this application, resolved from the form's current published workflow. Empty while reviewCode is present. Transitions are performed in the first-party casework UI; v1 has no write route for them.
+          items:
+            type: string
+            format: uuid
+        reviewCode:
+          type: string
+          enum:
+            - status_not_in_workflow
+          description: Present only when the application needs a person to look at it. status_not_in_workflow means the current status is no longer part of the form's current published workflow and is not terminal, so no transition leads on from it. The system never moves the application by itself; staff set a valid status in the first-party casework UI. Informational in v1. Absent otherwise.
+      additionalProperties: false
+    StaffWorkflowStatusV1:
+      type: object
+      required:
+        - id
+        - machineName
+        - label
+        - semanticFlags
+      properties:
+        id:
+          type: string
+          format: uuid
+        machineName:
+          type: string
+        label:
+          type: string
+        color:
+          type: string
+        icon:
+          type: string
+        weight:
+          type: integer
+        semanticFlags:
+          type: array
+          items:
+            type: string
+      additionalProperties: false
+    StaffApplicationAssignmentV1:
+      type: object
+      description: Read-only in v1. Assignment changes happen in the first-party casework UI.
+      properties:
+        assigneeId:
+          type: string
+          format: uuid
+        teamId:
+          type: string
+          format: uuid
+      additionalProperties: false
+    StaffApplicationApplicantV1:
+      type: object
+      properties:
+        email:
+          type: string
+          format: email
+      additionalProperties: false
+    StaffApplicationWorkspaceV1:
+      type: object
+      required:
+        - jurisdiction
+      properties:
+        jurisdiction:
+          $ref: "#/components/schemas/StaffApplicationWorkspaceRefV1"
+        organisation:
+          $ref: "#/components/schemas/StaffApplicationWorkspaceRefV1"
+      additionalProperties: false
+    StaffApplicationWorkspaceRefV1:
+      type: object
+      required:
+        - id
+        - slug
+        - label
+      properties:
+        id:
+          type: string
+          format: uuid
+        slug:
+          $ref: "#/components/schemas/PublicSlug"
+        label:
+          type: string
+      additionalProperties: false
+    StaffApplicationSubmittedFieldValueV1:
+      oneOf:
+        - type: string
+        - type: number
+        - type: boolean
+        - type: array
+          items: {}
+        - type: object
+          additionalProperties: true
+        - type: "null"
+    PublicApplicationSummaryV1:
+      type: object
+      required:
+        - type
+        - id
+        - referenceNumber
+        - form
+        - status
+        - submittedAt
+        - updatedAt
+      properties:
+        type:
+          type: string
+          enum:
+            - application
+        id:
+          type: string
+          format: uuid
+        referenceNumber:
+          type: string
+          example: MS-BAU-2026-00005
+        form:
+          $ref: "#/components/schemas/PublicApplicationFormRefV1"
+        status:
+          $ref: "#/components/schemas/PublicApplicationWorkflowStatusV1"
+        submittedAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+      additionalProperties: false
+    PublicApplicationDetailV1:
+      type: object
+      required:
+        - type
+        - id
+        - referenceNumber
+        - form
+        - status
+        - submittedAt
+        - updatedAt
+        - submittedData
+        - timeline
+        - delivery
+      properties:
+        type:
+          type: string
+          enum:
+            - application
+        id:
+          type: string
+          format: uuid
+        referenceNumber:
+          type: string
+          example: MS-BAU-2026-00005
+        form:
+          $ref: "#/components/schemas/PublicApplicationFormRefV1"
+        status:
+          $ref: "#/components/schemas/PublicApplicationWorkflowStatusV1"
+        submittedAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        submittedData:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/PublicApplicationSubmittedFieldValueV1"
+        timeline:
+          type: array
+          items:
+            $ref: "#/components/schemas/PublicApplicationTimelineEventV1"
+        delivery:
+          $ref: "#/components/schemas/PublicApplicationDeliveryV1"
+      additionalProperties: false
+    PublicApplicationDeliveryV1:
+      type: object
+      description: Current delivery route of the application, where it came from and when it was set. Only in the application detail; the record of route changes stays with the authority. All three keys are always present; `source` and `chosenAt` are `null` without a record.
+      required:
+        - route
+        - source
+        - chosenAt
+      properties:
+        route:
+          $ref: "#/components/schemas/DeliveryRouteV1"
+        source:
+          type:
+            - string
+            - "null"
+          enum:
+            - public_submit
+            - manifest
+            - form_default
+            - staff
+            - null
+          description: "`public_submit` chosen when applying, `manifest` from a batch manifest, `form_default` the form's preselection, `staff` changed by the authority on request. `null` for applications without a record (submitted before delivery routes existed)."
+        chosenAt:
+          type:
+            - string
+            - "null"
+          format: date-time
+          description: When the current route was set; `null` without a record.
+      additionalProperties: false
+    PublicApplicationFormRefV1:
+      type: object
+      required:
+        - title
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+      additionalProperties: false
+    PublicApplicationWorkflowStatusV1:
+      type: object
+      required:
+        - code
+      properties:
+        code:
+          type: string
+          example: in_review
+        label:
+          type: string
+          example: In Pruefung
+        color:
+          type: string
+          example: blue
+        icon:
+          type: string
+          example: hourglass
+      additionalProperties: false
+    PublicApplicationSubmittedFieldValueV1:
+      oneOf:
+        - type: string
+        - type: number
+        - type: boolean
+        - type: array
+          items: {}
+        - $ref: "#/components/schemas/PublicApplicationRedactedValueV1"
+        - $ref: "#/components/schemas/PublicAddressValueV1"
+        - type: "null"
+    PublicApplicationRedactedValueV1:
+      type: object
+      required:
+        - __beantragt_redacted
+      properties:
+        __beantragt_redacted:
+          type: boolean
+          enum:
+            - true
+      additionalProperties: false
+    PublicApplicationTimelineEventV1:
+      type: object
+      required:
+        - status
+        - timestamp
+      properties:
+        status:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+        label:
+          type: string
+        color:
+          type: string
+        icon:
+          type: string
+        actor:
+          type: string
+          enum:
+            - staff
+      additionalProperties: false
+    PublicApplicationCommentV1:
+      type: object
+      required:
+        - type
+        - id
+        - body
+        - authorRole
+        - visibility
+        - createdAt
+        - attachments
+      properties:
+        type:
+          type: string
+          enum:
+            - application_comment
+        id:
+          type: string
+          format: uuid
+        body:
+          type: string
+          maxLength: 5000
+        authorRole:
+          type: string
+          enum:
+            - citizen
+            - staff
+        visibility:
+          type: string
+          enum:
+            - public
+          description: Citizen-v1 exposes only public citizen communication. Internal staff notes are first-party admin data and are not emitted by this endpoint.
+        createdAt:
+          type: string
+          format: date-time
+        attachments:
+          type: array
+          description: Safe metadata for comment attachments. Public-v1 exposes no file entity ids or private file URLs.
+          items:
+            $ref: "#/components/schemas/PublicApplicationCommentAttachmentV1"
+      additionalProperties: false
+    PublicApplicationCommentAttachmentV1:
+      type: object
+      required:
+        - filename
+        - size
+      properties:
+        filename:
+          type: string
+          maxLength: 255
+        size:
+          type: integer
+          minimum: 0
+      additionalProperties: false
+    PublicApplicationCommentCreateV1Request:
+      type: object
+      required:
+        - data
+      properties:
+        data:
+          type: object
+          required:
+            - type
+            - attributes
+          properties:
+            type:
+              type: string
+              enum:
+                - application_comment
+            attributes:
+              $ref: "#/components/schemas/PublicApplicationCommentCreateAttributesV1"
+          additionalProperties: false
+      additionalProperties: false
+    PublicApplicationCommentCreateAttributesV1:
+      type: object
+      required:
+        - body
+      properties:
+        body:
+          type: string
+          minLength: 1
+          maxLength: 5000
+        attachments:
+          type: array
+          maxItems: 5
+          description: One-time attachment claims returned by POST /api/v1/applications/{application_uuid}/comment-attachments.
+          items:
+            $ref: "#/components/schemas/PublicApplicationCommentAttachmentClaimV1"
+      additionalProperties: false
+    PublicApplicationCommentAttachmentClaimV1:
+      type: object
+      required:
+        - attachmentId
+        - claimToken
+      properties:
+        attachmentId:
+          type: string
+          format: uuid
+        claimToken:
+          type: string
+          minLength: 32
+          maxLength: 128
+      additionalProperties: false
+    PublicApplicationCommentAttachmentUploadV1Request:
+      type: object
+      required:
+        - file
+      properties:
+        file:
+          type: string
+          format: binary
+          description: PDF, JPG, JPEG or PNG. The platform cap is 10 MB per file; a FormSchema file field may define a stricter byte limit.
+      additionalProperties: false
+    PublicApplicationCommentAttachmentCreatedV1Response:
+      type: object
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          $ref: "#/components/schemas/PublicApplicationCommentAttachmentCreatedV1"
+        meta:
+          $ref: "#/components/schemas/PublicApplicationCommentAttachmentMetaV1"
+      additionalProperties: false
+    PublicApplicationCommentAttachmentCreatedV1:
+      type: object
+      required:
+        - type
+        - id
+        - applicationId
+        - claimToken
+        - filename
+        - mimeType
+        - size
+        - scanStatus
+        - expiresAt
+      properties:
+        type:
+          type: string
+          enum:
+            - comment_attachment
+        id:
+          type: string
+          format: uuid
+        applicationId:
+          type: string
+          format: uuid
+        claimToken:
+          type: string
+          minLength: 32
+          maxLength: 128
+        filename:
+          type: string
+          maxLength: 255
+        mimeType:
+          type: string
+          enum:
+            - application/pdf
+            - image/jpeg
+            - image/png
+        size:
+          type: integer
+          minimum: 0
+          maximum: 10485760
+        scanStatus:
+          type: string
+          enum:
+            - clean
+          description: Malware scan result. Only clean uploads receive a claim token; quarantined uploads return 422 attachment.quarantined instead.
+        expiresAt:
+          type: string
+          format: date-time
+      additionalProperties: false
+    PublicApplicationCommentAttachmentMetaV1:
+      type: object
+      required:
+        - apiVersion
+        - resource
+      properties:
+        apiVersion:
+          type: string
+          example: "1.0"
+        resource:
+          type: string
+          enum:
+            - commentAttachment
+      additionalProperties: false
+    PublicApplicationConfirmationV1Response:
+      type: object
+      required:
+        - status
+        - referenceNumber
+        - jurisdictionSlug
+        - receipt
+      additionalProperties: false
+      properties:
+        status:
+          type: string
+          enum:
+            - confirmed
+            - already_confirmed
+        referenceNumber:
+          type:
+            - string
+            - "null"
+          description: Application reference. Null if missing from the stored application.
+          example: MST-2026-00001
+        jurisdictionSlug:
+          type:
+            - string
+            - "null"
+          description: Stored jurisdiction slug. Null if no usable slug is available.
+          pattern: ^[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?$
+          example: musterstadt
+        organisationSlug:
+          type: string
+          description: Omitted if no usable organisation slug belongs to the jurisdiction.
+          pattern: ^[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?$
+          example: musteramt
+        receipt:
+          $ref: "#/components/schemas/PublicSubmissionReceipt"
+    PublicApplicationConfirmationV1Error:
+      type: object
+      required:
+        - error
+      additionalProperties: false
+      properties:
+        error:
+          type: object
+          required:
+            - code
+          additionalProperties: false
+          properties:
+            code:
+              type: string
+              enum:
+                - confirmation.invalid
+                - rate_limit.exceeded
+    PublicApplicationSubmissionV1Request:
+      type: object
+      required:
+        - data
+      properties:
+        data:
+          type: object
+          required:
+            - type
+            - attributes
+          properties:
+            type:
+              type: string
+              enum:
+                - application
+            attributes:
+              $ref: "#/components/schemas/PublicApplicationSubmissionAttributesV1"
+          additionalProperties: false
+      additionalProperties: false
+    PublicApplicationSubmissionAttributesV1:
+      type: object
+      required:
+        - formId
+        - data
+        - consentAccepted
+      properties:
+        formId:
+          type: string
+          format: uuid
+        data:
+          type: object
+          maxProperties: 200
+          description: "Answers keyed by field id, one value per field, also for fields in repeatable sections. Omit `file` fields: files are bound only through `attachments` with their `fieldId`, and an object value for a file field returns 400. Omit fields hidden by `conditionalOn`; the backend drops their values."
+          additionalProperties:
+            $ref: "#/components/schemas/PublicSubmittedFieldValueV1"
+        identity:
+          type: object
+          properties:
+            fullName:
+              type: string
+              maxLength: 200
+            email:
+              type: string
+              format: email
+              maxLength: 254
+          additionalProperties: false
+        attachments:
+          type: array
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/PublicApplicationAttachmentClaimV1"
+        consentAccepted:
+          type: boolean
+          enum:
+            - true
+        profileConsent:
+          type: boolean
+          description: Store approved applicant data in the profile after email verification. Counts only when true and profileConsentOfferId matches the current contact offer in the submission locale. Stale or missing consent does not prevent application creation.
+        bankConsent:
+          type: boolean
+          description: Separately approve reuse of the bank fields in the current bank offer. Counts only when true, bankConsentOfferId matches and contact consent was accepted. The bank details are stored for reuse by the office and are not returned for prefill in this version.
+        profileConsentOfferId:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          description: Echo data.profileConsentOffers[locale].contact.id from the displayed form detail.
+        bankConsentOfferId:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+          description: Echo data.profileConsentOffers[locale].bank.id from the displayed form detail.
+        consentTextVersion:
+          type: string
+          deprecated: true
+          description: Legacy echo accepted on input for compatibility. It grants no consent.
+        bankConsentTextVersion:
+          type: string
+          deprecated: true
+          description: Legacy echo accepted on input for compatibility. It grants no consent.
+        consentStelle:
+          type: string
+          deprecated: true
+          description: Legacy echo accepted on input for compatibility. It grants no consent.
+        deliveryRoute:
+          $ref: "#/components/schemas/DeliveryRouteV1"
+          description: Optional delivery route the citizen chose from the form's `deliveryOffer`. Falls back to the form default when absent or not offered; never causes a 400. The choice is recorded on the application (`delivery` in the detail).
+        locale:
+          type: string
+          enum:
+            - de
+            - en
+          description: "Submission language. It must be the language of the consent texts the client showed: the consent record stores the text rendered in this language, together with its hash. Without `locale` the backend uses German; another value is rejected with `400 locale.invalid`. A client that switches the language after a checkbox was ticked must clear the checkbox, because the text changed."
+      additionalProperties: false
+    PublicSubmittedFieldValueV1:
+      description: Text fields, `date` (YYYY-MM-DD), `select` and `radio` take a string. `number` takes a finite number or a decimal string with comma or dot. A single `checkbox` takes a boolean, a multiple-choice `checkbox` a list of option values. `address` takes a PublicAddressValueV1 object.
+      oneOf:
+        - type: string
+          maxLength: 50000
+        - type: number
+        - type: boolean
+        - type: array
+          maxItems: 100
+          items:
+            type: string
+            maxLength: 1000
+        - $ref: "#/components/schemas/PublicAddressValueV1"
+    PublicAddressValueV1:
+      type: object
+      description: 'Structured postal address of an `address` field. All keys are optional, but the value must yield a displayable address: `formatted` or at least one of `street`, `houseNumber`, `postcode` and `city`. When `formatted` is missing, the backend derives it as "street houseNumber, postcode city". `countryCode` is stored as two upper-case letters. Coordinates outside the valid range are dropped. A value without a displayable address fails with the issue `format`.'
+      properties:
+        street:
+          type: string
+          maxLength: 200
+        houseNumber:
+          type: string
+          maxLength: 200
+        postcode:
+          type: string
+          maxLength: 200
+        city:
+          type: string
+          maxLength: 200
+        district:
+          type: string
+          maxLength: 200
+        state:
+          type: string
+          maxLength: 200
+        country:
+          type: string
+          maxLength: 200
+        countryCode:
+          type: string
+          maxLength: 200
+        formatted:
+          type: string
+          maxLength: 500
+        lat:
+          type: number
+          description: Latitude. Values outside -90 to 90 are dropped.
+        lng:
+          type: number
+          description: Longitude. Values outside -180 to 180 are dropped.
+      additionalProperties: false
+      example:
+        street: Beispielweg
+        houseNumber: "1"
+        postcode: "12345"
+        city: Musterstadt
+    PublicApplicationAttachmentClaimV1:
+      type: object
+      required:
+        - fieldId
+        - attachmentId
+        - claimToken
+      properties:
+        fieldId:
+          type: string
+          pattern: ^[a-z][a-z0-9_]{0,127}$
+        attachmentId:
+          type: string
+          format: uuid
+        claimToken:
+          type: string
+          minLength: 32
+          maxLength: 96
+          pattern: ^[A-Za-z0-9_-]+$
+      additionalProperties: false
+    PublicApplicationAttachmentUploadV1Request:
+      type: object
+      required:
+        - formId
+        - fieldId
+        - file
+      properties:
+        formId:
+          type: string
+          format: uuid
+        fieldId:
+          type: string
+          pattern: ^[a-z][a-z0-9_]{0,127}$
+        file:
+          type: string
+          format: binary
+          description: PDF, JPG, JPEG or PNG. Maximum 10 MB.
+      additionalProperties: false
+    PublicApplicationAttachmentCreatedV1Response:
+      type: object
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          $ref: "#/components/schemas/PublicApplicationAttachmentCreatedV1"
+        meta:
+          $ref: "#/components/schemas/ApiV1Meta"
+      additionalProperties: false
+    PublicApplicationAttachmentCreatedV1:
+      type: object
+      required:
+        - id
+        - type
+        - formId
+        - fieldId
+        - claimToken
+        - filename
+        - mimeType
+        - size
+        - scanStatus
+        - analysisStatus
+        - expiresAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum:
+            - application_attachment
+        formId:
+          type: string
+          format: uuid
+        fieldId:
+          type: string
+        claimToken:
+          type: string
+          minLength: 32
+          maxLength: 96
+          pattern: ^[A-Za-z0-9_-]+$
+        filename:
+          type: string
+          maxLength: 180
+        mimeType:
+          type: string
+          enum:
+            - application/pdf
+            - image/jpeg
+            - image/png
+        size:
+          type: integer
+          minimum: 1
+          maximum: 10485760
+        scanStatus:
+          type: string
+          enum:
+            - clean
+          description: Malware scan result. Only clean uploads receive a claim token; quarantined uploads return 422 attachment.quarantined instead.
+        analysisStatus:
+          type: string
+          enum:
+            - not_requested
+            - pending
+            - complete
+            - failed
+        analysisLanguage:
+          type: string
+          enum:
+            - de
+            - en
+          description: Language of the upload analysis. The analysis during upload is a feature of the reference UI; for other clients the value is always `de`.
+        externalAnalysisConsent:
+          type: boolean
+          description: Consent to an external upload analysis. Always false for clients other than the reference UI.
+        expiresAt:
+          type: string
+          format: date-time
+      additionalProperties: false
+    PublicApplicationCreatedV1Response:
+      type: object
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          $ref: "#/components/schemas/PublicApplicationCreatedV1"
+        meta:
+          $ref: "#/components/schemas/PublicApplicationCreatedV1Meta"
+        confirmation:
+          type: object
+          description: Confirmation requirement recorded when the application was created.
+          required:
+            - required
+          properties:
+            required:
+              type: boolean
+          additionalProperties: false
+      additionalProperties: false
+    PublicApplicationCreatedV1Meta:
+      type: object
+      required:
+        - apiVersion
+        - resource
+      properties:
+        apiVersion:
+          type: string
+          example: "1.0"
+        resource:
+          type: string
+          example: application
+        idempotency:
+          type: object
+          required:
+            - replayed
+          properties:
+            replayed:
+              type: boolean
+              enum:
+                - true
+          additionalProperties: false
+      additionalProperties: false
+    PublicApplicationCreatedV1:
+      type: object
+      required:
+        - id
+        - type
+        - formId
+        - referenceNumber
+        - statusToken
+        - statusUrl
+        - receipt
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum:
+            - application
+        formId:
+          type: string
+          format: uuid
+        referenceNumber:
+          type: string
+          example: MS-BB-2026-00001
+        statusToken:
+          type: string
+          minLength: 32
+          maxLength: 96
+          pattern: ^[A-Za-z0-9_-]+$
+        statusUrl:
+          type: string
+          example: /api/v1/status/eyJ...abc?schemaId=8fd3a0b2-4495-4efb-b7ef-5d331ee9b7c6
+        receipt:
+          $ref: "#/components/schemas/PublicSubmissionReceipt"
+      additionalProperties: false
+    PublicSubmissionReceipt:
+      type:
+        - object
+        - "null"
+      description: Public receipt from the saved submission. Null if the stored context cannot be resolved.
+      required:
+        - referenceNumber
+        - formTitle
+        - submittedAt
+        - jurisdictionName
+        - organisationName
+      properties:
+        referenceNumber:
+          type: string
+        formTitle:
+          type: string
+          description: Form title saved at submission.
+        submittedAt:
+          type: string
+          format: date-time
+        jurisdictionName:
+          type:
+            - string
+            - "null"
+        organisationName:
+          type:
+            - string
+            - "null"
+      additionalProperties: false
+    PublicStatusV1Response:
+      type: object
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          $ref: "#/components/schemas/PublicStatusV1"
+        meta:
+          $ref: "#/components/schemas/ApiV1Meta"
+      additionalProperties: false
+    PublicStatusV1:
+      type: object
+      required:
+        - referenceNumber
+        - status
+        - formTitle
+        - organisationName
+        - submittedAt
+        - updatedAt
+        - timeline
+      properties:
+        referenceNumber:
+          type: string
+        status:
+          type: string
+          description: Machine name of the current workflow status.
+          example: eingegangen
+        statusLabel:
+          type: string
+          description: Citizen-facing name of the current status in the current site language (German by default; the route has no language parameter). Empty when no name is available.
+          example: Eingegangen
+        statusColor:
+          type: string
+          description: Display colour of the status, for example a hex value. May be empty.
+          example: "#2563eb"
+        statusIcon:
+          type: string
+          description: Icon name of the status in the reference UI. May be empty.
+          example: i-lucide-inbox
+        formTitle:
+          type: string
+        organisationName:
+          type:
+            - string
+            - "null"
+        submittedAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        timeline:
+          type: array
+          items:
+            $ref: "#/components/schemas/PublicStatusTimelineEventV1"
+      additionalProperties: false
+    PublicStatusTimelineEventV1:
+      type: object
+      required:
+        - status
+        - timestamp
+      properties:
+        status:
+          type: string
+        label:
+          type: string
+          description: Citizen-facing name of the status, like `statusLabel`. May be empty.
+        color:
+          type: string
+          description: May be empty.
+        icon:
+          type: string
+          description: May be empty.
+        timestamp:
+          type: string
+          format: date-time
+        actor:
+          type:
+            - string
+            - "null"
+          enum:
+            - staff
+            - null
+      additionalProperties: false

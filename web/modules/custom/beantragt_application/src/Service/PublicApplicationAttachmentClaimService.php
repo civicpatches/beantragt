@@ -8,6 +8,7 @@ use Drupal\beantragt_application\Entity\ApplicationAttachmentInterface;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_application\RevisionLog;
 use Drupal\beantragt_schema\Entity\FormSchemaInterface;
+use Drupal\beantragt_schema\Service\PublicFieldContract;
 use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Core\Config\ConfigFactoryInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
@@ -24,8 +25,6 @@ use Symfony\Component\HttpFoundation\Response;
 final class PublicApplicationAttachmentClaimService {
 
   private const MAX_ATTACHMENTS = 20;
-  private const MAX_ATTACHMENTS_PER_FIELD = 5;
-  private const MAX_ATTACHMENT_FILE_BYTES = 10485760;
   private const DEFAULT_MAX_ATTACHMENT_BYTES_PER_APPLICATION = 52428800;
   private const UUID_PATTERN = '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i';
   private const CLAIM_TOKEN_PATTERN = '/^[A-Za-z0-9_-]{32,96}$/';
@@ -406,18 +405,7 @@ final class PublicApplicationAttachmentClaimService {
    *   Schema field definition.
    */
   private function fileFieldMaxFiles(array $field): int {
-    $validation = is_array($field['validation'] ?? NULL) ? $field['validation'] : [];
-    $candidates = [
-      $validation['maxFiles'] ?? NULL,
-      $field['maxFiles'] ?? NULL,
-    ];
-    foreach ($candidates as $candidate) {
-      $value = $this->positiveInteger($candidate);
-      if ($value !== NULL) {
-        return min($value, self::MAX_ATTACHMENTS_PER_FIELD);
-      }
-    }
-    return self::MAX_ATTACHMENTS_PER_FIELD;
+    return PublicFieldContract::fileFieldMaxFiles($field);
   }
 
   /**
@@ -427,20 +415,7 @@ final class PublicApplicationAttachmentClaimService {
    *   Schema field definition.
    */
   private function fileFieldMaxBytes(array $field): int {
-    $validation = is_array($field['validation'] ?? NULL) ? $field['validation'] : [];
-    $candidates = [
-      $validation['maxSizeBytes'] ?? NULL,
-      $validation['maxFileSizeBytes'] ?? NULL,
-      $field['maxSizeBytes'] ?? NULL,
-      $field['maxFileSizeBytes'] ?? NULL,
-    ];
-    foreach ($candidates as $candidate) {
-      $value = $this->positiveInteger($candidate);
-      if ($value !== NULL) {
-        return min($value, self::MAX_ATTACHMENT_FILE_BYTES);
-      }
-    }
-    return self::MAX_ATTACHMENT_FILE_BYTES;
+    return PublicFieldContract::fileFieldMaxBytes($field);
   }
 
   /**
@@ -452,19 +427,6 @@ final class PublicApplicationAttachmentClaimService {
       ->get('attachment_max_total_bytes_per_application');
     $value = $this->nonNegativeInteger($configured);
     return $value ?? self::DEFAULT_MAX_ATTACHMENT_BYTES_PER_APPLICATION;
-  }
-
-  /**
-   * Normalizes a positive integer-like schema or config value.
-   */
-  private function positiveInteger(mixed $value): ?int {
-    if (is_int($value) && $value > 0) {
-      return $value;
-    }
-    if (is_string($value) && preg_match('/^[1-9][0-9]{0,11}$/', $value) === 1) {
-      return (int) $value;
-    }
-    return NULL;
   }
 
   /**

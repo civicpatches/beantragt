@@ -2,6 +2,12 @@
 
 Changes of the open edition. Earlier releases were not published.
 
+## 0.9.0 (2026-11-29)
+
+### Bug Fixes
+
+* **api:** keep escaped slashes in validation patterns and ship the refreshed v1 contract fixture in the open source edition
+
 ## 0.8.0 (2026-11-26)
 
 ### Bug Fixes

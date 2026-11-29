@@ -20,6 +20,7 @@ use Drupal\beantragt_application\Service\PublicApplicationSubmissionValidator;
 use Drupal\beantragt_compute_api\ComputedFieldEvaluatorInterface;
 use Drupal\beantragt_roles_api\BeantragtRoles;
 use Drupal\beantragt_schema\Entity\FormSchemaInterface;
+use Drupal\beantragt_schema\Service\PublicFieldContract;
 use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Core\Controller\ControllerBase;
 use Drupal\Core\Config\ConfigFactoryInterface;
@@ -557,6 +558,7 @@ final class PublicApplicationApiController extends ControllerBase {
     $has_crm_full_name = FALSE;
     $has_crm_email = FALSE;
     $protect_identity_linkage = ApplicationDataProtectionService::schemaRequiresProtectedIdentityLinkage($schema);
+    $public_field_ids = PublicFieldContract::publicFieldIds($schema['sections'] ?? NULL);
     foreach (($schema['sections'] ?? []) as $section) {
       if (!is_array($section)) {
         continue;
@@ -565,7 +567,7 @@ final class PublicApplicationApiController extends ControllerBase {
         if (!is_array($field) || !is_string($field['id'] ?? NULL)) {
           continue;
         }
-        $normalized = $this->submissionValidator->normalizeField($field);
+        $normalized = $this->submissionValidator->normalizeField($field, $public_field_ids);
         if ($normalized === NULL) {
           continue;
         }

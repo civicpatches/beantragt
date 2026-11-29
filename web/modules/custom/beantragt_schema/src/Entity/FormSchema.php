@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Drupal\beantragt_schema\Entity;
 
 use Drupal\beantragt_schema\FormCompilerOrigin;
+use Drupal\beantragt_schema\Service\PublicFieldContract;
 use Drupal\Core\Entity\ContentEntityBase;
 use Drupal\Core\Entity\EntityChangedTrait;
 use Drupal\Core\Entity\EntityPublishedTrait;
@@ -2728,8 +2729,7 @@ class FormSchema extends ContentEntityBase implements FormSchemaInterface {
       ));
     }
 
-    $regex = '/' . str_replace('/', '\/', $pattern) . '/u';
-    if (@preg_match($regex, '') === FALSE) {
+    if (PublicFieldContract::matchValidationPattern($pattern, '') === NULL) {
       throw new \InvalidArgumentException('Validation pattern is not a valid regular expression.');
     }
   }
