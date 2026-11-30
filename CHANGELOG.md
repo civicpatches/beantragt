@@ -2,6 +2,12 @@
 
 Changes of the open edition. Earlier releases were not published.
 
+## 0.10.0 (2026-11-30)
+
+### Bug Fixes
+
+* send backup alerts when dump validation fails
+
 ## 0.9.0 (2026-11-29)
 
 ### Bug Fixes
