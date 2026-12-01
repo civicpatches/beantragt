@@ -66,9 +66,9 @@ final class AssignmentNoteKernelTest extends GroupKernelTestBase {
     $application = $manager->getStorage('application')->load(1);
     $target = User::create(['name' => 'Receiving colleague', 'status' => 1]);
     $target->save();
-    $controller = ApplicationAssignmentController::create($this->container);
-    $method = new \ReflectionMethod($controller, 'createAssignmentAuditComment');
-    $method->invoke($controller, $application, $target, 'Please check the evidence.');
+    $assignment = $this->container->get('beantragt_application.assignment');
+    $method = new \ReflectionMethod($assignment, 'createAssignmentAuditComment');
+    $method->invoke($assignment, $application, $target, 'Please check the evidence.');
     $storage = $manager->getStorage('application_comment');
     $storage->resetCache();
     $comments = $storage->loadByProperties(['field_application' => 1]);
@@ -108,6 +108,7 @@ final class AssignmentNoteKernelTest extends GroupKernelTestBase {
   public function testUnassignDiscardsNote(): void {
     [$application, $team] = $this->assignmentFixture();
     $this->assign($application, ['team_uuid' => $team->uuid()]);
+    $application = $this->entityTypeManager()->getStorage('application')->loadUnchanged($application->id());
     $response = $this->assign($application, ['note' => 'Must not be stored.']);
     $this->assertSame(200, $response->getStatusCode());
     $stored = $this->entityTypeManager()->getStorage('application')->loadUnchanged($application->id());
@@ -131,8 +132,10 @@ final class AssignmentNoteKernelTest extends GroupKernelTestBase {
       return $failing;
     });
     $failing->expects($this->once())->method('save')->willThrowException(new EntityStorageException('Assignment save failed.'));
+    $assignment = $this->container->get('beantragt_application.assignment');
+    $prepared = $assignment->prepareAssignment($failing, NULL, $team->uuid(), 'Must roll back.');
     try {
-      $this->assign($failing, ['team_uuid' => $team->uuid(), 'note' => 'Must roll back.']);
+      $assignment->assign($failing, $prepared);
       $this->fail('The assignment save must fail.');
     }
     catch (EntityStorageException $exception) {

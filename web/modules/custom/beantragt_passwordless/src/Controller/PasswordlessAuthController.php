@@ -649,6 +649,7 @@ class PasswordlessAuthController extends ControllerBase {
     $session = $request->getSession();
     $session->remove('beantragt_sso.last_login');
     $session->set('beantragt_passwordless.last_login', [
+      'method' => 'code',
       'provider' => 'passwordless',
       'uid' => $uid,
       'time' => time(),

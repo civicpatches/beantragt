@@ -84,8 +84,6 @@ final class JsonApiReadGateRouteCoverageKernelTest extends GroupKernelTestBase {
   private const REQUIRED_TYPES = [
     'application--application',
     'applicant--applicant',
-    'application_comment--application_comment',
-    'application_attachment--application_attachment',
     'form_schema--form_schema',
     'form_schema_group--form_schema_group',
     'workflow_status--workflow_status',

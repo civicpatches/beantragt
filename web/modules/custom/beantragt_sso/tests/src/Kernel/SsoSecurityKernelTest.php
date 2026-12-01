@@ -341,6 +341,7 @@ final class SsoSecurityKernelTest extends KernelTestBase {
 
       $this->assertRelayRedirect($response, $target . '?check_logged_in=1');
       $this->assertNotSame($session_id, $this->session->getId());
+      $this->assertSame('sso', $this->session->get('beantragt_sso.last_login')['method']);
       $this->assertSame('bundid', $this->session->get('beantragt_sso.last_login')['provider']);
       $this->assertTrue($this->container->get('current_user')->isAuthenticated());
 

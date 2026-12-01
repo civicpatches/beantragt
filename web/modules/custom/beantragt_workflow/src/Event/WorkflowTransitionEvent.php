@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Drupal\beantragt_workflow\Event;
 
 use Drupal\beantragt_application\Entity\ApplicationInterface;
+use Drupal\beantragt_application\RevisionLog;
 use Drupal\beantragt_workflow_status\Entity\WorkflowStatusInterface;
 use Drupal\Component\EventDispatcher\Event;
 use Drupal\Core\Session\AccountInterface;
@@ -133,6 +134,17 @@ class WorkflowTransitionEvent extends Event {
    */
   public function getAccount(): AccountInterface {
     return $this->account;
+  }
+
+  /**
+   * Returns the saved revision's staff-visible sign-in metadata.
+   *
+   * @return array{signInMethod: string, signInProviderLabel?: string}
+   *   The method and optional SSO provider label.
+   */
+  public function getSignIn(): array {
+    $log = RevisionLog::decode((string) $this->application->getRevisionLogMessage());
+    return RevisionLog::signInSummary($log ?? []);
   }
 
 }

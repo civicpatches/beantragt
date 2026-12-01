@@ -13,6 +13,8 @@ use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Entity\FieldableEntityInterface;
 use Drupal\Core\Database\Connection;
 use Drupal\Core\Lock\LockBackendInterface;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 
 /**
  * Prevents dependent entities from being persisted across application deletion.
@@ -47,6 +49,7 @@ final class ApplicationDependentMutationLock {
     private readonly EntityTypeManagerInterface $entityTypeManager,
     private readonly LockBackendInterface $lock,
     private readonly ?Connection $database = NULL,
+    private readonly LoggerInterface $logger = new NullLogger(),
   ) {
     $this->heldLocks = new \WeakMap();
     $this->pendingReleases = new \WeakMap();
@@ -72,7 +75,7 @@ final class ApplicationDependentMutationLock {
     }
 
     try {
-      if (!$this->freshApplication($application_id) instanceof ApplicationInterface) {
+      if (!$this->loadCurrentApplication($application_id) instanceof ApplicationInterface) {
         throw new EntityStorageException('The related application no longer exists.');
       }
     }
@@ -86,22 +89,59 @@ final class ApplicationDependentMutationLock {
    * Locks and freshly revalidates an application-scoped producer operation.
    */
   public function acquireApplication(ApplicationInterface $application): bool {
+    return $this->acquireCurrentApplication($application, $application) !== NULL;
+  }
+
+  /**
+   * Acquires the case lock without reading the application from storage.
+   */
+  public function acquireCase(ApplicationInterface $application, object $owner): bool {
     $application_id = (int) $application->id();
-    if ($application_id <= 0 || !$this->acquireForOwner($application, $application_id)) {
-      return FALSE;
+    return $application_id > 0 && $this->acquireForOwner($owner, $application_id);
+  }
+
+  /**
+   * Queues versioned staff requests before they try the shared case lease.
+   *
+   * Keeping this lease separate preserves the case-before-row lock order
+   * used by legacy writes. Busy non-versioned operations still return 423
+   * through the shared case lease, without waiting for them.
+   */
+  public function acquireVersionedWrite(ApplicationInterface $application, object $owner): bool {
+    $name = 'beantragt_application.versioned_write.' . $application->uuid();
+    $deadline = microtime(TRUE) + 30.0;
+    while (!$this->acquireNamedForOwner($owner, $name)) {
+      $remaining = (int) ceil($deadline - microtime(TRUE));
+      if ($remaining <= 0) {
+        return FALSE;
+      }
+      $this->lock->wait($name, $remaining);
+    }
+    return TRUE;
+  }
+
+  /**
+   * Acquires the case lock for an owner and returns the fresh application.
+   *
+   * The caller releases the owner after using the returned application.
+   */
+  public function acquireCurrentApplication(ApplicationInterface $application, object $owner): ?ApplicationInterface {
+    $application_id = (int) $application->id();
+    if (!$this->acquireCase($application, $owner)) {
+      return NULL;
     }
 
     try {
-      $current = $this->freshApplication($application_id);
+      $current = $this->loadCurrentApplication($application_id);
       if (!$current instanceof ApplicationInterface
         || $current->uuid() !== $application->uuid()) {
-        $this->release($application);
-        return FALSE;
+        $this->release($owner);
+        return NULL;
       }
-      return TRUE;
+      return $current;
     }
     catch (\Throwable $exception) {
-      $this->release($application);
+      $this->release($owner);
       throw $exception;
     }
   }
@@ -122,7 +162,18 @@ final class ApplicationDependentMutationLock {
         $this->database->transactionManager()->addPostTransactionCallback(
           function (bool $success) use ($owner): void {
             unset($this->pendingReleases[$owner]);
-            $this->releaseNow($owner);
+            try {
+              $this->releaseNow($owner);
+            }
+            catch (\Throwable $exception) {
+              // Drupal stops running callbacks if one throws. Keep the other
+              // deferred releases independent, including when logging fails.
+              try {
+                $this->logger->error('Deferred application lock release failed ({type}).', ['type' => $exception::class]);
+              }
+              catch (\Throwable) {
+              }
+            }
           },
         );
       }
@@ -172,11 +223,17 @@ final class ApplicationDependentMutationLock {
    * Acquires or references a lock already held by this service instance.
    */
   private function acquireForOwner(object $owner, int $applicationId): bool {
+    return $this->acquireNamedForOwner($owner, Application::deletionLockName($applicationId));
+  }
+
+  /**
+   * Acquires or references a named lease owned by this service instance.
+   */
+  private function acquireNamedForOwner(object $owner, string $lock_name): bool {
     if (isset($this->heldLocks[$owner])) {
       return TRUE;
     }
 
-    $lock_name = Application::deletionLockName($applicationId);
     if (!isset($this->lockReferences[$lock_name])) {
       if (!$this->lock->acquire($lock_name, 300.0)) {
         return FALSE;
@@ -192,7 +249,7 @@ final class ApplicationDependentMutationLock {
   /**
    * Loads an application after clearing Drupal's per-request entity cache.
    */
-  private function freshApplication(int $applicationId): ?ApplicationInterface {
+  public function loadCurrentApplication(int $applicationId): ?ApplicationInterface {
     $storage = $this->entityTypeManager->getStorage('application');
     $storage->resetCache([$applicationId]);
     $application = $storage->load($applicationId);

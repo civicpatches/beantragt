@@ -6,21 +6,38 @@ namespace Drupal\Tests\beantragt_application\Kernel;
 
 use Drupal\beantragt_application\Controller\ApplicationDataController;
 use Drupal\beantragt_application\Controller\StaffApplicationApiController;
+use Drupal\beantragt_application\Entity\Application;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
+use Drupal\beantragt_application\Exception\StaffApiException;
 use Drupal\beantragt_application\ProfileConsentText;
 use Drupal\beantragt_application\RevisionLog;
+use Drupal\beantragt_application\Service\ApplicationDependentMutationLock;
 use Drupal\beantragt_application\Service\EffectiveWorkflowResolver;
+use Drupal\beantragt_application\Service\StaffApplicationVersion;
 use Drupal\beantragt_schema\Entity\FormSchemaInterface;
+use Drupal\beantragt_workflow\Exception\WorkflowTransitionRejectedException;
 use Drupal\beantragt_workflow\Service\WorkflowManager;
 use Drupal\beantragt_workflow_status\Entity\WorkflowStatusInterface;
+use Drupal\Core\Cache\MemoryCache\MemoryCache;
 use Drupal\Core\Cache\MemoryCache\MemoryCacheInterface;
+use Drupal\Core\Cache\NullBackend;
+use Drupal\Core\Database\Database;
+use Drupal\Core\Database\DatabaseExceptionWrapper;
+use Drupal\Core\Entity\EntityStorageException;
+use Drupal\Core\Entity\EntityTypeManagerInterface;
+use Drupal\Core\Entity\Sql\SqlContentEntityStorage;
+use Drupal\Core\Lock\DatabaseLockBackend;
 use Drupal\group\Entity\GroupInterface;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use Drupal\user\UserInterface;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpKernel\Event\ExceptionEvent;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 use Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException;
+use Symfony\Component\HttpKernel\HttpKernelInterface;
 
 /**
  * Workflow transitions follow the form's current published revision.
@@ -248,6 +265,390 @@ final class WorkflowRevisionKernelTest extends GroupKernelTestBase {
     $this->assertRefused(fn() => $this->move($application, 'vollstaendigkeit_geprueft'));
     $this->move($application, 'vollstaendigkeit_geprueft', ['pruefnotiz' => 'Fiktive Notiz']);
     $this->assertSame('vollstaendigkeit_geprueft', $this->reload($application)->getWorkflowStatus());
+  }
+
+  /**
+   * Staff reads expose the same eligible edges as the legacy workflow.
+   */
+  public function testStaffReadWorkflowTargetsAndRollback(): void {
+    $flow = $this->baseFlow();
+    $flow['transitions'][0]['attributes'] = [
+      [
+        'code' => 'pruefergebnis',
+        'datatype' => 'singlevaluelist',
+        'required' => TRUE,
+        'values' => [['key' => 'vollstaendig', 'label' => 'Vollständig']],
+      ],
+      ['code' => 'festwert', 'datatype' => 'string', 'variable' => FALSE],
+    ];
+    $form = $this->createForm($flow);
+    $application = $this->createApplication($form);
+    $next = $this->catalogueStatus('vollstaendigkeit_geprueft');
+    $start = $this->catalogueStatus('eingegangen');
+
+    $this->setCurrentUser($this->staff(['edit any application entities', 'manage workflow transitions']));
+    $legacy = $this->workflowResponse($application);
+    $detail = $this->staffDetail($application);
+    $workflow = $this->staffWorkflow($application);
+    $this->assertSame(['apiVersion' => '1.0', 'resource' => 'staffApplicationWorkflow'], $workflow['meta']);
+    $data = $workflow['data'];
+    $this->assertSame(array_column($legacy['allowed_next'], 'uuid'), $detail['data']['status']['allowedNextIds']);
+    $this->assertSame([$next->uuid()], $detail['data']['status']['allowedNextIds']);
+    $this->assertSame(array_column($flow['statuses'], 'machineName'), array_column($data['statuses'], 'machineName'));
+    $this->assertSame($next->uuid(), $data['allowedTargets'][0]['status']['id']);
+    $this->assertSame([
+      [
+        'code' => 'pruefergebnis',
+        'datatype' => 'singlevaluelist',
+        'required' => TRUE,
+        'allowedValues' => ['vollstaendig'],
+      ],
+    ], $data['allowedTargets'][0]['attributes']);
+    $this->assertNull($data['rollbackTarget']);
+    $this->assertSame([], $data['correctionTargets']);
+
+    $writer = $this->getCurrentUser();
+    $this->move($application, 'vollstaendigkeit_geprueft', ['pruefergebnis' => 'vollstaendig']);
+    $application = $this->reload($application);
+    $legacy_rollback = ApplicationDataController::create($this->container)->statusRollbackTarget($application);
+    $this->assertTrue(json_decode((string) $legacy_rollback->getContent(), TRUE)['available']);
+    $this->assertSame($start->uuid(), $this->staffWorkflow($application)['data']['rollbackTarget']['id']);
+
+    foreach ([['edit any application entities'], ['manage workflow transitions']] as $permissions) {
+      $this->setCurrentUser($this->staff($permissions));
+      $read_only = $this->staffWorkflow($application)['data'];
+      $this->assertSame($data['statuses'], $read_only['statuses']);
+      $this->assertSame([], $read_only['allowedTargets']);
+      $this->assertNull($read_only['rollbackTarget']);
+      $this->assertSame([], $read_only['correctionTargets']);
+      $this->assertSame([], $this->staffDetail($application)['data']['status']['allowedNextIds']);
+    }
+
+    $this->setCurrentUser($writer);
+    $this->republish($form, $this->withoutStatus($flow, 'eingegangen'));
+    $this->assertNull($this->staffWorkflow($application)['data']['rollbackTarget']);
+  }
+
+  /**
+   * The detail uses the same archived-form data edit rule as legacy.
+   */
+  public function testStaffDetailReportsCaseDataEditEligibility(): void {
+    $form = $this->createForm($this->baseFlow());
+    $application = $this->createApplication($form);
+    $form->set('field_workflow_status', 'archived');
+    $form->save();
+
+    foreach ([
+      [['edit any application entities', 'edit application data entities'], TRUE, NULL],
+      [['edit any application entities'], FALSE, 'permission'],
+    ] as [$permissions, $can_edit, $reason]) {
+      $this->setCurrentUser($this->staff($permissions));
+      $response = ApplicationDataController::create($this->container)->view($application);
+      $legacy = json_decode((string) $response->getContent(), TRUE)['meta'];
+      $data = $this->staffDetail($application)['data'];
+      $this->assertSame($legacy['can_edit_data'], $data['canEditData']);
+      $this->assertSame($legacy['edit_data_blocked_reason'], $data['canEditDataReason']);
+      $this->assertSame($can_edit, $data['canEditData']);
+      $this->assertSame($reason, $data['canEditDataReason']);
+    }
+  }
+
+  /**
+   * A staff version covers revisions even within the same changed second.
+   */
+  public function testStaffVersionIsCheckedAgainstFreshApplicationUnderLock(): void {
+    $database = $this->container->get('database');
+    $lock = new DatabaseLockBackend($database);
+    $this->container->set('beantragt_application.dependent_mutation_lock', new ApplicationDependentMutationLock($this->entityTypeManager(), $lock, $database));
+
+    $form = $this->createForm($this->baseFlow());
+    $application = $this->createApplication($form);
+    $other = $this->createApplication($form);
+    $versions = $this->container->get('beantragt_application.staff_application_version');
+    $token = $versions->issue($application);
+    $this->assertMatchesRegularExpression('/\A[A-Za-z0-9_-]{43}\z/', $token);
+    $this->assertSame(32, strlen(base64_decode(strtr($token, '-_', '+/'), TRUE)));
+    $this->assertSame($token, $versions->issue($this->reload($application)));
+    $this->assertNotSame($token, $versions->issue($other));
+
+    $concurrent = $this->reload($application);
+    $concurrent->set('field_due_date', '2027-01-15');
+    $concurrent->save();
+    $this->assertSame($application->getChangedTime(), $concurrent->getChangedTime());
+    $this->assertNotSame($application->getRevisionId(), $concurrent->getRevisionId());
+    $updated_token = $versions->issue($concurrent);
+    $this->assertNotSame($token, $updated_token);
+
+    $lock_name = Application::deletionLockName((int) $application->id());
+    $refuse_mutation = static fn() => self::fail('An invalid version must not reach the callback.');
+    foreach ([
+      [NULL, Response::HTTP_PRECONDITION_REQUIRED, 'application.version_required'],
+      [$token, Response::HTTP_CONFLICT, 'application.version_conflict'],
+    ] as [$expected_version, $status, $code]) {
+      try {
+        $versions->save($application, $expected_version, $refuse_mutation);
+        $this->fail('Expected the version check to fail.');
+      }
+      catch (StaffApiException $exception) {
+        $this->assertSame($status, $exception->getStatusCode());
+        $this->assertSame($code, $exception->errorCode);
+      }
+      $this->assertTrue($lock->lockMayBeAvailable($lock_name));
+    }
+
+    $calls = 0;
+    $saved = $versions->save($application, $updated_token, function (ApplicationInterface $current) use (&$calls, $lock, $lock_name): void {
+      $calls++;
+      $this->assertFalse($lock->lockMayBeAvailable($lock_name));
+      $this->assertSame('2027-01-15', $current->get('field_due_date')->value);
+      $current->set('field_due_date', '2027-01-16');
+    });
+    $this->assertSame(1, $calls);
+    $this->assertSame('2027-01-16', $this->reload($application)->get('field_due_date')->value);
+    $this->assertNotSame($updated_token, $versions->issue($saved));
+    $this->assertTrue($lock->lockMayBeAvailable($lock_name));
+  }
+
+  /**
+   * An expired case lease cannot let another writer reuse a version token.
+   */
+  public function testStaffVersionUsesTheCurrentRowAfterTheCaseLeaseExpires(): void {
+    $database = $this->container->get('database');
+    if ($database->databaseType() !== 'mysql') {
+      $this->markTestSkipped('Requires InnoDB row locks and REPEATABLE READ.');
+    }
+    $lock = new DatabaseLockBackend($database);
+    $this->container->set('beantragt_application.dependent_mutation_lock', new ApplicationDependentMutationLock($this->entityTypeManager(), $lock, $database));
+
+    $application = $this->createApplication($this->createForm($this->baseFlow()));
+    $id = (int) $application->id();
+    $revision = (int) $application->getRevisionId();
+    $lock_name = Application::deletionLockName($id);
+    $versions = $this->container->get('beantragt_application.staff_application_version');
+    $token = $versions->issue($application);
+
+    Database::addConnectionInfo('staff_contender', 'default', Database::getConnectionInfo()['default']);
+    try {
+      $other = Database::getConnection('default', 'staff_contender');
+      $other->query('SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+      $other->query('SET SESSION innodb_lock_wait_timeout = 1');
+      $storage = new SqlContentEntityStorage(
+        $application->getEntityType(),
+        $other,
+        $this->container->get('entity_field.manager'),
+        new NullBackend('entity'),
+        $this->container->get('language_manager'),
+        new MemoryCache($this->container->get('datetime.time')),
+        $this->container->get('entity_type.bundle.info'),
+        $this->entityTypeManager(),
+      );
+      $manager = $this->createMock(EntityTypeManagerInterface::class);
+      $manager->method('getStorage')->with('application')->willReturn($storage);
+      $contender_lock = new ApplicationDependentMutationLock($manager, new DatabaseLockBackend($other), $other);
+      $contender = new StaffApplicationVersion($contender_lock, $other);
+      $lease = new \stdClass();
+      $snapshot = NULL;
+      try {
+        $saved = $versions->save($application, $token, function (ApplicationInterface $current) use ($other, $lock_name, $contender_lock, $contender, $application, $id, $revision, $lease, $token, &$snapshot): void {
+          try {
+            $contender->save($application, $token, static fn() => self::fail('A held case lease must prevent mutation.'));
+            $this->fail('The unexpired case lease must refuse the contender.');
+          }
+          catch (StaffApiException $exception) {
+            $this->assertSame(Response::HTTP_LOCKED, $exception->getStatusCode());
+            $this->assertSame('application.locked', $exception->errorCode);
+          }
+          $this->assertSame(1, $other->update('semaphore')->fields(['expire' => microtime(TRUE) - 1])->condition('name', $lock_name)->execute());
+          $this->assertTrue($contender_lock->acquireCase($application, $lease));
+
+          $snapshot = $other->startTransaction();
+          $row = $other->select('application', 'a')->fields('a', ['revision_id'])->condition('a.id', $id);
+          $this->assertSame($revision, (int) $row->execute()->fetchField());
+          try {
+            $contender->save($application, $token, static fn() => self::fail('The row lock must prevent mutation during the first save.'));
+            $this->fail('The first staff save must hold the row lock during mutation.');
+          }
+          catch (DatabaseExceptionWrapper $exception) {
+            $this->assertStringContainsString('1205', $exception->getMessage());
+          }
+          $current->set('field_due_date', '2027-01-15');
+        });
+        $this->assertSame($token, $contender->issue($storage->loadUnchanged($id)));
+        foreach ([$token, $versions->issue($saved)] as $expected_version) {
+          try {
+            $contender->save($application, $expected_version, static fn() => self::fail('A stale snapshot must never reach the callback.'));
+            $this->fail('The contender must receive a version conflict.');
+          }
+          catch (StaffApiException $exception) {
+            $this->assertSame(Response::HTTP_CONFLICT, $exception->getStatusCode());
+            $this->assertSame('application.version_conflict', $exception->errorCode);
+          }
+        }
+      }
+      finally {
+        $snapshot?->rollBack();
+        // Drupal runs deferred case-lock releases when the root object ends.
+        unset($snapshot);
+        $contender_lock->release($lease);
+      }
+      $this->assertSame($saved->getRevisionId(), $this->reload($application)->getRevisionId());
+      $this->assertTrue($lock->lockMayBeAvailable($lock_name));
+    }
+    finally {
+      Database::removeConnection('staff_contender');
+    }
+  }
+
+  /**
+   * Staff attribute validation reports offending codes before saving.
+   */
+  public function testStaffTransitionAttributeErrorsHaveV1Details(): void {
+    $flow = $this->baseFlow();
+    $flow['transitions'][0]['attributes'] = [[
+      'code' => 'pruefnotiz',
+      'label' => 'Prüfnotiz',
+      'datatype' => 'string',
+      'required' => TRUE,
+    ],
+    ];
+    $application = $this->createApplication($this->createForm($flow));
+    $to = $this->catalogueStatus('vollstaendigkeit_geprueft');
+    $workflow = $this->container->get('beantragt_workflow.workflow_manager');
+    $versions = $this->container->get('beantragt_application.staff_application_version');
+    $token = $versions->issue($application);
+    $transition = static function (array $attributes) use ($workflow, $to): callable {
+      return static function (ApplicationInterface $current) use ($workflow, $to, $attributes): void {
+        $workflow->validateStaffTransitionAttributes($current, $to, $attributes);
+        $current->setWorkflowStatusId((int) $to->id());
+        $current->set('field_workflow_attributes', json_encode(['submissionLocale' => 'de'] + $attributes, JSON_THROW_ON_ERROR));
+      };
+    };
+    foreach ([
+      [[], 'pruefnotiz'],
+      [['pruefnotiz' => 'Fiktive Notiz', 'fremdes_merkmal' => 'Fiktiver Wert'], 'fremdes_merkmal'],
+      [['pruefnotiz' => 'Fiktive Notiz', 'submissionLocale' => 'en'], 'submissionLocale'],
+    ] as [$attributes, $code]) {
+      try {
+        $versions->save($application, $token, $transition($attributes));
+        $this->fail('Expected workflow attribute validation to fail.');
+      }
+      catch (StaffApiException $exception) {
+        $this->assertStaffWorkflowError($application, $exception, 'workflow.attributes_invalid', ['attributes' => [$code]]);
+      }
+      $this->assertSame($token, $versions->issue($this->reload($application)));
+    }
+
+    $versions->save($application, $token, $transition(['pruefnotiz' => 'Fiktive Notiz']));
+    $stored = $this->reload($application);
+    $this->assertSame('vollstaendigkeit_geprueft', $stored->getWorkflowStatus());
+    $this->assertSame(['submissionLocale' => 'de', 'pruefnotiz' => 'Fiktive Notiz'], json_decode($stored->get('field_workflow_attributes')->value, TRUE, flags: JSON_THROW_ON_ERROR));
+  }
+
+  /**
+   * Staff pre-validation follows the presave bypasses for status edits.
+   */
+  public function testStaffAttributeValidationSkipsSameStatusAndAdministrativeReset(): void {
+    $flow = $this->baseFlow();
+    $flow['transitions'][0]['attributes'] = [[
+      'code' => 'pruefnotiz',
+      'label' => 'Prüfnotiz',
+      'datatype' => 'string',
+      'required' => TRUE,
+    ],
+    ];
+    $application = $this->createApplication($this->createForm($flow), ['submissionLocale' => 'de']);
+    $from = $this->catalogueStatus('eingegangen');
+    $to = $this->catalogueStatus('vollstaendigkeit_geprueft');
+    $workflow = $this->workflowManager();
+    $versions = $this->container->get('beantragt_application.staff_application_version');
+
+    $same = $versions->save($application, $versions->issue($application), function (ApplicationInterface $current) use ($workflow, $from): void {
+      $workflow->validateStaffTransitionAttributes($current, $from, ['fremdes_merkmal' => 'Fiktiver Wert']);
+      $current->set('field_due_date', '2027-01-15');
+    });
+    $this->assertSame('eingegangen', $same->getWorkflowStatus());
+    $saved = $versions->save($same, $versions->issue($same), function (ApplicationInterface $current) use ($workflow, $to): void {
+      $current->allowWorkflowStatusReset();
+      $workflow->validateStaffTransitionAttributes($current, $to, []);
+      $current->setWorkflowStatusId((int) $to->id());
+    });
+    $this->assertSame('vollstaendigkeit_geprueft', $saved->getWorkflowStatus());
+    $this->assertSame(['submissionLocale' => 'de'], json_decode($saved->get('field_workflow_attributes')->value, TRUE, flags: JSON_THROW_ON_ERROR));
+  }
+
+  /**
+   * Presave rejections after a publish use the staff 422 response envelope.
+   */
+  #[DataProvider('staffWorkflowChangeProvider')]
+  public function testStaffPresaveWorkflowRejectionHasV1Details(bool $removeEdge, array $extraDetails): void {
+    $flow = $this->baseFlow();
+    $form = $this->createForm($flow);
+    $application = $this->createApplication($form);
+    $to = $this->catalogueStatus('vollstaendigkeit_geprueft');
+    $workflow = $this->workflowManager();
+    $versions = $this->container->get('beantragt_application.staff_application_version');
+    $token = $versions->issue($application);
+
+    if ($removeEdge) {
+      array_shift($flow['transitions']);
+    }
+    else {
+      $flow['transitions'][0]['attributes'] = [[
+        'code' => 'pruefnotiz',
+        'label' => 'Prüfnotiz',
+        'datatype' => 'string',
+        'required' => TRUE,
+      ],
+      ];
+    }
+    try {
+      $versions->save($application, $token, function (ApplicationInterface $current) use ($workflow, $to, $form, $flow): void {
+        $workflow->validateStaffTransitionAttributes($current, $to, []);
+        $current->setWorkflowStatusId((int) $to->id());
+        $this->republish($form, $flow);
+      });
+      $this->fail('Presave must reject the transition after the workflow changes.');
+    }
+    catch (StaffApiException $exception) {
+      $storage_failure = $exception->getPrevious();
+      $this->assertInstanceOf(EntityStorageException::class, $storage_failure);
+      $this->assertInstanceOf(WorkflowTransitionRejectedException::class, $storage_failure->getPrevious());
+      $this->assertStaffWorkflowError($application, $exception, 'workflow.transition_invalid', [
+        'from' => 'eingegangen',
+        'to' => 'vollstaendigkeit_geprueft',
+      ] + $extraDetails);
+    }
+    $this->assertSame($token, $versions->issue($this->reload($application)));
+    $this->entityTypeManager()->getStorage('form_schema')->resetCache([$form->id()]);
+    $this->assertSame($form->getRevisionId(), $this->reloadForm($form)->getRevisionId());
+  }
+
+  /**
+   * Changes that can invalidate a transition after staff pre-validation.
+   */
+  public static function staffWorkflowChangeProvider(): array {
+    return [
+      'edge removed' => [TRUE, []],
+      'attribute made required' => [FALSE, ['attributes' => ['pruefnotiz']]],
+    ];
+  }
+
+  /**
+   * Checks the status and envelope produced by the staff response subscriber.
+   */
+  private function assertStaffWorkflowError(ApplicationInterface $application, StaffApiException $exception, string $code, array $details): void {
+    $event = new ExceptionEvent(
+      $this->container->get('http_kernel'),
+      Request::create('/api/v1/staff/applications/' . $application->uuid()),
+      HttpKernelInterface::MAIN_REQUEST,
+      $exception,
+    );
+    $this->container->get('event_dispatcher')->dispatch($event, 'kernel.exception');
+    $response = $event->getResponse();
+    $this->assertSame(Response::HTTP_UNPROCESSABLE_ENTITY, $response->getStatusCode());
+    $payload = json_decode((string) $response->getContent(), TRUE, flags: JSON_THROW_ON_ERROR);
+    $this->assertSame($code, $payload['error']['code']);
+    $this->assertSame($details, $payload['error']['details']);
   }
 
   /**
@@ -691,6 +1092,15 @@ final class WorkflowRevisionKernelTest extends GroupKernelTestBase {
     sort($expected);
     $this->assertSame($expected, $targets);
 
+    $writer = $this->getCurrentUser();
+    $this->setCurrentUser($this->staff(['edit any application entities', 'manage workflow transitions']));
+    $workflow = $this->staffWorkflow($application)['data'];
+    $this->assertSame([], $workflow['allowedTargets']);
+    $this->assertEqualsCanonicalizing(array_column($review['targets'], 'uuid'), array_column($workflow['correctionTargets'], 'id'));
+    $this->setCurrentUser($this->staff());
+    $this->assertSame([], $this->staffWorkflow($application)['data']['correctionTargets']);
+    $this->setCurrentUser($writer);
+
     $controller = ApplicationDataController::create($this->container);
     foreach (['genehmigt', 'abgelehnt', 'ablehnung_neu'] as $decision) {
       $this->assertUnprocessable(fn() => $controller->correctStatus($application, $this->correction($application, $decision)), $decision);
@@ -821,6 +1231,21 @@ final class WorkflowRevisionKernelTest extends GroupKernelTestBase {
     ]));
     $this->assertSame(200, $response->getStatusCode(), (string) $response->getContent());
     return json_decode((string) $response->getContent(), TRUE);
+  }
+
+  /**
+   * Returns the v1 workflow response for the case in its organisation.
+   *
+   * @return array<string, mixed>
+   *   The decoded response.
+   */
+  private function staffWorkflow(ApplicationInterface $application): array {
+    $response = StaffApplicationApiController::create($this->container)->workflow($application->uuid(), Request::create('/api/v1/staff/applications/' . $application->uuid() . '/workflow', 'GET', [
+      'jurisdiction' => 'ablaufstadt',
+      'organisation' => 'ablaufamt',
+    ]));
+    $this->assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+    return json_decode((string) $response->getContent(), TRUE, flags: JSON_THROW_ON_ERROR);
   }
 
   /**

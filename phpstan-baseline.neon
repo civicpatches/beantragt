@@ -85,18 +85,6 @@ parameters:
 			path: web/modules/custom/beantragt_comment/src/ApplicationCommentAccessControlHandler.php
 
 		-
-			message: '#^Access to an undefined property Drupal\\Core\\Field\\FieldItemInterface\:\:\$target_id\.$#'
-			identifier: property.notFound
-			count: 1
-			path: web/modules/custom/beantragt_comment/src/Controller/CommentApiController.php
-
-		-
-			message: '#^Unsafe usage of new static\(\)\.$#'
-			identifier: new.static
-			count: 1
-			path: web/modules/custom/beantragt_comment/src/Controller/CommentApiController.php
-
-		-
 			message: '#^Strict comparison using \!\=\= between string and null will always evaluate to true\.$#'
 			identifier: notIdentical.alwaysTrue
 			count: 1

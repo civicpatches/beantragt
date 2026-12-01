@@ -343,7 +343,7 @@ class WorkflowManagerTest extends UnitTestCase {
         ],
       ]);
     $this->effectiveWorkflowResolver->expects($this->once())
-      ->method('validateTransitionAttributes')
+      ->method('transitionAttributeViolations')
       ->with(
         $this->anything(),
         ['reason' => 'ok'],
@@ -386,7 +386,7 @@ class WorkflowManagerTest extends UnitTestCase {
     $this->currentUser->method('getAccount')->willReturn($account);
     $this->effectiveWorkflowResolver->method('allowedTargetIds')->willReturn(NULL);
     $this->effectiveWorkflowResolver->method('transitionAttributes')->willReturn([]);
-    $this->effectiveWorkflowResolver->method('validateTransitionAttributes')->willReturn([]);
+    $this->effectiveWorkflowResolver->method('transitionAttributeViolations')->willReturn([]);
 
     // The inherited staff text is replaced by an empty reason.
     $application->expects($this->once())->method('setRevisionLogMessage')->with('');
@@ -437,7 +437,7 @@ class WorkflowManagerTest extends UnitTestCase {
     $this->currentUser->method('getAccount')->willReturn($account);
     $this->effectiveWorkflowResolver->method('allowedTargetIds')->willReturn(NULL);
     $this->effectiveWorkflowResolver->method('transitionAttributes')->willReturn([]);
-    $this->effectiveWorkflowResolver->method('validateTransitionAttributes')->willReturn([]);
+    $this->effectiveWorkflowResolver->method('transitionAttributeViolations')->willReturn([]);
 
     $application->expects($this->once())->method('setRevisionLogMessage')->with('');
     $application->expects($this->once())->method('setRevisionUserId')->with(42);

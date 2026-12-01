@@ -7,6 +7,7 @@ namespace Drupal\Tests\beantragt_docgen\Traits;
 use Drupal\beantragt_docgen\Service\LetterheadService;
 use Drupal\beantragt_application\Service\ApplicationDependentMutationLock;
 use Drupal\beantragt_application\Service\AttachmentScanResult;
+use Drupal\beantragt_application\Service\StaffRevisionSignIn;
 use Drupal\beantragt_docgen\Service\DocgenClient;
 use Drupal\beantragt_docgen\Service\DocgenScopeAccess;
 use Drupal\beantragt_docgen\Service\DocgenSettingsRepository;
@@ -105,6 +106,7 @@ trait DocgenReleaseTestTrait {
       $options['extensions'] ?? NULL,
       $letterhead,
       $options['appendix'] ?? NULL,
+      new StaffRevisionSignIn($this->container->get('request_stack'), $this->container->get('current_user'), $this->container->get('session_configuration')),
     ];
     if (!isset($options['templates'])) {
       return new DocumentService(...$arguments);

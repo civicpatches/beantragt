@@ -1177,7 +1177,8 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
    * A legacy batch scan uses the label of the submitted form revision.
    */
   public function testListLegacyBatchAttachmentUsesSubmittedFieldLabel(): void {
-    $this->entityTypeManager->method('hasDefinition')->with('form_schema')->willReturn(TRUE);
+    $this->entityTypeManager->method('hasDefinition')
+      ->willReturnCallback(static fn (string $type): bool => $type === 'form_schema');
     $revision = $this->mockForm(str_replace('Nachweis', 'Historischer Nachweis', $this->schemaJson()));
     $revision->method('getRevisionId')->willReturn(279);
     $this->formStorage->expects($this->atLeastOnce())
@@ -1535,6 +1536,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
    * Unsent upload reservations are absent from the application file list.
    */
   public function testMessageUploadWithoutSentCommentIsHidden(): void {
+    $this->entityTypeManager->method('hasDefinition')->with('application_comment')->willReturn(TRUE);
     $query = $this->createMock(QueryInterface::class);
     $query->method('accessCheck')->willReturnSelf();
     $query->method('condition')->willReturnSelf();
@@ -1550,6 +1552,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
    * Sent message files carry their context, but never the message body.
    */
   public function testMessageAttachmentCarriesPublicContext(): void {
+    $this->entityTypeManager->method('hasDefinition')->with('application_comment')->willReturn(TRUE);
     $query = $this->createMock(QueryInterface::class);
     $query->method('accessCheck')->willReturnSelf();
     $query->method('condition')->willReturnSelf();
@@ -1557,6 +1560,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
     $query->method('execute')->willReturn([19]);
     $comment = $this->createMock(ApplicationCommentInterface::class);
     $comment->method('id')->willReturn(19);
+    $comment->method('isPublished')->willReturn(TRUE);
     $comment->method('getAuthorRole')->willReturn('citizen');
     $comment->method('getVisibility')->willReturn('public');
     $comment->method('getCreatedTime')->willReturn(1782862200);
@@ -1580,6 +1584,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
    * Internal message files are omitted entirely for a non-staff reader.
    */
   public function testInternalMessageAttachmentIsHiddenFromNonStaff(): void {
+    $this->entityTypeManager->method('hasDefinition')->with('application_comment')->willReturn(TRUE);
     $query = $this->createMock(QueryInterface::class);
     $query->method('accessCheck')->willReturnSelf();
     $query->method('condition')->willReturnSelf();
@@ -1587,6 +1592,8 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
     $query->method('execute')->willReturn([19]);
     $comment = $this->createMock(ApplicationCommentInterface::class);
     $comment->method('id')->willReturn(19);
+    $comment->method('isPublished')->willReturn(TRUE);
+    $comment->method('isInternal')->willReturn(TRUE);
     $comment->method('getAuthorRole')->willReturn('staff');
     $comment->method('getVisibility')->willReturn('internal');
     $comment->method('getCreatedTime')->willReturn(1782862200);
@@ -3668,7 +3675,8 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
     $account->method('id')->willReturn(5);
     $account->method('getRoles')->willReturn(['authenticated']);
     $account->method('hasPermission')->willReturnCallback(
-      static fn (string $permission): bool => $permission === 'view protected application data',
+      static fn (string $permission): bool => $permission === 'view protected application data'
+        || ($message_file && $permission === 'view application_comment entities'),
     );
     $ids = range(91, 90 + $attachment_count);
     $query = $this->createMock(QueryInterface::class);
@@ -3693,6 +3701,9 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
     }
     if ($has_guard_derivative) {
       $fields['field_guard_derivative'] = $this->fieldTarget(654);
+    }
+    if ($message_file) {
+      $fields['field_analysis_metadata'] = $this->fieldValue('{"context":"legacy_application_comment"}');
     }
 
     $attachment = $this->createMock(ApplicationAttachmentInterface::class);

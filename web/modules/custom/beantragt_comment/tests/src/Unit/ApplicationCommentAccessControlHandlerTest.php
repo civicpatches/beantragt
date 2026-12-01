@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace Drupal\Tests\beantragt_comment\Unit;
 
+use Drupal\beantragt_application\Access\ApplicationCommentStaffScope;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_comment\ApplicationCommentAccessControlHandler;
 use Drupal\beantragt_comment\Entity\ApplicationCommentInterface;
 use Drupal\Core\Cache\Context\CacheContextsManager;
 use Drupal\Core\DependencyInjection\ContainerBuilder;
 use Drupal\Core\Entity\EntityTypeInterface;
+use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Extension\ModuleHandlerInterface;
 use Drupal\Core\Field\FieldItemListInterface;
 use Drupal\Core\Language\Language;
@@ -56,7 +58,8 @@ final class ApplicationCommentAccessControlHandlerTest extends UnitTestCase {
     $entity_type = $this->createMock(EntityTypeInterface::class);
     $entity_type->method('id')->willReturn('application_comment');
     $entity_type->method('getAdminPermission')->willReturn('administer application_comment entities');
-    $this->handler = new ApplicationCommentAccessControlHandler($entity_type);
+    $scope = new ApplicationCommentStaffScope($this->createMock(EntityTypeManagerInterface::class));
+    $this->handler = new ApplicationCommentAccessControlHandler($entity_type, $scope);
   }
 
   /**
@@ -112,9 +115,18 @@ final class ApplicationCommentAccessControlHandlerTest extends UnitTestCase {
   }
 
   /**
+   * Administering comment entities cannot grant a citizen internal access.
+   */
+  public function testOwnerCannotViewInternalNotesWithCommentAdminPermission(): void {
+    $comment = $this->comment(9, $this->application(5, TRUE), internal: TRUE);
+    $owner = $this->account(5, ['administer application_comment entities']);
+    $this->assertTrue($this->handler->access($comment, 'view', $owner, TRUE)->isForbidden());
+  }
+
+  /**
    * Builds a comment mock on an application.
    */
-  private function comment(int $owner_id, ApplicationInterface $application): ApplicationCommentInterface {
+  private function comment(int $owner_id, ApplicationInterface $application, bool $internal = FALSE): ApplicationCommentInterface {
     $field = $this->createMock(FieldItemListInterface::class);
     $field->method('isEmpty')->willReturn(FALSE);
     $field->method('__get')->willReturnCallback(
@@ -122,6 +134,7 @@ final class ApplicationCommentAccessControlHandlerTest extends UnitTestCase {
     );
 
     $comment = $this->createMock(ApplicationCommentInterface::class);
+    $comment->method('isInternal')->willReturn($internal);
     $comment->method('getOwnerId')->willReturn($owner_id);
     $comment->method('getEntityTypeId')->willReturn('application_comment');
     $comment->method('bundle')->willReturn('application_comment');

@@ -47,8 +47,6 @@ final class JsonApiRouteSubscriber extends RouteSubscriberBase {
    */
   private const DISABLED_COLLECTION_TYPES = [
     'applicant',
-    'application_attachment',
-    'application_comment',
     'bulk_batch',
     'bulk_item',
     'bulk_case',

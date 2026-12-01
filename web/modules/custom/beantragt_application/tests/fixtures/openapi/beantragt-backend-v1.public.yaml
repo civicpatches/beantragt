@@ -2628,6 +2628,7 @@ components:
         - resource
         - protectedDataRedacted
         - events
+        - version
       properties:
         apiVersion:
           type: string
@@ -2641,6 +2642,10 @@ components:
           description: True when protected submitted fields were redacted for this staff account.
         events:
           $ref: "#/components/schemas/StaffApplicationEventsV1"
+        version:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{43}$
+          description: Opaque application version token. Send it as expectedVersion on staff write routes that require a version.
       additionalProperties: false
     StaffApplicationEventCountsV1:
       type: object

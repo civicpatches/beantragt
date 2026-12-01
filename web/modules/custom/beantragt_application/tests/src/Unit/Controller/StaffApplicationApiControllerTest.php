@@ -8,12 +8,17 @@ use Drupal\beantragt_application\Access\ApplicationCaseScope;
 use Drupal\Core\Entity\RevisionableStorageInterface;
 use Drupal\beantragt_application\Controller\StaffApplicationApiController;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
+use Drupal\beantragt_application\Service\ApplicationDataEditAccess;
 use Drupal\beantragt_application\Service\ApplicationDataProtectionService;
+use Drupal\beantragt_application\Service\ApplicationDependentMutationLock;
 use Drupal\beantragt_application\Service\ApplicationEventReadState;
+use Drupal\beantragt_application\Service\ApplicationWorkflowRead;
 use Drupal\beantragt_application\Service\EffectiveWorkflowResolver;
 use Drupal\beantragt_application\Service\ProtectedDataGate;
 use Drupal\beantragt_application\Service\ProtectedAccessLog;
+use Drupal\beantragt_application\Service\StaffApplicationAccess;
 use Drupal\beantragt_application\Service\StaffApplicationStatistics;
+use Drupal\beantragt_application\Service\StaffApplicationVersion;
 use Drupal\beantragt_application\Service\TenantScopedEntityQuery;
 use Drupal\beantragt_schema\Entity\FormSchemaInterface;
 use Drupal\beantragt_workflow_status\Entity\WorkflowStatusInterface;
@@ -27,7 +32,9 @@ use Drupal\Core\Entity\Query\QueryInterface;
 use Drupal\Core\Extension\ModuleHandlerInterface;
 use Drupal\Core\Field\FieldItemListInterface;
 use Drupal\Core\Flood\FloodInterface;
+use Drupal\Core\Lock\LockBackendInterface;
 use Drupal\Core\Session\AccountInterface;
+use Drupal\Core\Site\Settings;
 use Drupal\group\Entity\GroupInterface;
 use Drupal\group\Entity\GroupMembershipInterface;
 use Drupal\group\Entity\GroupRoleInterface;
@@ -145,11 +152,9 @@ final class StaffApplicationApiControllerTest extends UnitTestCase {
    * Staff list pagination rejects values outside the v1 contract.
    */
   public function testListRejectsInvalidPagination(): void {
-    $manager = $this->createMock(EntityTypeManagerInterface::class);
-    $account = $this->account(21, ['authenticated', 'case_worker'], ['view published application entities']);
-    $this->installContainer($account, $manager);
+    [$controller] = $this->controllerWithVisibleApplication();
 
-    $response = $this->controller($manager, $account)->list(new Request([
+    $response = $controller->list(new Request([
       'jurisdiction' => 'musterstadt',
       'limit' => '501',
     ]));
@@ -163,11 +168,9 @@ final class StaffApplicationApiControllerTest extends UnitTestCase {
    * Staff list rejects unsupported sort contracts.
    */
   public function testListRejectsInvalidSort(): void {
-    $manager = $this->createMock(EntityTypeManagerInterface::class);
-    $account = $this->account(21, ['authenticated', 'case_worker'], ['view published application entities']);
-    $this->installContainer($account, $manager);
+    [$controller] = $this->controllerWithVisibleApplication();
 
-    $response = $this->controller($manager, $account)->list(new Request([
+    $response = $controller->list(new Request([
       'jurisdiction' => 'musterstadt',
       'sort' => 'reference',
     ]));
@@ -689,6 +692,7 @@ final class StaffApplicationApiControllerTest extends UnitTestCase {
 
     $response = $this->controller($manager, $account)->list(new Request([
       'jurisdiction' => 'musterstadt',
+      'unreadMessages' => 'invalid',
     ]));
     $payload = json_decode((string) $response->getContent(), TRUE);
 
@@ -727,6 +731,7 @@ final class StaffApplicationApiControllerTest extends UnitTestCase {
 
     $this->assertSame(Response::HTTP_OK, $response->getStatusCode(), (string) $response->getContent());
     $this->assertTrue($payload['meta']['protectedDataRedacted']);
+    $this->assertMatchesRegularExpression('/\A[A-Za-z0-9_-]{43}\z/', $payload['meta']['version']);
     $this->assertSame('ada@example.org', $payload['data']['applicant']['email']);
     $this->assertSame('de', $payload['data']['workflowAttributes']['submissionLocale']);
     $this->assertArrayNotHasKey('editorDraft', $payload['data']['workflowAttributes']);
@@ -870,14 +875,17 @@ final class StaffApplicationApiControllerTest extends UnitTestCase {
    * Removed GET acknowledgements never mutate; POST bounds event token input.
    */
   public function testEventSeenRejectsStateKindsAndMalformedTokenBodies(): void {
-    $manager = $this->createMock(EntityTypeManagerInterface::class);
-    $controller = $this->controller($manager, $this->account(21, ['authenticated', 'case_worker']));
+    $flood = $this->createMock(FloodInterface::class);
+    $flood->expects($this->never())->method('isAllowed');
+    $flood->expects($this->never())->method('register');
+    [$controller, $uuid] = $this->controllerWithVisibleApplication($flood);
+    $scope = ['jurisdiction' => 'musterstadt'];
     foreach (['transfer', 'release', 'unknown'] as $kind) {
-      $this->assertSame(400, $controller->markEventSeen('unused', $kind, new Request())->getStatusCode());
+      $this->assertSame(400, $controller->markEventSeen($uuid, $kind, new Request($scope))->getStatusCode());
     }
     foreach (['', '{}', '{"tokens":["bad"]}', '{"tokens":{},"extra":true}'] as $body) {
-      $request = new Request([], [], [], [], [], [], $body);
-      $this->assertSame(400, $controller->markEventSeen('unused', 'message', $request)->getStatusCode());
+      $request = new Request($scope, [], [], [], [], [], $body);
+      $this->assertSame(400, $controller->markEventSeen($uuid, 'message', $request)->getStatusCode());
     }
   }
 
@@ -937,17 +945,15 @@ final class StaffApplicationApiControllerTest extends UnitTestCase {
   }
 
   /**
-   * A staff UID is rate limited before any scope lookup or source scan.
+   * A staff UID is rate limited before scanning or acknowledging events.
    */
   public function testEventSeenRateLimit(): void {
-    $account = $this->account(21, ['authenticated', 'case_worker'], ['view published application entities']);
-    $manager = $this->createMock(EntityTypeManagerInterface::class);
-    $manager->expects($this->never())->method('getStorage');
     $flood = $this->createMock(FloodInterface::class);
     $flood->expects($this->once())->method('isAllowed')->with('beantragt_application.event_seen', 120, 60, '21')->willReturn(FALSE);
     $flood->expects($this->never())->method('register');
-    $controller = $this->controller($manager, $account, NULL, NULL, NULL, $flood);
-    $response = $controller->markEventSeen('unused', 'message', new Request([], [], [], [], [], [], '{"tokens":[]}'));
+    [$controller, $uuid] = $this->controllerWithVisibleApplication($flood);
+    $request = new Request(['jurisdiction' => 'musterstadt'], [], [], [], [], [], '{"tokens":[]}');
+    $response = $controller->markEventSeen($uuid, 'message', $request);
     $this->assertSame(429, $response->getStatusCode());
     $this->assertSame('60', $response->headers->get('Retry-After'));
   }
@@ -960,16 +966,25 @@ final class StaffApplicationApiControllerTest extends UnitTestCase {
     $jurisdiction = $this->group(3, 'jur', 'musterstadt', 'Stadt Musterstadt');
     $organisation = $this->group(4, 'org', 'building-department', 'Bauamt', $jurisdiction);
     $storage = $this->createMock(EntityStorageInterface::class);
-    $storage->method('getQuery')->willReturn($this->query([]));
+    $storage->expects($this->exactly(2))->method('getQuery')->willReturn($this->query([]));
     $storage->expects($this->never())->method('load');
     $manager = $this->entityTypeManager($storage, $this->groupStorage($jurisdiction, $organisation), $this->relationshipStorage([10 => []]));
     $this->installContainer($account, $manager);
     $events = $this->createMock(ApplicationEventReadState::class);
     $events->expects($this->never())->method('markSeen');
+    $flood = $this->createMock(FloodInterface::class);
+    $flood->expects($this->exactly(2))->method('isAllowed')
+      ->with('beantragt_application.event_seen', 120, 60, '21')
+      ->willReturn(TRUE, FALSE);
+    $flood->expects($this->once())->method('register')->with('beantragt_application.event_seen', 60, '21');
+    $controller = $this->controller($manager, $account, NULL, NULL, $events, $flood);
     $request = new Request(['jurisdiction' => 'musterstadt', 'organisation' => 'building-department'], [], [], [], [], [], '{"tokens":[]}');
-    $response = $this->controller($manager, $account, NULL, NULL, $events)->markEventSeen('foreign', 'message', $request);
+    $response = $controller->markEventSeen('foreign', 'message', $request);
     $this->assertSame(404, $response->getStatusCode());
-    $response = $this->controller($manager, $account, NULL, NULL, $events)->events('foreign', $request);
+    $response = $controller->markEventSeen('foreign', 'message', $request);
+    $this->assertSame(429, $response->getStatusCode());
+    $this->assertSame('events.rate_limited', json_decode($response->getContent(), TRUE, 512, JSON_THROW_ON_ERROR)['error']['code']);
+    $response = $controller->events('foreign', $request);
     $this->assertSame(404, $response->getStatusCode());
   }
 
@@ -993,6 +1008,27 @@ final class StaffApplicationApiControllerTest extends UnitTestCase {
   }
 
   /**
+   * Provides a valid workspace and case for input and rate-limit tests.
+   *
+   * @return array{\Drupal\beantragt_application\Controller\StaffApplicationApiController, string}
+   *   The controller and visible application's UUID.
+   */
+  private function controllerWithVisibleApplication(?FloodInterface $flood = NULL): array {
+    $account = $this->account(21, ['authenticated', 'department_admin'], ['view published application entities']);
+    $jurisdiction = $this->group(3, 'jur', 'musterstadt', 'Stadt Musterstadt');
+    $organisation = $this->group(4, 'org', 'building-department', 'Bauamt', $jurisdiction);
+    $application = $this->application($jurisdiction, $organisation);
+    $storage = $this->createMock(EntityStorageInterface::class);
+    $storage->method('getQuery')->willReturn($this->query([44 => 44]));
+    $storage->method('load')->with(44)->willReturn($application);
+    $manager = $this->entityTypeManager($storage, $this->groupStorage($jurisdiction), $this->relationshipStorage([10 => ['jur-admin']]));
+    $this->installContainer($account, $manager);
+    $events = $this->createMock(ApplicationEventReadState::class);
+    $events->expects($this->never())->method('markSeen');
+    return [$this->controller($manager, $account, NULL, NULL, $events, $flood), $application->uuid()];
+  }
+
+  /**
    * Creates the controller under test.
    */
   private function controller(
@@ -1013,19 +1049,30 @@ final class StaffApplicationApiControllerTest extends UnitTestCase {
       $flood = $this->createMock(FloodInterface::class);
       $flood->method('isAllowed')->willReturn(TRUE);
     }
+    $scoped_query = $this->tenantScopedEntityQuery($manager);
+    $case_scope = new ApplicationCaseScope($manager);
+    $protection ??= new ApplicationDataProtectionService($manager, $this->createMock(LoggerInterface::class));
+    new Settings(['hash_salt' => 'staff-controller-unit-test']);
     return new StaffApplicationApiController(
       $manager,
       $account,
-      $protection ?? new ApplicationDataProtectionService($manager, $this->createMock(LoggerInterface::class)),
-      $this->tenantScopedEntityQuery($manager),
+      $protection,
+      $scoped_query,
       $effective_workflow_resolver,
       $statistics ?? $this->createMock(StaffApplicationStatistics::class),
       $message_read_state ?? $this->createMock(ApplicationEventReadState::class),
       $flood,
       $this->createMock(Connection::class),
       $this->createMock(QueryFactoryInterface::class),
-      new ApplicationCaseScope($manager),
-      new ProtectedDataGate(new ApplicationCaseScope($manager)),
+      $case_scope,
+      new ProtectedDataGate($case_scope),
+      new StaffApplicationAccess($manager, $account, $scoped_query),
+      new StaffApplicationVersion(
+        new ApplicationDependentMutationLock($manager, $this->createMock(LockBackendInterface::class)),
+        $this->createMock(Connection::class),
+      ),
+      new ApplicationDataEditAccess($manager, $case_scope, $protection, NULL, NULL),
+      new ApplicationWorkflowRead($manager, $case_scope, $effective_workflow_resolver),
     );
   }
 

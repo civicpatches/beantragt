@@ -9,11 +9,13 @@ use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_application\Service\AttachmentScanServiceInterface;
 use Drupal\beantragt_application\Service\AttachmentStorageQuota;
 use Drupal\beantragt_application\Service\TenantScopedEntityQuery;
-use Drupal\beantragt_comment\Controller\CommentApiController;
+use Drupal\beantragt_comment\Service\ApplicationComments;
 use Drupal\beantragt_comment\Entity\ApplicationCommentInterface;
 use Drupal\Component\Datetime\TimeInterface;
+use Drupal\Core\Access\AccessResult;
 use Drupal\Core\Access\CsrfRequestHeaderAccessCheck;
 use Drupal\Core\Access\CsrfTokenGenerator;
+use Drupal\Core\Cache\Context\CacheContextsManager;
 use Drupal\Core\DependencyInjection\ContainerBuilder;
 use Drupal\Core\Database\Connection;
 use Drupal\Core\Entity\EntityFieldManagerInterface;
@@ -25,6 +27,7 @@ use Drupal\Core\Field\FieldItemListInterface;
 use Drupal\Core\Field\FieldStorageDefinitionInterface;
 use Drupal\Core\File\FileSystemInterface;
 use Drupal\Core\Flood\FloodInterface;
+use Drupal\Core\Flood\MemoryBackend;
 use Drupal\Core\Lock\LockBackendInterface;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\file\FileInterface;
@@ -39,13 +42,14 @@ use PHPUnit\Framework\Attributes\Group;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
 use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
 /**
  * Tests the application comment API controller.
  */
-#[CoversClass(CommentApiController::class)]
+#[CoversClass(ApplicationComments::class)]
 #[Group('beantragt_comment')]
 final class CommentApiControllerTest extends UnitTestCase {
 
@@ -61,7 +65,7 @@ final class CommentApiControllerTest extends UnitTestCase {
     $mailbox = $this->createMock(ConfirmedApplicationMailbox::class);
     $mailbox->expects($this->exactly(2))->method('allowsRead')->with($application, $account)->willReturnOnConsecutiveCalls(FALSE, TRUE);
     $mailbox->expects($this->once())->method('auditRead')->with($application, $account);
-    $method = new \ReflectionMethod(CommentApiController::class, 'canAccessApplicationComments');
+    $method = new \ReflectionMethod(ApplicationComments::class, 'canAccessApplicationComments');
     $controller = $this->controller(confirmed_mailbox: $mailbox);
     $this->assertFalse($method->invoke($controller, $application));
     $this->assertTrue($method->invoke($controller, $application));
@@ -460,7 +464,7 @@ final class CommentApiControllerTest extends UnitTestCase {
   /**
    * Legacy comment creation only links files scoped to the same application.
    */
-  public function testAddIgnoresAttachmentFromDifferentApplicationDirectory(): void {
+  public function testAddRejectsAttachmentFromDifferentApplicationDirectory(): void {
     $account = $this->account(7, ['authenticated'], [
       'create application_comment entities',
     ]);
@@ -471,21 +475,24 @@ final class CommentApiControllerTest extends UnitTestCase {
     $foreign_file->expects($this->never())->method('setPermanent');
     $foreign_file->expects($this->never())->method('save');
 
+    $path = $this->pngFile();
+    $owned_file = $this->createMock(FileInterface::class);
+    $owned_file->method('getOwnerId')->willReturn(7);
+    $owned_file->method('getFileUri')->willReturn('private://application_comments/44/eigen.png');
+    $owned_file->method('getMimeType')->willReturn('image/png');
+    $owned_file->method('getFilename')->willReturn('eigen.png');
+    $owned_file->expects($this->never())->method('setPermanent');
+    $owned_file->expects($this->never())->method('save');
+    $file_system = $this->createMock(FileSystemInterface::class);
+    $file_system->method('realpath')->with('private://application_comments/44/eigen.png')->willReturn($path);
     $file_storage = $this->createMock(EntityStorageInterface::class);
-    $file_storage->expects($this->once())->method('load')->with(321)->willReturn($foreign_file);
+    $file_storage->expects($this->exactly(2))->method('load')->willReturnMap([
+      [321, $owned_file],
+      [322, $foreign_file],
+    ]);
 
-    $created_comment = $this->comment(body: 'Bitte pruefen.');
-    $created_comment->expects($this->once())->method('save');
-
-    $created_values = NULL;
     $comment_storage = $this->createMock(EntityStorageInterface::class);
-    $comment_storage->expects($this->once())
-      ->method('create')
-      ->with($this->callback(static function (array $values) use (&$created_values): bool {
-        $created_values = $values;
-        return TRUE;
-      }))
-      ->willReturn($created_comment);
+    $comment_storage->expects($this->never())->method('create');
 
     $this->installContainer(
       $account,
@@ -497,7 +504,7 @@ final class CommentApiControllerTest extends UnitTestCase {
       ),
     );
 
-    $response = $this->controller()->add(
+    $response = $this->controller(file_system: $file_system)->add(
       '44',
       new Request(
         [],
@@ -508,14 +515,14 @@ final class CommentApiControllerTest extends UnitTestCase {
         [],
         json_encode([
           'body' => 'Bitte pruefen.',
-          'attachment_ids' => [321],
+          'attachment_ids' => [321, 322],
         ], JSON_THROW_ON_ERROR),
       ),
     );
+    unlink($path);
 
-    $this->assertSame(Response::HTTP_CREATED, $response->getStatusCode(), (string) $response->getContent());
-    $this->assertIsArray($created_values);
-    $this->assertArrayNotHasKey('field_attachments', $created_values);
+    $this->assertSame(Response::HTTP_UNPROCESSABLE_ENTITY, $response->getStatusCode(), (string) $response->getContent());
+    $this->assertSame(['error' => 'Attachment claim is invalid.'], json_decode((string) $response->getContent(), TRUE));
   }
 
   /**
@@ -535,18 +542,8 @@ final class CommentApiControllerTest extends UnitTestCase {
     $file_storage = $this->createMock(EntityStorageInterface::class);
     $file_storage->expects($this->once())->method('load')->with(321)->willReturn($foreign_file);
 
-    $created_comment = $this->comment(body: 'Bitte pruefen.');
-    $created_comment->expects($this->never())->method('save');
-
-    $created_values = NULL;
     $comment_storage = $this->createMock(EntityStorageInterface::class);
-    $comment_storage->expects($this->once())
-      ->method('create')
-      ->with($this->callback(static function (array $values) use (&$created_values): bool {
-        $created_values = $values;
-        return TRUE;
-      }))
-      ->willReturn($created_comment);
+    $comment_storage->expects($this->never())->method('create');
 
     $this->installContainer(
       $account,
@@ -575,8 +572,7 @@ final class CommentApiControllerTest extends UnitTestCase {
     );
 
     $this->assertSame(Response::HTTP_UNPROCESSABLE_ENTITY, $response->getStatusCode(), (string) $response->getContent());
-    $this->assertIsArray($created_values);
-    $this->assertArrayNotHasKey('field_attachments', $created_values);
+    $this->assertSame(['error' => 'Attachment claim is invalid.'], json_decode((string) $response->getContent(), TRUE));
   }
 
   /**
@@ -596,19 +592,8 @@ final class CommentApiControllerTest extends UnitTestCase {
     $file_storage = $this->createMock(EntityStorageInterface::class);
     $file_storage->expects($this->once())->method('load')->with(321)->willReturn($foreign_file);
 
-    $created_comment = $this->comment(body: '');
-    $created_comment->expects($this->never())->method('save');
-    $created_comment->expects($this->never())->method('set')->with('field_attachments', $this->anything());
-
-    $created_values = NULL;
     $comment_storage = $this->createMock(EntityStorageInterface::class);
-    $comment_storage->expects($this->once())
-      ->method('create')
-      ->with($this->callback(static function (array $values) use (&$created_values): bool {
-        $created_values = $values;
-        return TRUE;
-      }))
-      ->willReturn($created_comment);
+    $comment_storage->expects($this->never())->method('create');
 
     $this->installContainer(
       $account,
@@ -637,8 +622,7 @@ final class CommentApiControllerTest extends UnitTestCase {
     );
 
     $this->assertSame(Response::HTTP_UNPROCESSABLE_ENTITY, $response->getStatusCode(), (string) $response->getContent());
-    $this->assertIsArray($created_values);
-    $this->assertArrayNotHasKey('field_attachments', $created_values);
+    $this->assertSame(['error' => 'Attachment claim is invalid.'], json_decode((string) $response->getContent(), TRUE));
   }
 
   /**
@@ -674,10 +658,8 @@ final class CommentApiControllerTest extends UnitTestCase {
       ])
       ->willReturn([$this->commentAttachment('unused-legacy-token')]);
 
-    $comment = $this->comment(body: 'Bitte prüfen.');
-    $comment->expects($this->never())->method('save');
     $comment_storage = $this->createMock(EntityStorageInterface::class);
-    $comment_storage->expects($this->once())->method('create')->willReturn($comment);
+    $comment_storage->expects($this->never())->method('create');
 
     $file_system = $this->createMock(FileSystemInterface::class);
     $file_system->method('realpath')
@@ -845,10 +827,8 @@ final class CommentApiControllerTest extends UnitTestCase {
       ->willReturn([$this->commentAttachment('unused-legacy-token')]);
     $attachment_storage->expects($this->once())->method('resetCache')->with([77]);
 
-    $comment = $this->comment(body: 'Bitte prüfen.');
-    $comment->expects($this->never())->method('save');
     $comment_storage = $this->createMock(EntityStorageInterface::class);
-    $comment_storage->expects($this->once())->method('create')->willReturn($comment);
+    $comment_storage->expects($this->never())->method('create');
 
     $file_system = $this->createMock(FileSystemInterface::class);
     $file_system->method('realpath')
@@ -1023,6 +1003,68 @@ final class CommentApiControllerTest extends UnitTestCase {
   }
 
   /**
+   * Staff can send twenty messages, including across client IPs.
+   */
+  public function testLegacyCommentFloodIsPerAccount(): void {
+    $account = $this->account(21, ['authenticated', 'case_worker'], [
+      'bypass beantragt group scope',
+      'view published application entities',
+    ]);
+    $application = $this->application();
+    $application->method('isPublished')->willReturn(TRUE);
+    $application->method('access')->with('view', $account, TRUE)->willReturn(AccessResult::allowed());
+    $application->method('getCacheContexts')->willReturn([]);
+    $application->method('getCacheTags')->willReturn([]);
+    $comment = $this->comment(visibility: 'internal');
+    $comment->expects($this->exactly(20))->method('save');
+    $comments = $this->createMock(EntityStorageInterface::class);
+    $comments->method('create')->willReturn($comment);
+    $this->installContainer($account, $this->entityTypeManager($this->storageForApplication($application), $comments, $this->groupStorage()));
+    $controller = $this->controller(flood: new MemoryBackend(new RequestStack()));
+    $headers = ['CONTENT_TYPE' => 'application/json', 'REMOTE_ADDR' => '192.0.2.1'];
+    $body = '{"body":"Bitte prüfen.","visibility":"internal"}';
+    for ($i = 0; $i < 20; $i++) {
+      $response = $controller->add('44', Request::create('/api/comments/44', 'POST', server: $headers, content: $body));
+      $this->assertSame(Response::HTTP_CREATED, $response->getStatusCode());
+    }
+    $headers['REMOTE_ADDR'] = '192.0.2.2';
+    $response = $controller->add('44', Request::create('/api/comments/44', 'POST', server: $headers, content: $body));
+    $this->assertSame(Response::HTTP_TOO_MANY_REQUESTS, $response->getStatusCode());
+    $this->assertIsString(json_decode((string) $response->getContent(), TRUE)['error']);
+  }
+
+  /**
+   * Staff can upload ten multipart file parts before the account limit.
+   */
+  public function testLegacyCommentUploadFloodIsPerAccount(): void {
+    $account = $this->account(21, ['authenticated', 'case_worker'], ['bypass beantragt group scope']);
+    $file = $this->createMock(FileInterface::class);
+    $file->method('id')->willReturn(321);
+    $file->method('getFilename')->willReturn('nachweis.png');
+    $files = $this->createMock(FileRepositoryInterface::class);
+    $files->expects($this->exactly(10))->method('writeData')->willReturn($file);
+    $this->installContainer($account, $this->entityTypeManager($this->storageForApplication($this->application()), $this->createMock(EntityStorageInterface::class), $this->groupStorage()));
+    $controller = $this->controller(file_repository: $files, flood: new MemoryBackend(new RequestStack()));
+    $path = $this->pngFile();
+    $uploads = ['file' => new UploadedFile($path, 'nachweis.png', 'image/png', NULL, TRUE)];
+    $headers = ['CONTENT_TYPE' => 'multipart/form-data; boundary=test', 'REMOTE_ADDR' => '192.0.2.1'];
+    try {
+      for ($i = 0; $i < 10; $i++) {
+        $response = $controller->upload('44', Request::create('/api/comments/44/upload', 'POST', files: $uploads, server: $headers));
+        $this->assertSame(Response::HTTP_CREATED, $response->getStatusCode());
+        $this->assertSame(321, json_decode((string) $response->getContent(), TRUE)['data']['file_id']);
+      }
+      $headers['REMOTE_ADDR'] = '192.0.2.2';
+      $response = $controller->upload('44', Request::create('/api/comments/44/upload', 'POST', files: $uploads, server: $headers));
+      $this->assertSame(Response::HTTP_TOO_MANY_REQUESTS, $response->getStatusCode());
+      $this->assertIsString(json_decode((string) $response->getContent(), TRUE)['error']);
+    }
+    finally {
+      unlink($path);
+    }
+  }
+
+  /**
    * Legacy comment creation rejects stale unscanned EICAR file ids.
    */
   public function testLegacyAddRejectsEicarAttachmentId(): void {
@@ -1046,12 +1088,8 @@ final class CommentApiControllerTest extends UnitTestCase {
       ->with('private://application_comments/44/nachreichung.pdf')
       ->willReturn($this->eicarPdfFile());
 
-    $created_comment = $this->comment(body: 'Bitte pruefen.');
-    $created_comment->expects($this->never())->method('save');
     $comment_storage = $this->createMock(EntityStorageInterface::class);
-    $comment_storage->expects($this->once())
-      ->method('create')
-      ->willReturn($created_comment);
+    $comment_storage->expects($this->never())->method('create');
 
     $this->installContainer(
       $account,
@@ -1135,10 +1173,17 @@ final class CommentApiControllerTest extends UnitTestCase {
   public function testLegacyListAllowsGroupScopeBypassStaff(): void {
     $account = $this->account(21, ['authenticated', 'department_admin'], [
       'view application_comment entities',
+      'view published application entities',
       'bypass beantragt group scope',
     ]);
     $jurisdiction = $this->group(3, 'jur');
     $organisation = $this->group(4, 'org');
+    $application = $this->applicationInWorkspace($jurisdiction, $organisation);
+    $application->method('isPublished')->willReturn(TRUE);
+    $application->method('access')->with('view', $account, TRUE)->willReturn(AccessResult::allowed());
+    $application->method('getCacheContexts')->willReturn([]);
+    $application->method('getCacheTags')->willReturn([]);
+    $application->method('getCacheMaxAge')->willReturn(-1);
     $comment_storage = $this->createMock(EntityStorageInterface::class);
     $comment_storage->method('getQuery')->willReturn($this->query([5 => 5]));
     $comment = $this->comment(visibility: 'internal');
@@ -1150,7 +1195,7 @@ final class CommentApiControllerTest extends UnitTestCase {
     $this->installContainer(
       $account,
       $this->entityTypeManager(
-        $this->storageForApplication($this->applicationInWorkspace($jurisdiction, $organisation)),
+        $this->storageForApplication($application),
         $comment_storage,
         $this->groupStorage($jurisdiction, $organisation),
         relationship_storage: $this->relationshipStorage([]),
@@ -1698,10 +1743,13 @@ final class CommentApiControllerTest extends UnitTestCase {
   }
 
   /**
-   * Installs the Drupal service container required by ControllerBase.
+   * Installs the Drupal service container used by the test fixtures.
    */
   private function installContainer(AccountInterface $account, EntityTypeManagerInterface $entity_type_manager): void {
     $container = new ContainerBuilder();
+    $cache_contexts = $this->createMock(CacheContextsManager::class);
+    $cache_contexts->method('assertValidTokens')->willReturn(TRUE);
+    $container->set('cache_contexts_manager', $cache_contexts);
     $container->set('current_user', $account);
     $container->set('entity_type.manager', $entity_type_manager);
     \Drupal::setContainer($container);
@@ -1722,8 +1770,10 @@ final class CommentApiControllerTest extends UnitTestCase {
     ?AttachmentStorageQuota $attachment_storage_quota = NULL,
     ?TenantScopedEntityQuery $tenant_scoped_entity_query = NULL,
     ?ConfirmedApplicationMailbox $confirmed_mailbox = NULL,
-  ): CommentApiController {
-    return new CommentApiController(
+  ): ApplicationComments {
+    return new ApplicationComments(
+      \Drupal::entityTypeManager(),
+      \Drupal::currentUser(),
       $this->createMock(LoggerInterface::class),
       $file_system ?? $this->createMock(FileSystemInterface::class),
       $file_repository ?? $this->createMock(FileRepositoryInterface::class),

@@ -6,7 +6,7 @@ namespace Drupal\Tests\beantragt_application\Kernel;
 
 use Drupal\beantragt_application\Access\ApplicationCommentStaffScope;
 use Drupal\beantragt_application\Access\ApplicationMembershipBatch;
-use Drupal\beantragt_application\Controller\ApplicationAssignmentController;
+use Drupal\beantragt_application\Service\ApplicationAssignment;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_delivery\Service\ScopeAccess;
 use Drupal\beantragt_docgen\Service\DocgenScopeAccess;
@@ -85,7 +85,7 @@ final class ApplicationMembershipBatchKernelTest extends GroupKernelTestBase {
     $delivery = new ScopeAccess($manager);
     $protected = $this->container->get('beantragt_application.protected_data_gate');
     $docgen = new DocgenScopeAccess($manager);
-    $assignment = new ApplicationAssignmentController($reader, $this->container->get('datetime.time'), $manager, $this->container->get('beantragt_application.application_case_scope'));
+    $assignment = new ApplicationAssignment($reader, $this->container->get('datetime.time'), $manager, $this->container->get('beantragt_application.application_case_scope'));
     $counts = [];
     foreach ([1, 30] as $size) {
       $page = array_slice($applications, 0, $size);

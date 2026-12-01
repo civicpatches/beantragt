@@ -7,6 +7,7 @@ namespace Drupal\Tests\beantragt_application\Unit\Service;
 use Drupal\beantragt_application\Access\ApplicationCaseScope;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_application\Controller\ApplicationAssignmentController;
+use Drupal\beantragt_application\Service\ApplicationAssignment;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Entity\EntityStorageInterface;
 use Drupal\Core\Field\FieldItemListInterface;
@@ -146,7 +147,7 @@ final class ApplicationEventAccessTest extends UnitTestCase {
         || ($allowed && $permission === 'bypass beantragt group scope'));
       $time = $this->createMock(TimeInterface::class);
       $manager = $this->createMock(EntityTypeManagerInterface::class);
-      $controller = new ApplicationAssignmentController($account, $time, $manager, new ApplicationCaseScope($manager));
+      $controller = new ApplicationAssignmentController(new ApplicationAssignment($account, $time, $manager, new ApplicationCaseScope($manager)));
       $classes = $this->createMock(ClassResolverInterface::class);
       $classes->method('getInstanceFromDefinition')->with(ApplicationAssignmentController::class)->willReturn($controller);
       $service = new class($this->createMock(Connection::class), $time, $this->createMock(ApplicationMessageReadState::class),

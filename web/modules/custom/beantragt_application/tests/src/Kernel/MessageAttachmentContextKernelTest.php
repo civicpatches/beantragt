@@ -5,103 +5,249 @@ declare(strict_types=1);
 namespace Drupal\Tests\beantragt_application\Kernel;
 
 use Drupal\beantragt_application\Controller\ApplicationAttachmentApiController;
+use Drupal\beantragt_application\Entity\ApplicationAttachmentInterface;
+use Drupal\beantragt_application\Entity\ApplicationInterface;
+use Drupal\beantragt_application\Service\ProtectedAccessLog;
 use Drupal\beantragt_comment\Entity\ApplicationComment;
-use Drupal\file\Entity\File;
-use Drupal\user\Entity\Role;
-use Drupal\Tests\group\Kernel\GroupKernelTestBase;
+use Drupal\beantragt_notification\Service\NotificationMailer;
+use Drupal\Core\File\FileExists;
+use Drupal\Core\File\FileSystemInterface;
+use Drupal\file\FileInterface;
+use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpFoundation\Response;
 
 /**
- * Tests message file context against real entity storage.
+ * Exercises message visibility and the attachment routes together.
  */
 #[CoversClass(ApplicationAttachmentApiController::class)]
 #[Group('beantragt_application')]
-final class MessageAttachmentContextKernelTest extends GroupKernelTestBase {
+final class MessageAttachmentContextKernelTest extends StaffApiKernelTestBase {
+
+  use StaffMessageFilesTrait;
 
   /**
    * {@inheritdoc}
    */
   protected static $modules = [
-    'basic_auth',
-    'datetime',
-    'file',
     'jsonapi',
-    'json_form_widget',
     'language',
     'serialization',
-    'beantragt_schema',
-    'beantragt_workflow_status',
-    'beantragt_application',
-    'beantragt_group',
-    'beantragt_roles_api',
     'beantragt_workflow',
     'beantragt_notification',
     'beantragt_comment',
   ];
 
+  private const STAFF_PERMISSIONS = [
+    'view published application entities',
+    'view protected application data',
+    'view application_comment entities',
+  ];
+
   /**
-   * Only files belonging to sent messages expose message context.
+   * The case discussed in both public messages and internal notes.
+   */
+  private ApplicationInterface $application;
+
+  /**
+   * The admin attachment list path for the case.
+   */
+  private string $adminPath;
+
+  /**
+   * The legacy comment list path for the case.
+   */
+  private string $commentPath;
+
+  /**
+   * {@inheritdoc}
+   */
+  protected function setUp(): void {
+    parent::setUp();
+    $this->installEntitySchema('application_comment');
+    $this->installSchema('beantragt_application', [ProtectedAccessLog::TABLE]);
+    $this->prepareMessageFiles();
+    $this->container->set('beantragt_notification.mailer', $this->createMock(NotificationMailer::class));
+    [$this->application] = $this->createWorkflowCase(message_field: ['id' => 'comment_attachment', 'type' => 'file']);
+    $this->adminPath = '/api/admin/applications/' . $this->application->id() . '/attachments';
+    $this->commentPath = '/api/comments/' . $this->application->uuid();
+  }
+
+  /**
+   * Admin routes expose only files belonging to sent, published messages.
    */
   public function testOnlySentAttachmentsHaveContext(): void {
-    $this->installEntitySchema('application');
-    $this->installEntitySchema('application_comment');
-    $this->installEntitySchema('application_attachment');
-    $this->installEntitySchema('file');
-    $this->installSchema('file', ['file_usage']);
-    $database = $this->container->get('database');
-    $database->insert('application')->fields([
-      'id' => 1,
-      'revision_id' => 1,
-      'uuid' => '90000000-0000-4000-8000-000000000001',
-      'uid' => 0,
-      'status' => 1,
-    ])->execute();
-    $database->insert('application_revision')->fields([
-      'id' => 1,
-      'revision_id' => 1,
-      'uid' => 0,
-      'status' => 1,
-    ])->execute();
-    if (!Role::load('case_worker')) {
-      Role::create(['id' => 'case_worker', 'label' => 'Case worker'])->save();
+    $staff = $this->createStaffAccount(permissions: self::STAFF_PERMISSIONS);
+    [$file, $attachment] = $this->createMessageFile('nachweis.pdf');
+    $download = $this->adminPath . '/' . $attachment->uuid() . '/download';
+
+    $this->assertSame([], $this->listRows($this->adminPath, $staff));
+    $this->assertSame(403, $this->read($download, $staff)->getStatusCode());
+    $note = $this->createMessage($file, 'internal', $staff);
+    $rows = $this->listRows($this->adminPath, $staff);
+    $this->assertCount(1, $rows);
+    $this->assertSame($file->uuid(), $rows[0]['fileId']);
+    $this->assertSame((string) $note->id(), $rows[0]['comment']['id']);
+    $this->assertSame('internal', $rows[0]['comment']['visibility']);
+    $this->assertArrayNotHasKey('body', $rows[0]['comment']);
+    $this->assertPdf($this->read($download, $staff));
+
+    $note->setUnpublished()->save();
+    $this->assertSame([], $this->listRows($this->adminPath, $staff));
+    $this->assertSame(403, $this->read($download, $staff)->getStatusCode());
+    $note->delete();
+    $this->assertSame([], $this->listRows($this->adminPath, $staff));
+  }
+
+  /**
+   * Form uploads may use the same field ID as message upload reservations.
+   */
+  public function testFormAttachmentWithCommentAttachmentFieldId(): void {
+    $staff = $this->createStaffAccount(permissions: [...self::STAFF_PERMISSIONS, 'view application_attachment entities']);
+    [, $attachment] = $this->createMessageFile('form-proof.pdf', 'private://application_attachments/forms', reservation: FALSE);
+    $rows = $this->listRows($this->adminPath, $staff);
+    $this->assertSame([$attachment->uuid()], array_column($rows, 'id'));
+    $this->assertArrayNotHasKey('comment', $rows[0]);
+    $this->assertPdf($this->read($this->adminPath . '/' . $attachment->uuid() . '/download', $staff));
+    $this->assertPdf($this->read('/system/files/application_attachments/forms/form-proof.pdf', $staff));
+  }
+
+  /**
+   * Internal notes and attachments require staff scope and case view.
+   */
+  public function testInternalNoteAndFileVisibility(): void {
+    $owner = $this->createUser(['view own application entities', 'view application_comment entities']);
+    $this->application->setOwnerId((int) $owner->id())->save();
+    $staff = $this->createStaffAccount(permissions: self::STAFF_PERMISSIONS);
+    $staff_without_case = $this->createStaffAccount(permissions: [
+      'view application_comment entities',
+      'view protected application data',
+      'administer application_comment entities',
+    ]);
+    $staff_without_comments = $this->createStaffAccount(permissions: [
+      'view published application entities',
+      'view protected application data',
+      'view application_attachment entities',
+    ]);
+    $catalogue_directory = 'application_attachments/catalogue/' . $this->application->uuid() . '/internal';
+    [$internal_file, $internal_attachment] = $this->createMessageFile('interne-notiz.pdf', 'private://' . $catalogue_directory, reservation: FALSE);
+    $internal_attachment->set('field_field_id', 'catalogue_pdf')->save();
+    [$public_file, $public_attachment] = $this->createMessageFile('rueckfrage.pdf');
+    $internal = $this->createMessage($internal_file, 'internal', $staff);
+    $public = $this->createMessage($public_file, 'public', $staff);
+
+    $private = '/system/files/application_comments/' . $this->application->id() . '/';
+    $private_internal = '/system/files/' . $catalogue_directory . '/' . $internal_file->getFilename();
+    $internal_download = $this->commentPath . '/attachments/' . $internal_file->uuid() . '/download';
+    $admin_internal = $this->adminPath . '/' . $internal_attachment->uuid();
+    $admin_public = $this->adminPath . '/' . $public_attachment->uuid();
+    $this->assertFalse($this->application->access('view', $staff_without_case));
+    $this->assertTrue($this->application->access('view', $staff_without_comments));
+    $this->assertTrue($internal_attachment->access('view', $staff_without_comments));
+
+    foreach ([$owner, $staff_without_case] as $account) {
+      $this->assertFalse($internal->access('view', $account));
+      $this->assertSame(403, $this->read($private_internal, $account)->getStatusCode());
+      $this->assertSame(404, $this->read($internal_download, $account)->getStatusCode());
+      $this->assertSame([(int) $public->id()], array_column($this->listRows($this->commentPath, $account), 'id'));
+      $this->assertSame(403, $this->read($this->adminPath, $account)->getStatusCode());
+      $this->assertSame(403, $this->read($admin_internal . '/download', $account)->getStatusCode());
     }
-    $staff = $this->createUser([]);
-    $staff->addRole('case_worker')->save();
-    $this->setCurrentUser($staff);
-    $manager = $this->container->get('entity_type.manager');
-    $file = File::create(['uri' => 'private://message.pdf', 'filename' => 'message.pdf']);
+
+    $this->assertSame([], $this->listRows($this->adminPath, $staff_without_comments));
+    $this->assertSame(403, $this->read($private_internal, $staff_without_comments)->getStatusCode());
+    foreach ([$admin_internal, $admin_public] as $path) {
+      $this->assertSame(403, $this->read($path . '/download', $staff_without_comments)->getStatusCode());
+      $this->assertSame(403, $this->read($path . '/derivative', $staff_without_comments)->getStatusCode());
+    }
+
+    $this->assertTrue($public->access('view', $owner));
+    $public_rows = $this->listRows($this->commentPath, $owner);
+    $this->assertSame($public_file->uuid(), $public_rows[0]['attachments'][0]['id']);
+    $this->assertPdf($this->read($public_rows[0]['attachments'][0]['url'], $owner));
+    $this->assertSame(403, $this->read($private . $public_file->getFilename(), $owner)->getStatusCode());
+
+    $this->assertTrue($internal->access('view', $staff));
+    $this->assertSame(403, $this->read($private_internal, $staff)->getStatusCode());
+    $this->assertPdf($this->read($internal_download, $staff));
+    $this->assertEqualsCanonicalizing(
+      [$internal_file->uuid(), $public_file->uuid()],
+      array_column($this->listRows($this->adminPath, $staff), 'fileId'),
+    );
+    $this->assertPdf($this->read($admin_internal . '/download', $staff));
+    $this->assertPdf($this->read($admin_public . '/download', $staff));
+  }
+
+  /**
+   * Creates a legacy comment file and the corresponding attachment record.
+   *
+   * @return array{\Drupal\file\FileInterface, \Drupal\beantragt_application\Entity\ApplicationAttachmentInterface}
+   *   The file and its application attachment record.
+   */
+  private function createMessageFile(string $filename, ?string $directory = NULL, bool $reservation = TRUE): array {
+    $directory ??= 'private://application_comments/' . $this->application->id();
+    $this->assertTrue($this->container->get('file_system')->prepareDirectory($directory, FileSystemInterface::CREATE_DIRECTORY));
+    $file = $this->container->get('file.repository')->writeData(self::MESSAGE_PDF, $directory . '/' . $filename, FileExists::Error);
+    $file->setPermanent();
     $file->save();
-    $attachment = $manager->getStorage('application_attachment')->create([
-      'field_application' => 1,
+    $attachment = $this->entityTypeManager()->getStorage('application_attachment')->create([
+      'field_application' => $this->application->id(),
       'field_field_id' => 'comment_attachment',
       'field_file' => $file->id(),
+      'field_upload_status' => 'claimed',
+      'field_mime_type' => 'application/pdf',
     ]);
+    $this->assertInstanceOf(ApplicationAttachmentInterface::class, $attachment);
+    if ($reservation) {
+      $attachment->set('field_analysis_metadata', '{"context":"legacy_application_comment"}');
+    }
     $attachment->save();
-    $application = $manager->getStorage('application')->load(1);
-    $controller = ApplicationAttachmentApiController::create($this->container);
-    $method = new \ReflectionMethod($controller, 'attachmentMessages');
-    $this->assertSame([], $method->invoke($controller, $application, [$attachment]));
+    return [$file, $attachment];
+  }
+
+  /**
+   * Creates a sent comment referring to the file.
+   */
+  private function createMessage(FileInterface $file, string $visibility, UserInterface $author): ApplicationComment {
     $comment = ApplicationComment::create([
-      'field_application' => 1,
+      'field_application' => $this->application->id(),
       'field_body' => 'Test message',
       'field_author_role' => 'staff',
-      'field_visibility' => 'internal',
+      'field_visibility' => $visibility,
       'field_attachments' => [['target_id' => $file->id()]],
+      'uid' => $author->id(),
       'status' => 1,
     ]);
     $comment->save();
-    $messages = $method->invoke($controller, $application, [$attachment]);
-    $this->assertSame((string) $comment->id(), $messages[$file->id()]['id']);
-    $this->assertSame('internal', $messages[$file->id()]['visibility']);
-    $this->assertArrayNotHasKey('body', $messages[$file->id()]);
-    $this->setCurrentUser($this->createUser([]));
-    $this->assertSame([], $method->invoke($controller, $application, [$attachment]));
-    $this->setCurrentUser($staff);
-    $comment->setUnpublished()->save();
-    $this->assertSame([], $method->invoke($controller, $application, [$attachment]));
-    $comment->delete();
-    $this->assertSame([], $method->invoke($controller, $application, [$attachment]));
+    return $comment;
+  }
+
+  /**
+   * Reads the route through the authenticated HTTP kernel.
+   */
+  private function read(string $path, UserInterface $account): Response {
+    return $this->request(Request::create($path, server: ['HTTP_ACCEPT' => 'application/json']), $account);
+  }
+
+  /**
+   * Extracts the rows from a successful list.
+   */
+  private function listRows(string $path, UserInterface $account): array {
+    $response = $this->read($path, $account);
+    $this->assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+    return json_decode($response->getContent(), TRUE, flags: JSON_THROW_ON_ERROR)['data'];
+  }
+
+  /**
+   * Asserts that the expected file was served.
+   */
+  private function assertPdf(Response $response): void {
+    $this->assertInstanceOf(BinaryFileResponse::class, $response);
+    $this->assertSame(200, $response->getStatusCode());
+    $this->assertSame(self::MESSAGE_PDF, file_get_contents($response->getFile()->getPathname()));
   }
 
 }

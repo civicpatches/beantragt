@@ -5,22 +5,24 @@ declare(strict_types=1);
 namespace Drupal\beantragt_application\Controller;
 
 use Drupal\beantragt_application\Access\ApplicationCaseScope;
-use Drupal\beantragt_application\Access\ApplicationMembershipBatch;
 use Drupal\beantragt_application\ApplicationConsentProjection;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_application\EntityQuery\ScopedAggregateSelectQuery;
-use Drupal\beantragt_application\RevisionLog;
+use Drupal\beantragt_application\Service\ApplicationDataCorrectionHistory;
+use Drupal\beantragt_application\Service\ApplicationDataEditAccess;
 use Drupal\beantragt_application\Service\ApplicationDataProtectionService;
 use Drupal\beantragt_application\Service\ApplicationEventReadState;
+use Drupal\beantragt_application\Service\ApplicationWorkflowRead;
 use Drupal\beantragt_application\Service\EffectiveWorkflowResolver;
 use Drupal\beantragt_application\Service\ProtectedDataGate;
+use Drupal\beantragt_application\Service\StaffApplicationAccess;
 use Drupal\beantragt_application\Service\StaffApplicationStatistics;
+use Drupal\beantragt_application\Service\StaffApplicationVersion;
 use Drupal\beantragt_application\Service\TenantScopedEntityQuery;
 use Drupal\beantragt_application\Service\UnreadMessageCursor;
+use Drupal\beantragt_application\StaffApiResponse;
 use Drupal\beantragt_application\WorkflowStatusResolver;
-use Drupal\beantragt_roles_api\BeantragtRoles;
 use Drupal\beantragt_workflow_status\Entity\WorkflowStatusInterface;
-use Drupal\Core\Cache\CacheableJsonResponse;
 use Drupal\Core\Cache\CacheableMetadata;
 use Drupal\Core\Controller\ControllerBase;
 use Drupal\Core\Database\Connection;
@@ -36,7 +38,6 @@ use Drupal\Core\Entity\Query\QueryFactoryInterface;
 use Drupal\Core\Entity\RevisionableStorageInterface;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\group\Entity\GroupInterface;
-use Drupal\group\Entity\GroupMembershipInterface;
 use Symfony\Component\DependencyInjection\ContainerInterface;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
@@ -47,7 +48,6 @@ use Symfony\Component\HttpFoundation\Response;
  */
 final class StaffApplicationApiController extends ControllerBase {
 
-  private const API_VERSION = '1.0';
   private const DEFAULT_LIMIT = 20;
   private const MAX_LIMIT = 500;
   private const MAX_SUBMITTED_DATA_LIMIT = 100;
@@ -62,7 +62,6 @@ final class StaffApplicationApiController extends ControllerBase {
   private const MESSAGE_CANDIDATE_SCAN_LIMIT = 2000;
   private const EVENT_SEEN_LIMIT = 120;
   private const EVENT_SEEN_WINDOW = 60;
-  private const DATA_CORRECTIONS_PAGE_SIZE = 10;
   private const CRM_PROJECTION_KEYS = [
     'person.full_name',
     'person.first_name',
@@ -93,6 +92,11 @@ final class StaffApplicationApiController extends ControllerBase {
     private readonly QueryFactoryInterface $entityQueryFactory,
     private readonly ApplicationCaseScope $applicationCaseScope,
     private readonly ProtectedDataGate $protectedDataGate,
+    private readonly StaffApplicationAccess $staffAccess,
+    private readonly StaffApplicationVersion $applicationVersion,
+    private readonly ApplicationDataEditAccess $dataEditAccess,
+    private readonly ApplicationWorkflowRead $workflowRead,
+    private readonly ?ApplicationDataCorrectionHistory $correctionHistory = NULL,
   ) {
     $this->entityTypeManager = $manager;
     $this->currentUser = $account;
@@ -115,22 +119,30 @@ final class StaffApplicationApiController extends ControllerBase {
       $container->get('entity.query.sql'),
       $container->get('beantragt_application.application_case_scope'),
       $container->get('beantragt_application.protected_data_gate'),
+      $container->get('beantragt_application.staff_access'),
+      $container->get('beantragt_application.staff_application_version'),
+      $container->get('beantragt_application.data_edit_access'),
+      $container->get('beantragt_application.workflow_read'),
+      $container->get('beantragt_application.data_correction_history'),
     );
   }
 
   /**
    * Lists applications visible to the current staff account.
+   *
+   * The dueBefore cutoff is inclusive (YYYY-MM-DD) and excludes undated cases.
+   * Deadline order is ascending date, then UUID, with undated cases last.
    */
   public function list(Request $request): JsonResponse {
-    $auth_error = $this->authorizeStaff();
-    if ($auth_error instanceof JsonResponse) {
-      return $auth_error;
+    $scope = $this->staffAccess->resolveWorkspace($request);
+    if ($scope instanceof JsonResponse) {
+      return $scope;
     }
 
     $query_args = $request->query->all();
     $unread_filter = $query_args['unreadMessages'] ?? 'false';
     if (!in_array($unread_filter, ['true', 'false'], TRUE)) {
-      return $this->apiError(
+      return StaffApiResponse::error(
         'unread_messages.invalid',
         'Query parameter unreadMessages must be either true or false.',
         Response::HTTP_BAD_REQUEST,
@@ -145,30 +157,26 @@ final class StaffApplicationApiController extends ControllerBase {
     if ($sort instanceof JsonResponse) {
       return $sort;
     }
+    $due_before = $query_args['dueBefore'] ?? NULL;
+    if ($due_before !== NULL && !$this->isDeadlineCutoff($due_before)) {
+      return StaffApiResponse::error(
+        'request.invalid',
+        'Query parameter dueBefore must be a calendar date in YYYY-MM-DD format.',
+        Response::HTTP_BAD_REQUEST,
+      );
+    }
     $after = $query_args['after'] ?? NULL;
     if ($after !== NULL && !$unread_messages) {
-      return $this->apiError(
+      return StaffApiResponse::error(
         'pagination.cursor_requires_unread_messages',
         'Query parameter after requires unreadMessages=true.',
         Response::HTTP_BAD_REQUEST,
       );
     }
 
-    $scope = $this->resolveRequiredWorkspaceScope($request);
-    if ($scope instanceof JsonResponse) {
-      return $scope;
-    }
-    if (!$this->accountCanReadScope($scope['jurisdiction'], $scope['organisation'] ?? NULL)) {
-      return $this->apiError(
-        'workspace.forbidden',
-        'The authenticated staff account cannot read this workspace scope.',
-        Response::HTTP_FORBIDDEN,
-      );
-    }
-
     $confirmation = $request->query->all()['confirmation'] ?? NULL;
     if ($confirmation !== NULL && $confirmation !== 'unconfirmed') {
-      return $this->apiError(
+      return StaffApiResponse::error(
         'confirmation.invalid',
         'Query parameter confirmation must be unconfirmed when provided.',
         Response::HTTP_BAD_REQUEST,
@@ -176,7 +184,7 @@ final class StaffApplicationApiController extends ControllerBase {
     }
     $unconfirmed = $confirmation === 'unconfirmed';
     if ($unconfirmed && $unread_messages) {
-      return $this->apiError(
+      return StaffApiResponse::error(
         'unread_messages.confirmation_conflict',
         'unreadMessages is unavailable when confirmation is unconfirmed.',
         Response::HTTP_BAD_REQUEST,
@@ -192,21 +200,21 @@ final class StaffApplicationApiController extends ControllerBase {
       return $include_submitted_data;
     }
     if ($unconfirmed && $include_submitted_data) {
-      return $this->apiError(
+      return StaffApiResponse::error(
         'include.confirmation_conflict',
         'submittedData is unavailable when confirmation is unconfirmed.',
         Response::HTTP_BAD_REQUEST,
       );
     }
     if ($include_submitted_data && $form_filter_id === NULL) {
-      return $this->apiError(
+      return StaffApiResponse::error(
         'include.form_required',
         'submittedData may only be included when a form filter is present.',
         Response::HTTP_BAD_REQUEST,
       );
     }
     if ($include_submitted_data && $pagination['limit'] > self::MAX_SUBMITTED_DATA_LIMIT) {
-      return $this->apiError(
+      return StaffApiResponse::error(
         'pagination.include_limit',
         'Query parameter limit may not exceed 100 when submittedData is included.',
         Response::HTTP_BAD_REQUEST,
@@ -214,14 +222,14 @@ final class StaffApplicationApiController extends ControllerBase {
     }
 
     $storage = $this->manager->getStorage('application');
-    $unread_query = $unread_messages ? new ScopedAggregateSelectQuery(
+    $select_query = ($unread_messages || $sort === 'dueDate') ? new ScopedAggregateSelectQuery(
       $this->manager->getDefinition('application'),
       'AND',
       $this->database,
       QueryBase::getNamespaces($this->entityQueryFactory),
     ) : NULL;
-    $query = $unread_query !== NULL
-      ? $this->tenantScopedEntityQuery->scopeQuery($unread_query, 'application', $this->account)
+    $query = $select_query !== NULL
+      ? $this->tenantScopedEntityQuery->scopeQuery($select_query, 'application', $this->account, emailConfirmed: !$unconfirmed)
       : $this->tenantScopedEntityQuery->getQuery('application', $this->account, emailConfirmed: !$unconfirmed);
     [$primary, $secondary] = $sort === 'created' ? ['created', 'changed'] : ['changed', 'created'];
     $this->tenantScopedEntityQuery->applyWorkspaceScope(
@@ -234,6 +242,9 @@ final class StaffApplicationApiController extends ControllerBase {
     if ($form_filter_id !== NULL) {
       $query->condition('field_schema', $form_filter_id);
     }
+    if ($due_before !== NULL) {
+      $query->condition('field_due_date.value', $due_before, '<=');
+    }
     if ($unconfirmed && !$this->account->hasPermission('administer application entities')) {
       $can_view_published = $this->account->hasPermission('view published application entities');
       $can_view_unpublished = $this->account->hasPermission('view unpublished application entities');
@@ -245,24 +256,29 @@ final class StaffApplicationApiController extends ControllerBase {
       }
     }
     $message_counts = [];
-    if ($unread_query !== NULL) {
-      $cursor_context = json_encode([
+    if ($unread_messages) {
+      $cursor_scope = [
         (int) $this->account->id(),
         (int) $scope['jurisdiction']->id(),
         isset($scope['organisation']) ? (int) $scope['organisation']->id() : NULL,
         $form_filter_id,
         $sort,
-      ], JSON_THROW_ON_ERROR);
-      $position = $after === NULL ? NULL : UnreadMessageCursor::decode($after, $cursor_context);
+      ];
+      // Keep outstanding cursors for queries without the new filter valid.
+      if ($due_before !== NULL) {
+        $cursor_scope[] = $due_before;
+      }
+      $cursor_context = json_encode($cursor_scope, JSON_THROW_ON_ERROR);
+      $position = $after === NULL ? NULL : UnreadMessageCursor::decode($after, $cursor_context, $sort === 'dueDate');
       if ($after !== NULL && $position === NULL) {
-        return $this->apiError(
+        return StaffApiResponse::error(
           'pagination.cursor_invalid',
           'Query parameter after must be a valid unread message cursor for this account and query.',
           Response::HTTP_BAD_REQUEST,
         );
       }
       [$visible_applications, $message_counts, $next_position] = $this->unreadMessagePage(
-        $unread_query, $storage, $primary, $secondary, $position, $pagination['limit'],
+        $select_query, $storage, $sort, $primary, $secondary, $position, $pagination['limit'],
       );
       $page = ['limit' => $pagination['limit'], 'hasMore' => $next_position !== NULL];
       if ($next_position !== NULL) {
@@ -270,8 +286,16 @@ final class StaffApplicationApiController extends ControllerBase {
       }
     }
     else {
-      $ids = $query->sort($primary, 'DESC')->sort($secondary, 'DESC')
-        ->range($pagination['offset'], $pagination['limit'] + 1)->execute();
+      if ($select_query !== NULL) {
+        $select = $select_query->compileSelect();
+        $select->addField('base_table', 'id');
+        $this->orderByDeadline($select_query, $select);
+        $ids = $select->range($pagination['offset'], $pagination['limit'] + 1)->execute()->fetchCol();
+      }
+      else {
+        $ids = $query->sort($primary, 'DESC')->sort($secondary, 'DESC')
+          ->range($pagination['offset'], $pagination['limit'] + 1)->execute();
+      }
       $loaded_applications = $storage->loadMultiple($ids);
       if ($unconfirmed) {
         $applications = [];
@@ -317,7 +341,10 @@ final class StaffApplicationApiController extends ControllerBase {
         $workflow_index['allowedNextByApplication'][$application->uuid()] ?? [],
         $assignment_index[$application->uuid()] ?? [],
         $workflow_index['reviewCodeByApplication'][$application->uuid()] ?? NULL,
-      ) + ['emailConfirmed' => TRUE],
+      ) + [
+        'version' => $this->applicationVersion->issue($application),
+        'emailConfirmed' => TRUE,
+      ],
       $visible_applications,
     );
 
@@ -342,39 +369,54 @@ final class StaffApplicationApiController extends ControllerBase {
    *   Event counts for confirmed rows by application UUID.
    */
   private function listResponse(array $applications, array $page, array $statuses, array $events): JsonResponse {
-    return $this->noStoreResponse([
-      'data' => $applications,
-      'meta' => [
-        'apiVersion' => self::API_VERSION,
-        'resource' => 'staffApplications',
-        'count' => count($applications),
-        'page' => $page,
-        'workflowStatuses' => $statuses,
-        'events' => (object) $events,
-      ],
+    return StaffApiResponse::success($applications, [
+      'resource' => 'staffApplications',
+      'count' => count($applications),
+      'page' => $page,
+      'workflowStatuses' => $statuses,
+      'events' => (object) $events,
     ]);
+  }
+
+  /**
+   * Orders the scoped select by date and UUID. Returns both SQL sort keys.
+   *
+   * @return array{string, string}
+   *   Deadline expression and UUID column, in ascending order.
+   */
+  private function orderByDeadline(ScopedAggregateSelectQuery $query, SelectInterface $select): array {
+    // The date column is a date-only string. A value after every supported
+    // calendar date places NULLs last in both sorting and cursor comparisons.
+    $deadline = "COALESCE(" . $query->sqlColumn('field_due_date.value') . ", '9999-12-32')";
+    $uuid = $query->sqlColumn('uuid');
+    $select->addExpression($deadline, 'cursor_deadline');
+    $select->addField('base_table', 'uuid', 'cursor_uuid');
+    $select->orderBy('cursor_deadline')->orderBy('cursor_uuid');
+    return [$deadline, $uuid];
   }
 
   /**
    * Scans a bounded number of candidates for readable unread messages.
    *
    * @param \Drupal\beantragt_application\EntityQuery\ScopedAggregateSelectQuery $query
-   *   Query constrained to the account, workspace and optional form.
+   *   Query constrained to the account, workspace and list filters.
    * @param \Drupal\Core\Entity\EntityStorageInterface $storage
    *   Application storage.
+   * @param string $sort
+   *   The requested list sort.
    * @param string $primary
    *   The primary descending sort field.
    * @param string $secondary
    *   The secondary descending sort field.
-   * @param array{int, int, int}|null $position
+   * @param array{int, int, int}|array{string, string}|null $position
    *   Exclusive scan position in the chosen sort order.
    * @param int $limit
    *   Maximum number of matches to return.
    *
-   * @return array{list<\Drupal\beantragt_application\Entity\ApplicationInterface>, array<string, int>, array{int, int, int}|null}
+   * @return array{list<\Drupal\beantragt_application\Entity\ApplicationInterface>, array<string, int>, array{int, int, int}|array{string, string}|null}
    *   Matches, their message counts, and the position for continuation.
    */
-  private function unreadMessagePage(ScopedAggregateSelectQuery $query, EntityStorageInterface $storage, string $primary, string $secondary, ?array $position, int $limit): array {
+  private function unreadMessagePage(ScopedAggregateSelectQuery $query, EntityStorageInterface $storage, string $sort, string $primary, string $secondary, ?array $position, int $limit): array {
     $candidates = $this->eventReadState->messageCandidateQuery($this->account);
     if ($candidates === NULL) {
       return [[], [], NULL];
@@ -384,16 +426,22 @@ final class StaffApplicationApiController extends ControllerBase {
     $select = $query->compileSelect();
     // The cursor is derived from the same query as the IDs. An update or
     // deletion between selection and entity loading cannot move its boundary.
-    // Legacy NULL timestamps sort below every value of the timestamp columns.
-    $primary_sql = 'COALESCE(' . $query->sqlColumn($primary) . ', -2147483649)';
-    $secondary_sql = 'COALESCE(' . $query->sqlColumn($secondary) . ', -2147483649)';
-    $id_sql = $query->sqlColumn('id');
     $select->addField('base_table', 'id');
-    $select->addExpression($primary_sql, 'cursor_primary');
-    $select->addExpression($secondary_sql, 'cursor_secondary');
-    $select->orderBy('cursor_primary', 'DESC')
-      ->orderBy('cursor_secondary', 'DESC')
-      ->orderBy($id_sql, 'DESC');
+    $id_sql = $query->sqlColumn('id');
+    $deadline_order = $sort === 'dueDate';
+    if ($deadline_order) {
+      [$primary_sql, $secondary_sql] = $this->orderByDeadline($query, $select);
+    }
+    else {
+      // Legacy NULL timestamps sort below every value of the timestamp columns.
+      $primary_sql = 'COALESCE(' . $query->sqlColumn($primary) . ', -2147483649)';
+      $secondary_sql = 'COALESCE(' . $query->sqlColumn($secondary) . ', -2147483649)';
+      $select->addExpression($primary_sql, 'cursor_primary');
+      $select->addExpression($secondary_sql, 'cursor_secondary');
+      $select->orderBy('cursor_primary', 'DESC')
+        ->orderBy('cursor_secondary', 'DESC')
+        ->orderBy($id_sql, 'DESC');
+    }
 
     $matches = [];
     $message_counts = [];
@@ -414,7 +462,9 @@ final class StaffApplicationApiController extends ControllerBase {
       $remaining = count($ids);
       foreach ($rows as $id => $row) {
         $remaining--;
-        $position = [(int) $row['cursor_primary'], (int) $row['cursor_secondary'], (int) $id];
+        $position = $deadline_order
+          ? [(string) $row['cursor_deadline'], (string) $row['cursor_uuid']]
+          : [(int) $row['cursor_primary'], (int) $row['cursor_secondary'], (int) $id];
         $application = $batch[$id] ?? NULL;
         if ($application === NULL) {
           continue;
@@ -449,24 +499,35 @@ final class StaffApplicationApiController extends ControllerBase {
   }
 
   /**
-   * Selects the next candidates after a descending (time, time, ID) tuple.
+   * Selects candidates after a timestamp or deadline scan position.
    *
    * @param \Drupal\Core\Database\Query\SelectInterface $select
    *   Scoped unread candidate query.
    * @param string $primary
-   *   SQL expression for the primary descending sort key.
+   *   SQL expression for the timestamp or deadline.
    * @param string $secondary
-   *   SQL expression for the secondary descending sort key.
+   *   SQL expression for the second timestamp or the UUID.
    * @param string $id_column
    *   SQL column for the descending ID tie-breaker.
-   * @param array{int, int, int}|null $position
+   * @param array{int, int, int}|array{string, string}|null $position
    *   Exclusive scan position, or NULL for the beginning.
    * @param int $size
    *   Maximum number of candidate IDs.
    */
   private function unreadMessageScanQuery(SelectInterface $select, string $primary, string $secondary, string $id_column, ?array $position, int $size): SelectInterface {
     $select = clone $select;
-    if ($position !== NULL) {
+    if ($position !== NULL && count($position) === 2) {
+      [$deadline, $uuid] = $position;
+      $select->where(
+        "$primary > :cursor_deadline_after OR ($primary = :cursor_deadline_equal AND $secondary > :cursor_uuid)",
+        [
+          ':cursor_deadline_after' => $deadline,
+          ':cursor_deadline_equal' => $deadline,
+          ':cursor_uuid' => $uuid,
+        ],
+      );
+    }
+    elseif ($position !== NULL) {
       [$first, $second, $id] = $position;
       $select->where(
         "$primary < :cursor_primary_before
@@ -488,193 +549,148 @@ final class StaffApplicationApiController extends ControllerBase {
 
   /**
    * Returns one application visible to the current staff account.
+   *
+   * The opaque token in meta.version is sent as expectedVersion on writes.
    */
   public function detail(string $application_uuid, Request $request): JsonResponse {
-    $auth_error = $this->authorizeStaff();
-    if ($auth_error instanceof JsonResponse) {
-      return $auth_error;
+    $binding = $this->staffAccess->bindApplication($request, $application_uuid);
+    if ($binding instanceof JsonResponse) {
+      return $binding;
     }
-
-    $scope = $this->resolveRequiredWorkspaceScope($request);
-    if ($scope instanceof JsonResponse) {
-      return $scope;
-    }
-    if (!$this->accountCanReadScope($scope['jurisdiction'], $scope['organisation'] ?? NULL)) {
-      return $this->apiError(
-        'workspace.forbidden',
-        'The authenticated staff account cannot read this workspace scope.',
-        Response::HTTP_FORBIDDEN,
-      );
-    }
-
-    $storage = $this->manager->getStorage('application');
-    $query = $this->tenantScopedEntityQuery
-      ->getQuery('application', $this->account)
-      ->condition('uuid', $application_uuid)
-      ->range(0, 1);
-    $this->tenantScopedEntityQuery->applyWorkspaceScope(
-      $query,
-      'application',
-      $scope['jurisdiction'],
-      $scope['organisation'] ?? NULL,
-    );
-    $ids = $query->execute();
-    if ($ids === []) {
-      return $this->applicationNotFound();
-    }
-
-    $application = $storage->load(reset($ids));
-    if (!$application instanceof ApplicationInterface
-      || !$application->access('view', $this->account)) {
-      return $this->applicationNotFound();
-    }
+    ['scope' => $scope, 'application' => $application] = $binding;
 
     if ($request->query->has('markMessagesSeen') || $request->query->has('markEventsSeen')) {
-      return $this->apiError('events.read_only', 'Use the section seen POST to acknowledge an event kind.', Response::HTTP_BAD_REQUEST);
+      return StaffApiResponse::error('events.read_only', 'Use the section seen POST to acknowledge an event kind.', Response::HTTP_BAD_REQUEST);
     }
 
     $redacted = $this->submittedDataIsRedacted($application);
     $assignment_index = $this->assignmentIndex([$application]);
-    return $this->noStoreResponse([
-      'data' => $this->normalizeApplication(
+    $options = $this->workflowRead->statusOptions($application, $this->account);
+    $allowed_next_ids = array_column($this->projectWorkflowStatuses($options['allowedTargets']), 'id');
+    $blocked_reason = $this->dataEditAccess->blockedReason($application, $this->account, $this->dataEditAccess->schema($application));
+    return StaffApiResponse::success(
+      $this->normalizeApplication(
         $application,
         $scope,
         TRUE,
         TRUE,
-        [],
+        $allowed_next_ids,
         $assignment_index[$application->uuid()] ?? [],
-        $this->effectiveWorkflowResolver->reviewCode($application),
-      ),
-      'meta' => [
-        'apiVersion' => self::API_VERSION,
+        $options['reviewCode'],
+      ) + [
+        'canEditData' => $blocked_reason === NULL,
+        'canEditDataReason' => $blocked_reason,
+      ],
+      [
         'resource' => 'staffApplication',
+        'version' => $this->applicationVersion->issue($application),
         'protectedDataRedacted' => $redacted,
         'events' => $this->eventReadState->detail($application, $this->account),
       ],
-    ]);
+    );
+  }
+
+  /**
+   * Returns the governing workflow and status options for a scoped case.
+   */
+  public function workflow(string $application_uuid, Request $request): JsonResponse {
+    $binding = $this->staffAccess->bindApplication($request, $application_uuid);
+    if ($binding instanceof JsonResponse) {
+      return $binding;
+    }
+    $application = $binding['application'];
+    if (!$this->protectedDataGate->allows($application, $this->account)) {
+      return StaffApiResponse::error('application.forbidden', 'The authenticated staff account cannot access the workflow of this application.', Response::HTTP_FORBIDDEN);
+    }
+
+    $statuses = $this->workflowRead->statuses($application);
+    $options = $this->workflowRead->statusOptions($application, $this->account);
+    $current = $this->workflowStatusEntity($application);
+    $allowed_targets = [];
+    if ($current !== NULL) {
+      foreach ($options['allowedTargets'] as $target) {
+        $projection = $this->projectWorkflowStatus($target);
+        if ($projection !== NULL) {
+          $allowed_targets[] = [
+            'status' => $projection,
+            'attributes' => $this->effectiveWorkflowResolver->transitionAttributeRules($application, $current, $target),
+          ];
+        }
+      }
+    }
+    $rollback = $options['canChangeStatus'] ? $this->workflowRead->rollbackTarget($application, $this->account) : NULL;
+    return StaffApiResponse::success([
+      'statuses' => $this->projectWorkflowStatuses($statuses),
+      'allowedTargets' => $allowed_targets,
+      'rollbackTarget' => $rollback === NULL ? NULL : $this->projectWorkflowStatus($rollback),
+      'correctionTargets' => $this->projectWorkflowStatuses($options['correctionTargets']),
+    ], ['resource' => 'staffApplicationWorkflow']);
+  }
+
+  /**
+   * Projects workflow status entities visible to the account.
+   *
+   * @param \Drupal\beantragt_workflow_status\Entity\WorkflowStatusInterface[] $statuses
+   *   Statuses to project.
+   *
+   * @return list<array<string, mixed>>
+   *   Visible statuses in the supplied order.
+   */
+  private function projectWorkflowStatuses(array $statuses): array {
+    $result = [];
+    foreach ($statuses as $status) {
+      $projection = $this->projectWorkflowStatus($status);
+      if ($projection !== NULL) {
+        $result[] = $projection;
+      }
+    }
+    return $result;
+  }
+
+  /**
+   * Projects a visible status with its public identifier.
+   *
+   * @return array<string, mixed>|null
+   *   The external status, or NULL when it is unavailable.
+   */
+  private function projectWorkflowStatus(WorkflowStatusInterface $status): ?array {
+    $uuid = $status->uuid();
+    if (!is_string($uuid) || $uuid === '' || !$status->access('view', $this->account)) {
+      return NULL;
+    }
+    return [
+      'id' => $uuid,
+      'machineName' => $status->getMachineName(),
+      'label' => (string) $status->label(),
+      'color' => $status->getColor() ?? '',
+      'icon' => $status->getIcon() ?? '',
+      'weight' => $status->getWeight(),
+      'semanticFlags' => $status->getSemanticFlags(),
+    ];
   }
 
   /**
    * Internal event counters and, on request, the scoped correction history.
    */
   public function events(string $application_uuid, Request $request): JsonResponse {
-    $auth_error = $this->authorizeStaff();
-    if ($auth_error instanceof JsonResponse) {
-      return $auth_error;
+    $binding = $this->staffAccess->bindApplication($request, $application_uuid);
+    if ($binding instanceof JsonResponse) {
+      return $binding;
     }
-    $scope = $this->resolveRequiredWorkspaceScope($request);
-    if ($scope instanceof JsonResponse) {
-      return $scope;
-    }
-    if (!$this->accountCanReadScope($scope['jurisdiction'], $scope['organisation'] ?? NULL)) {
-      return $this->apiError('workspace.forbidden', 'The authenticated staff account cannot read this workspace scope.', Response::HTTP_FORBIDDEN);
-    }
-    $query = $this->tenantScopedEntityQuery->getQuery('application', $this->account)
-      ->condition('uuid', $application_uuid)->range(0, 1);
-    $this->tenantScopedEntityQuery->applyWorkspaceScope($query, 'application', $scope['jurisdiction'], $scope['organisation'] ?? NULL);
-    $ids = $query->execute();
-    $application = $ids === [] ? NULL : $this->manager->getStorage('application')->load(reset($ids));
-    if (!$application instanceof ApplicationInterface || !$application->access('view', $this->account)) {
-      return $this->applicationNotFound();
-    }
+    $application = $binding['application'];
     $meta = [
-      'apiVersion' => self::API_VERSION,
       'resource' => 'staffApplicationEvents',
       'events' => $this->eventReadState->detail($application, $this->account),
     ];
     if ($request->query->get('includeDataCorrections') === '1') {
       $before = $request->query->all()['dataCorrectionsBefore'] ?? NULL;
       if ($before !== NULL && (!is_string($before) || !ctype_digit($before) || (int) $before <= 0)) {
-        return $this->apiError('application.data_edit_history_cursor_invalid', 'Invalid correction history cursor.', Response::HTTP_BAD_REQUEST);
+        return StaffApiResponse::error('application.data_edit_history_cursor_invalid', 'Invalid correction history cursor.', Response::HTTP_BAD_REQUEST);
       }
-      [$meta['dataCorrections'], $meta['dataCorrectionsNextBefore']] = $this->dataCorrections($application, $before === NULL ? NULL : (int) $before);
+      $history = $this->correctionHistory ?? new ApplicationDataCorrectionHistory($this->manager, $this->database, $this->account, $this->dataProtection, $this->protectedDataGate);
+      [$meta['dataCorrections'], $meta['dataCorrectionsNextBefore']] = $history->page($application, $before === NULL ? NULL : (int) $before);
     }
-    return $this->noStoreResponse(['data' => ['id' => $application_uuid], 'meta' => $meta]);
-  }
-
-  /**
-   * Projects corrections from the saved revision and its immediate predecessor.
-   *
-   * @return array{0: array, 1: int|null}
-   *   A page of corrections and the exclusive revision cursor, if any.
-   */
-  private function dataCorrections(ApplicationInterface $application, ?int $before_revision_id): array {
-    $storage = $this->manager->getStorage('application');
-    if (!$storage instanceof RevisionableStorageInterface
-      || !$application->access('view all revisions', $this->account)
-      || !$application->get('field_data')->access('view', $this->account)
-      || (json_decode($application->getData() ?? '', TRUE)['_anonymized'] ?? FALSE) === TRUE) {
-      return [[], NULL];
-    }
-    // Select only likely correction revisions before loading submitted data.
-    // The revision log decoder below verifies the actual event.
-    $query = $this->database->select('application_revision', 'r')->fields('r', ['revision_id'])
-      ->condition('r.id', $application->id())
-      ->condition('r.revision_id', (int) $application->getRevisionId(), '<=')
-      ->condition('r.revision_log_message', '%' . $this->database->escapeLike('"data_edited"') . '%', 'LIKE')
-      ->orderBy('r.revision_id', 'DESC')->range(0, self::DATA_CORRECTIONS_PAGE_SIZE + 1);
-    $query->addExpression('(SELECT MAX(p.revision_id) FROM {application_revision} p WHERE p.id = r.id AND p.revision_id < r.revision_id)', 'previous_revision_id');
-    if ($before_revision_id !== NULL) {
-      $query->condition('r.revision_id', $before_revision_id, '<');
-    }
-    $rows = $query->execute()->fetchAll();
-    $next_before = count($rows) > self::DATA_CORRECTIONS_PAGE_SIZE ? (int) $rows[self::DATA_CORRECTIONS_PAGE_SIZE - 1]->revision_id : NULL;
-    $corrections = [];
-    $revealed_protected_data = FALSE;
-    foreach (array_slice($rows, 0, self::DATA_CORRECTIONS_PAGE_SIZE) as $row) {
-      $revision = $storage->loadRevision($row->revision_id);
-      if (!$revision instanceof ApplicationInterface) {
-        continue;
-      }
-      $log = RevisionLog::decode((string) $revision->getRevisionLogMessage());
-      if (!in_array('data_edited', $log['events'] ?? [], TRUE)) {
-        continue;
-      }
-      // A moved case can contain revisions created before the move.
-      $before = $row->previous_revision_id === NULL ? NULL : $storage->loadRevision($row->previous_revision_id);
-      if (!$before instanceof ApplicationInterface
-        || !$revision->access('view all revisions', $this->account)
-        || !$before->access('view all revisions', $this->account)
-        || !$revision->get('field_data')->access('view', $this->account)
-        || !$before->get('field_data')->access('view', $this->account)) {
-        continue;
-      }
-      $requires_reveal = $this->dataProtection->applicationRequiresProtectedReveal($before)
-        || $this->dataProtection->applicationRequiresProtectedReveal($revision);
-      if ($requires_reveal && (!$this->canRevealProtectedData($application)
-        || !$this->canRevealProtectedData($before)
-        || !$this->canRevealProtectedData($revision))) {
-        continue;
-      }
-      $old_data = $this->dataProtection->revealDataJson($before->getData());
-      $new_data = $this->dataProtection->revealDataJson($revision->getData());
-      $changes = [];
-      foreach (array_keys($old_data + $new_data) as $field) {
-        $before_present = array_key_exists($field, $old_data);
-        $after_present = array_key_exists($field, $new_data);
-        $old_value = $old_data[$field] ?? NULL;
-        if ($before_present !== $after_present || $old_value !== ($new_data[$field] ?? NULL)) {
-          $changes[] = ['field' => (string) $field, 'oldValue' => $old_value, 'hadOldValue' => $before_present];
-        }
-      }
-      $author = $revision->getRevisionUser();
-      $author_details = $author?->access('view label', $this->account)
-        ? ['id' => (int) $revision->getRevisionUserId(), 'label' => $author->getDisplayName()]
-        : ['label' => NULL];
-      $corrections[] = [
-        'kind' => 'data_edited',
-        'revisionId' => (int) $row->revision_id,
-        'timestamp' => $this->revisionTimestamp($revision),
-        'author' => $author_details,
-        'reason' => ($log['message'] ?? '') !== '' ? $log['message'] : NULL,
-        'changes' => $changes,
-      ];
-      $revealed_protected_data = $revealed_protected_data || $requires_reveal;
-    }
-    if ($revealed_protected_data) {
-      $this->dataProtection->logProtectedReveal($application, $this->account, 'admin_data_history');
-    }
-    return [$corrections, $next_before];
+    return StaffApiResponse::success(['id' => $application_uuid], $meta);
   }
 
   /**
@@ -682,60 +698,50 @@ final class StaffApplicationApiController extends ControllerBase {
    */
   public function markEventSeen(string $application_uuid, string $kind, Request $request): JsonResponse {
     if (!in_array($kind, ApplicationEventReadState::SINCE_SEEN, TRUE)) {
-      return $this->apiError('events.invalid_kind', 'Only since-seen event kinds can be acknowledged.', Response::HTTP_BAD_REQUEST);
+      return StaffApiResponse::error('events.invalid_kind', 'Only since-seen event kinds can be acknowledged.', Response::HTTP_BAD_REQUEST);
     }
     if (strlen((string) $request->getContent()) > 700000) {
-      return $this->apiError('events.invalid_body', 'Event token body is too large.', Response::HTTP_BAD_REQUEST);
+      return StaffApiResponse::error('events.invalid_body', 'Event token body is too large.', Response::HTTP_BAD_REQUEST);
     }
     $body = json_decode((string) $request->getContent(), TRUE);
     $tokens = is_array($body) ? ($body['tokens'] ?? NULL) : NULL;
     if (!is_array($body) || array_keys($body) !== ['tokens'] || !is_array($tokens)
       || !array_is_list($tokens) || count($tokens) > 10000
       || array_filter($tokens, static fn(mixed $token): bool => !is_string($token) || !preg_match('/^[a-f0-9]{64}$/D', $token))) {
-      return $this->apiError('events.invalid_body', 'Expected at most 10000 event tokens.', Response::HTTP_BAD_REQUEST);
+      return StaffApiResponse::error('events.invalid_body', 'Expected at most 10000 event tokens.', Response::HTTP_BAD_REQUEST);
     }
-    // Authorize without normalizing, decrypting or auditing case contents.
-    $auth_error = $this->authorizeStaff();
-    if ($auth_error instanceof JsonResponse) {
-      return $auth_error;
-    }
+
+    // The route has authorized staff. Apply the per-account limit before the
+    // workspace or case lookup so attempts outside the scope are counted.
     $identifier = (string) $this->account->id();
     if (!$this->flood->isAllowed('beantragt_application.event_seen', self::EVENT_SEEN_LIMIT, self::EVENT_SEEN_WINDOW, $identifier)) {
-      $response = $this->apiError('events.rate_limited', 'Too many section acknowledgements.', Response::HTTP_TOO_MANY_REQUESTS);
+      $response = StaffApiResponse::error('events.rate_limited', 'Too many section acknowledgements.', Response::HTTP_TOO_MANY_REQUESTS);
       $response->headers->set('Retry-After', (string) self::EVENT_SEEN_WINDOW);
       return $response;
     }
     $this->flood->register('beantragt_application.event_seen', self::EVENT_SEEN_WINDOW, $identifier);
-    $scope = $this->resolveRequiredWorkspaceScope($request);
-    if ($scope instanceof JsonResponse) {
-      return $scope;
+
+    // Authorize without normalizing, decrypting or auditing case contents.
+    $binding = $this->staffAccess->bindApplication($request, $application_uuid);
+    if ($binding instanceof JsonResponse) {
+      return $binding;
     }
-    if (!$this->accountCanReadScope($scope['jurisdiction'], $scope['organisation'] ?? NULL)) {
-      return $this->apiError('workspace.forbidden', 'The authenticated staff account cannot read this workspace scope.', Response::HTTP_FORBIDDEN);
-    }
-    $query = $this->tenantScopedEntityQuery->getQuery('application', $this->account)
-      ->condition('uuid', $application_uuid)->range(0, 1);
-    $this->tenantScopedEntityQuery->applyWorkspaceScope($query, 'application', $scope['jurisdiction'], $scope['organisation'] ?? NULL);
-    $ids = $query->execute();
-    $application = $ids === [] ? NULL : $this->manager->getStorage('application')->load(reset($ids));
-    if (!$application instanceof ApplicationInterface || !$application->access('view', $this->account)) {
-      return $this->applicationNotFound();
-    }
+    $application = $binding['application'];
     $events = $this->eventReadState->markSeen($application, $this->account, $kind, $tokens);
     if ($events === NULL) {
-      return $this->apiError('events.forbidden', 'The event section is not accessible.', Response::HTTP_FORBIDDEN);
+      return StaffApiResponse::error('events.forbidden', 'The event section is not accessible.', Response::HTTP_FORBIDDEN);
     }
-    return $this->noStoreResponse([
-      'data' => ['id' => $application_uuid, 'kind' => $kind],
-      'meta' => ['apiVersion' => self::API_VERSION, 'resource' => 'staffApplicationEvents', 'events' => $events],
-    ]);
+    return StaffApiResponse::success(
+      ['id' => $application_uuid, 'kind' => $kind],
+      ['resource' => 'staffApplicationEvents', 'events' => $events],
+    );
   }
 
   /**
    * Counts the applications visible in the workspace per form and form group.
    */
   public function counts(Request $request): JsonResponse {
-    $scope = $this->authorizeAggregateScope($request);
+    $scope = $this->staffAccess->resolveWorkspace($request);
     if ($scope instanceof JsonResponse) {
       return $scope;
     }
@@ -752,13 +758,9 @@ final class StaffApplicationApiController extends ControllerBase {
 
     $cacheability = $this->aggregateCacheability($scope, self::WORKSPACE_QUERY_ARGS)
       ->addCacheTags(['form_schema_list', 'form_schema_group_list']);
-    return $this->cacheableResponse([
-      'data' => $counts,
-      'meta' => [
-        'apiVersion' => self::API_VERSION,
-        'resource' => 'staffApplicationCounts',
-        'scope' => $this->scopeMeta($scope),
-      ],
+    return StaffApiResponse::success($counts, [
+      'resource' => 'staffApplicationCounts',
+      'scope' => $this->scopeMeta($scope),
     ], $cacheability);
   }
 
@@ -766,7 +768,7 @@ final class StaffApplicationApiController extends ControllerBase {
    * Returns report figures for the applications visible in the workspace.
    */
   public function report(Request $request): JsonResponse {
-    $scope = $this->authorizeAggregateScope($request);
+    $scope = $this->staffAccess->resolveWorkspace($request);
     if ($scope instanceof JsonResponse) {
       return $scope;
     }
@@ -795,48 +797,19 @@ final class StaffApplicationApiController extends ControllerBase {
       ->addCacheTags(['form_schema_list', 'workflow_status_list'])
       // The deadline figures depend on the date, not on visibility.
       ->setCacheMaxAge($this->statistics->secondsUntilReportDayEnds());
-    return $this->cacheableResponse([
-      'data' => $report,
-      'meta' => [
-        'apiVersion' => self::API_VERSION,
-        'resource' => 'staffApplicationReport',
-        'generatedAt' => $this->formatUtcTimestamp((int) $request->server->get('REQUEST_TIME', time())),
-        'scope' => $this->scopeMeta($scope),
-        'filters' => [
-          'form' => $form_filter_id !== NULL ? $this->normalizeUuid($this->formFilterValue($request)) : NULL,
-          'from' => $range['from'] !== NULL ? $this->formatUtcTimestamp($range['from']) : NULL,
-          'to' => $range['to'] !== NULL ? $this->formatUtcTimestamp($range['to']) : NULL,
-        ],
-        'timeZone' => StaffApplicationStatistics::REPORT_TIME_ZONE,
-        'dayTimeZone' => 'UTC',
-        'truncated' => FALSE,
+    return StaffApiResponse::success($report, [
+      'resource' => 'staffApplicationReport',
+      'generatedAt' => $this->formatUtcTimestamp((int) $request->server->get('REQUEST_TIME', time())),
+      'scope' => $this->scopeMeta($scope),
+      'filters' => [
+        'form' => $form_filter_id !== NULL ? $this->normalizeUuid($this->formFilterValue($request)) : NULL,
+        'from' => $range['from'] !== NULL ? $this->formatUtcTimestamp($range['from']) : NULL,
+        'to' => $range['to'] !== NULL ? $this->formatUtcTimestamp($range['to']) : NULL,
       ],
+      'timeZone' => StaffApplicationStatistics::REPORT_TIME_ZONE,
+      'dayTimeZone' => 'UTC',
+      'truncated' => FALSE,
     ], $cacheability);
-  }
-
-  /**
-   * Runs the staff list's profile and workspace checks for an aggregate.
-   *
-   * @return array{jurisdiction: \Drupal\group\Entity\GroupInterface, organisation?: \Drupal\group\Entity\GroupInterface}|\Symfony\Component\HttpFoundation\JsonResponse
-   *   Resolved and readable workspace scope, or an error response.
-   */
-  private function authorizeAggregateScope(Request $request): array|JsonResponse {
-    $auth_error = $this->authorizeStaff();
-    if ($auth_error instanceof JsonResponse) {
-      return $auth_error;
-    }
-    $scope = $this->resolveRequiredWorkspaceScope($request);
-    if ($scope instanceof JsonResponse) {
-      return $scope;
-    }
-    if (!$this->accountCanReadScope($scope['jurisdiction'], $scope['organisation'] ?? NULL)) {
-      return $this->apiError(
-        'workspace.forbidden',
-        'The authenticated staff account cannot read this workspace scope.',
-        Response::HTTP_FORBIDDEN,
-      );
-    }
-    return $scope;
   }
 
   /**
@@ -913,7 +886,7 @@ final class StaffApplicationApiController extends ControllerBase {
       }
       $timestamp = $this->parseReportBoundary((string) $raw, $end_of_day);
       if ($timestamp === NULL) {
-        return $this->apiError(
+        return StaffApiResponse::error(
           'report.range_invalid',
           sprintf('Query parameter %s must be a date (YYYY-MM-DD) or an ISO 8601 date-time with offset.', $name),
           Response::HTTP_BAD_REQUEST,
@@ -922,7 +895,7 @@ final class StaffApplicationApiController extends ControllerBase {
       $range[$name] = $timestamp;
     }
     if ($range['from'] !== NULL && $range['to'] !== NULL && $range['from'] > $range['to']) {
-      return $this->apiError(
+      return StaffApiResponse::error(
         'report.range_invalid',
         'Query parameter from must not be after to.',
         Response::HTTP_BAD_REQUEST,
@@ -965,129 +938,6 @@ final class StaffApplicationApiController extends ControllerBase {
   }
 
   /**
-   * Creates a private response that the dynamic page cache may keep.
-   *
-   * @param array<string, mixed> $data
-   *   Response payload.
-   * @param \Drupal\Core\Cache\CacheableMetadata $cacheability
-   *   Cacheability of the payload.
-   */
-  private function cacheableResponse(array $data, CacheableMetadata $cacheability): CacheableJsonResponse {
-    $response = new CacheableJsonResponse($data);
-    $response->headers->set('Cache-Control', 'private, no-store, max-age=0');
-    $response->headers->set('Pragma', 'no-cache');
-    $response->addCacheableDependency($cacheability);
-    return $response;
-  }
-
-  /**
-   * Authorizes the staff API read profile.
-   */
-  private function authorizeStaff(): ?JsonResponse {
-    if ((int) $this->account->id() <= 0) {
-      return $this->apiError('auth.required', 'Authentication required.', Response::HTTP_UNAUTHORIZED);
-    }
-    if ($this->isServiceAccount($this->account) || !$this->isStaffAccount($this->account)) {
-      return $this->apiError(
-        'auth.unsupported_profile',
-        'This endpoint requires a staff account.',
-        Response::HTTP_FORBIDDEN,
-      );
-    }
-    if (!$this->accountCanViewApplications($this->account)) {
-      return $this->apiError(
-        'application.forbidden',
-        'The authenticated staff account is not allowed to read applications.',
-        Response::HTTP_FORBIDDEN,
-      );
-    }
-    return NULL;
-  }
-
-  /**
-   * Resolves the required staff workspace scope.
-   *
-   * @return array{jurisdiction: \Drupal\group\Entity\GroupInterface, organisation?: \Drupal\group\Entity\GroupInterface}|\Symfony\Component\HttpFoundation\JsonResponse
-   *   Resolved workspace scope, or an error response.
-   */
-  private function resolveRequiredWorkspaceScope(Request $request): array|JsonResponse {
-    if (!$request->query->has('jurisdiction')) {
-      return $this->apiError(
-        'workspace.required',
-        'Query parameter jurisdiction is required.',
-        Response::HTTP_BAD_REQUEST,
-      );
-    }
-
-    $jurisdiction_slug = $this->normalizeSlug($request->query->get('jurisdiction'));
-    if ($jurisdiction_slug === NULL) {
-      return $this->workspaceNotFound();
-    }
-
-    $jurisdiction = $this->loadGroupBySlug('jur', $jurisdiction_slug);
-    if (!$jurisdiction instanceof GroupInterface) {
-      return $this->workspaceNotFound();
-    }
-
-    $scope = ['jurisdiction' => $jurisdiction];
-    $organisation_slug = $this->normalizeSlug(
-      $request->query->get('organisation')
-      ?? $request->query->get('organization')
-      ?? $request->query->get('org')
-    );
-    if ($request->query->has('organisation') || $request->query->has('organization') || $request->query->has('org')) {
-      if ($organisation_slug === NULL) {
-        return $this->workspaceNotFound();
-      }
-      $organisation = $this->loadOrganisationBySlug($organisation_slug, (int) $jurisdiction->id());
-      if (!$organisation instanceof GroupInterface) {
-        return $this->workspaceNotFound();
-      }
-      $scope['organisation'] = $organisation;
-    }
-
-    return $scope;
-  }
-
-  /**
-   * Returns TRUE when the account can read the requested workspace scope.
-   */
-  private function accountCanReadScope(GroupInterface $jurisdiction, ?GroupInterface $organisation = NULL): bool {
-    if ($this->account->hasPermission('administer application entities')
-      || $this->account->hasPermission('bypass beantragt group scope')) {
-      return TRUE;
-    }
-
-    if ($organisation instanceof GroupInterface) {
-      return $this->accountIsGroupMember($organisation)
-        || $this->accountHasGroupAdminRole($jurisdiction);
-    }
-
-    return $this->accountHasGroupAdminRole($jurisdiction);
-  }
-
-  /**
-   * Returns TRUE when the account has any membership in a group.
-   */
-  private function accountIsGroupMember(GroupInterface $group): bool {
-    return $this->membership($group) !== NULL;
-  }
-
-  /**
-   * Returns TRUE when the account has an explicit Group admin role.
-   */
-  private function accountHasGroupAdminRole(GroupInterface $group): bool {
-    return ApplicationCaseScope::hasAdminGroupRole($this->membership($group)?->getRoles(FALSE) ?? []);
-  }
-
-  /**
-   * Loads the current user's membership of one workspace.
-   */
-  private function membership(GroupInterface $group): ?GroupMembershipInterface {
-    return ApplicationMembershipBatch::loadMembership($this->manager, (int) $group->id(), $this->account);
-  }
-
-  /**
    * Checks the row's staff access for the unconfirmed list projection.
    *
    * @param \Drupal\beantragt_application\Entity\ApplicationInterface $application
@@ -1119,11 +969,11 @@ final class StaffApplicationApiController extends ControllerBase {
 
     if ((isset($scope['organisation']) && (int) $scope['organisation']->id() !== (int) $group->id())
       || (int) $group->get('field_jurisdiction')->target_id !== $jurisdiction_id
-      || !$this->accountCanReadScope($jurisdiction, $group)) {
+      || !$this->staffAccess->accountCanReadScope($jurisdiction, $group)) {
       return NULL;
     }
 
-    if (!$this->accountIsGroupMember($group)
+    if (!$this->staffAccess->accountIsGroupMember($group)
       && !ApplicationCaseScope::matchesRecordedJurisdiction($application, $jurisdiction_id)) {
       return NULL;
     }
@@ -1152,7 +1002,8 @@ final class StaffApplicationApiController extends ControllerBase {
 
     return [
       'id' => $application->uuid(),
-      'referenceNumber' => $this->referenceNumber($application),
+      'version' => $this->applicationVersion->issue($application),
+      ...$this->referenceNumberProjection($application),
       'form' => $this->formProjection($application),
       'workspace' => array_map($this->groupProjection(...), $workspace),
       'submittedAt' => $this->formatTimestamp($application->getCreatedTime()),
@@ -1205,6 +1056,9 @@ final class StaffApplicationApiController extends ControllerBase {
     ];
     if ($status_info['id'] !== '') {
       $status['id'] = $status_info['id'];
+      if (!$include_detail) {
+        $status['isTerminal'] = $status_info['isTerminal'];
+      }
       // Only for a status the account may see; the status has no outgoing
       // transition then, so allowedNextIds is empty.
       if ($review_code !== NULL) {
@@ -1218,7 +1072,7 @@ final class StaffApplicationApiController extends ControllerBase {
     $data = [
       'type' => 'staff_application',
       'id' => $application->uuid(),
-      'referenceNumber' => $this->referenceNumber($application),
+      ...$this->referenceNumberProjection($application),
       'form' => $this->formProjection($application),
       'workspace' => $this->workspaceProjection($application, $scope),
       'status' => $status,
@@ -1267,10 +1121,17 @@ final class StaffApplicationApiController extends ControllerBase {
   }
 
   /**
-   * Returns the external reference number for a staff application.
+   * Projects the reference number and whether it uses the UUID fallback.
+   *
+   * @return array{referenceNumber: string, referenceNumberIsFallback: bool}
+   *   Display reference and its fallback flag.
    */
-  private function referenceNumber(ApplicationInterface $application): string {
-    return $application->getReferenceNumber() ?: strtoupper(substr($application->uuid(), 0, 8));
+  private function referenceNumberProjection(ApplicationInterface $application): array {
+    $number = $application->getReferenceNumber();
+    return [
+      'referenceNumber' => $number ?: strtoupper(substr($application->uuid(), 0, 8)),
+      'referenceNumberIsFallback' => !$number,
+    ];
   }
 
   /**
@@ -1673,7 +1534,7 @@ final class StaffApplicationApiController extends ControllerBase {
    * @param string[] $allowed_next_ids
    *   Effective quick-transition target UUIDs.
    *
-   * @return array{status: string, id: string, label: string, color: string, icon: string, weight: int, semanticFlags: string[], allowedNextIds: string[]}
+   * @return array{status: string, id: string, label: string, color: string, icon: string, weight: int, isTerminal: bool, semanticFlags: string[], allowedNextIds: string[]}
    *   Render-ready workflow status data.
    */
   private function workflowStatusInfo(EntityInterface $application, array $allowed_next_ids = []): array {
@@ -1685,6 +1546,7 @@ final class StaffApplicationApiController extends ControllerBase {
       'color' => '',
       'icon' => '',
       'weight' => 0,
+      'isTerminal' => FALSE,
       'semanticFlags' => [],
       'allowedNextIds' => $allowed_next_ids,
     ];
@@ -1708,6 +1570,7 @@ final class StaffApplicationApiController extends ControllerBase {
     $info['color'] = $status_entity->getColor() ?? '';
     $info['icon'] = $status_entity->getIcon() ?? '';
     $info['weight'] = $status_entity->getWeight();
+    $info['isTerminal'] = $status_entity->isTerminal();
     $info['semanticFlags'] = $status_entity->getSemanticFlags();
     return $info;
   }
@@ -1804,43 +1667,6 @@ final class StaffApplicationApiController extends ControllerBase {
   }
 
   /**
-   * Loads a jurisdiction or organisation group by public slug.
-   */
-  private function loadGroupBySlug(string $bundle, string $slug): ?GroupInterface {
-    $storage = $this->manager->getStorage('group');
-    $ids = $storage->getQuery()
-      ->accessCheck(FALSE)
-      ->condition('type', $bundle)
-      ->condition('field_slug', $slug)
-      ->range(0, 1)
-      ->execute();
-    if ($ids === []) {
-      return NULL;
-    }
-    $group = $storage->load(reset($ids));
-    return $group instanceof GroupInterface ? $group : NULL;
-  }
-
-  /**
-   * Loads an organisation group by public slug and jurisdiction.
-   */
-  private function loadOrganisationBySlug(string $slug, int $jurisdiction_id): ?GroupInterface {
-    $storage = $this->manager->getStorage('group');
-    $ids = $storage->getQuery()
-      ->accessCheck(FALSE)
-      ->condition('type', 'org')
-      ->condition('field_slug', $slug)
-      ->condition('field_jurisdiction', $jurisdiction_id)
-      ->range(0, 1)
-      ->execute();
-    if ($ids === []) {
-      return NULL;
-    }
-    $group = $storage->load(reset($ids));
-    return $group instanceof GroupInterface ? $group : NULL;
-  }
-
-  /**
    * Resolves an optional form schema UUID list filter.
    *
    * @param \Symfony\Component\HttpFoundation\Request $request
@@ -1861,7 +1687,7 @@ final class StaffApplicationApiController extends ControllerBase {
 
     $uuid = $this->normalizeUuid($raw);
     if ($uuid === NULL) {
-      return $this->apiError(
+      return StaffApiResponse::error(
         'form.invalid',
         'Query parameter form must be a UUID.',
         Response::HTTP_BAD_REQUEST,
@@ -1880,7 +1706,7 @@ final class StaffApplicationApiController extends ControllerBase {
     );
     $ids = $query->execute();
     if ($ids === []) {
-      return $this->apiError(
+      return StaffApiResponse::error(
         'form.not_found',
         'Form schema not found.',
         Response::HTTP_NOT_FOUND,
@@ -1888,20 +1714,6 @@ final class StaffApplicationApiController extends ControllerBase {
     }
 
     return (int) reset($ids);
-  }
-
-  /**
-   * Normalizes a public workspace slug.
-   */
-  private function normalizeSlug(mixed $value): ?string {
-    if (is_array($value)) {
-      $value = reset($value);
-    }
-    if (!is_string($value)) {
-      return NULL;
-    }
-    $slug = strtolower(trim($value));
-    return preg_match('/^[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?$/', $slug) === 1 ? $slug : NULL;
   }
 
   /**
@@ -1932,30 +1744,6 @@ final class StaffApplicationApiController extends ControllerBase {
   }
 
   /**
-   * Returns TRUE when an account is a staff profile.
-   */
-  private function isStaffAccount(AccountInterface $account): bool {
-    return (int) $account->id() === 1 || BeantragtRoles::isStaffAccount($account);
-  }
-
-  /**
-   * Returns TRUE when an account is a backend service account.
-   */
-  private function isServiceAccount(AccountInterface $account): bool {
-    return BeantragtRoles::isServiceAccount($account);
-  }
-
-  /**
-   * Returns TRUE when an account has application view permissions.
-   */
-  private function accountCanViewApplications(AccountInterface $account): bool {
-    return $account->hasPermission('administer application entities')
-      || $account->hasPermission('bypass beantragt group scope')
-      || $account->hasPermission('view published application entities')
-      || $account->hasPermission('view unpublished application entities');
-  }
-
-  /**
    * Parses the optional list expansion contract.
    *
    * @return bool|\Symfony\Component\HttpFoundation\JsonResponse
@@ -1968,7 +1756,7 @@ final class StaffApplicationApiController extends ControllerBase {
       return FALSE;
     }
     if (!is_string($raw)) {
-      return $this->apiError(
+      return StaffApiResponse::error(
         'include.invalid',
         'Only submittedData may be included.',
         Response::HTTP_BAD_REQUEST,
@@ -1976,7 +1764,7 @@ final class StaffApplicationApiController extends ControllerBase {
     }
     $includes = array_values(array_unique(array_filter(array_map('trim', explode(',', $raw)))));
     if ($includes !== ['submittedData']) {
-      return $this->apiError(
+      return StaffApiResponse::error(
         'include.invalid',
         'Only submittedData may be included.',
         Response::HTTP_BAD_REQUEST,
@@ -1995,21 +1783,21 @@ final class StaffApplicationApiController extends ControllerBase {
     $limit = $this->parseIntegerQuery($request, 'limit', self::DEFAULT_LIMIT);
     $offset = $this->parseIntegerQuery($request, 'offset', 0);
     if ($limit === NULL || $limit < 1 || $limit > self::MAX_LIMIT) {
-      return $this->apiError(
+      return StaffApiResponse::error(
         'pagination.invalid',
         'Query parameter limit must be an integer between 1 and 500.',
         Response::HTTP_BAD_REQUEST,
       );
     }
     if ($unread_messages && $offset !== NULL && $offset > 0) {
-      return $this->apiError(
+      return StaffApiResponse::error(
         'pagination.offset_with_unread_messages',
         'Query parameter offset must be omitted or zero when unreadMessages=true. Use after to continue.',
         Response::HTTP_BAD_REQUEST,
       );
     }
     if ($offset === NULL || $offset < 0 || $offset > self::MAX_OFFSET) {
-      return $this->apiError(
+      return StaffApiResponse::error(
         'pagination.invalid',
         'Query parameter offset must be an integer between 0 and 10000.',
         Response::HTTP_BAD_REQUEST,
@@ -2025,22 +1813,34 @@ final class StaffApplicationApiController extends ControllerBase {
    * Parses the v1 list sort query.
    */
   private function parseListSort(Request $request): string|JsonResponse {
-    $raw = $request->query->get('sort');
+    $raw = $request->query->all()['sort'] ?? NULL;
     if ($raw === NULL || $raw === '') {
       return 'updated';
     }
-    $sort = strtolower(trim((string) $raw));
+    $sort = is_string($raw) ? strtolower(trim($raw)) : '';
     if (in_array($sort, ['updated', 'changed'], TRUE)) {
       return 'updated';
     }
     if ($sort === 'created') {
       return 'created';
     }
-    return $this->apiError(
+    if ($sort === 'duedate') {
+      return 'dueDate';
+    }
+    return StaffApiResponse::error(
       'sort.invalid',
-      'Query parameter sort must be either updated or created.',
+      'Query parameter sort must be updated, created or dueDate.',
       Response::HTTP_BAD_REQUEST,
     );
+  }
+
+  /**
+   * Checks that the inclusive deadline cutoff is a real ISO calendar date.
+   */
+  private function isDeadlineCutoff(mixed $value): bool {
+    return is_string($value)
+      && preg_match('/\A([0-9]{4})-([0-9]{2})-([0-9]{2})\z/', $value, $parts)
+      && checkdate((int) $parts[2], (int) $parts[3], (int) $parts[1]);
   }
 
   /**
@@ -2078,53 +1878,6 @@ final class StaffApplicationApiController extends ControllerBase {
    */
   private function formatTimestamp(int $timestamp): string {
     return $timestamp > 0 ? date(\DateTimeInterface::ATOM, $timestamp) : '';
-  }
-
-  /**
-   * Creates a private, non-cacheable JSON response.
-   */
-  private function noStoreResponse(array $data): JsonResponse {
-    $response = new JsonResponse($data);
-    $response->headers->set('Cache-Control', 'private, no-store, max-age=0');
-    $response->headers->set('Pragma', 'no-cache');
-    return $response;
-  }
-
-  /**
-   * Creates a private v1 error envelope.
-   */
-  private function apiError(string $code, string $message, int $status): JsonResponse {
-    return $this->noStoreResponse([
-      'error' => [
-        'code' => $code,
-        'message' => $message,
-      ],
-      'meta' => [
-        'apiVersion' => self::API_VERSION,
-      ],
-    ])->setStatusCode($status);
-  }
-
-  /**
-   * Creates the v1 workspace-not-found response.
-   */
-  private function workspaceNotFound(): JsonResponse {
-    return $this->apiError(
-      'workspace.not_found',
-      'Workspace scope not found.',
-      Response::HTTP_NOT_FOUND,
-    );
-  }
-
-  /**
-   * Creates the v1 not-found response for hidden or missing applications.
-   */
-  private function applicationNotFound(): JsonResponse {
-    return $this->apiError(
-      'application.not_found',
-      'Application not found.',
-      Response::HTTP_NOT_FOUND,
-    );
   }
 
 }

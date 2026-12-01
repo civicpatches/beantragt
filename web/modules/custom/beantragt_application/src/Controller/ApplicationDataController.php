@@ -5,30 +5,29 @@ declare(strict_types=1);
 namespace Drupal\beantragt_application\Controller;
 
 use Drupal\beantragt_application\Access\ApplicationCaseScope;
-use Drupal\beantragt_application\PublicRejectionReason;
-use Drupal\beantragt_application\PublicSubmission;
-use Drupal\beantragt_application\RevisionLog;
 use Drupal\Component\Datetime\TimeInterface;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_application\Exception\ApplicationDeletionLockedException;
 use Drupal\beantragt_application\Exception\ApplicationLockedHttpException;
+use Drupal\beantragt_application\Exception\StaffApiException;
 use Drupal\beantragt_application\Service\ApplicationCorrectionTransferLock;
+use Drupal\beantragt_application\Service\ApplicationDataCorrection;
+use Drupal\beantragt_application\Service\ApplicationDataEditAccess;
 use Drupal\beantragt_application\Service\ApplicationDataEditValidator;
 use Drupal\beantragt_application\Service\ApplicationDataProtectionService;
 use Drupal\beantragt_application\Service\ApplicationDependentMutationLock;
 use Drupal\beantragt_application\Service\ApplicantScopeMutationLock;
+use Drupal\beantragt_application\Service\ApplicationWorkflowMutation;
+use Drupal\beantragt_application\Service\ApplicationWorkflowRead;
 use Drupal\beantragt_application\Service\EffectiveWorkflowResolver;
 use Drupal\beantragt_application\Service\ProtectedDataGate;
 use Drupal\beantragt_schema\Entity\FormSchemaInterface;
-use Drupal\beantragt_workflow_status\Entity\WorkflowStatusInterface;
 use Drupal\Core\Access\AccessResult;
 use Drupal\Core\Access\AccessResultInterface;
-use Drupal\Core\Access\AccessResultReasonInterface;
 use Drupal\Core\Controller\ControllerBase;
-use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Entity\EntityStorageException;
+use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Entity\FieldableEntityInterface;
-use Drupal\Core\Entity\RevisionableStorageInterface;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\user\UserInterface;
 use Symfony\Component\DependencyInjection\ContainerInterface;
@@ -38,35 +37,41 @@ use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 use Symfony\Component\HttpKernel\Exception\HttpException;
-use Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException;
 
 /**
  * Handles administrative application data edits.
  */
 final class ApplicationDataController extends ControllerBase {
 
-  private const MAX_DATA_BYTES = 1048576;
-  private const MAX_DATA_EDIT_REASON_LENGTH = 500;
-  private const PROTECTED_DATA_EDIT_DENIAL = 'Missing protected application data permission.';
-  private const SUBMISSION_LOCALE_WORKFLOW_ATTRIBUTE = 'submissionLocale';
-
   /**
    * Locales a submission may carry; each needs a profile consent text.
    */
-  public const SUBMISSION_LOCALES = [
-    'de' => TRUE,
-    'en' => TRUE,
-  ];
+  public const SUBMISSION_LOCALES = ApplicationWorkflowMutation::SUBMISSION_LOCALES;
 
   /**
-   * Validates submitted application data edits.
+   * Applies submitted application data corrections.
    */
-  private readonly ApplicationDataEditValidator $dataEditValidator;
+  private readonly ApplicationDataCorrection $dataCorrection;
+
+  /**
+   * Checks case-based data correction eligibility.
+   */
+  private readonly ApplicationDataEditAccess $dataEditAccess;
+
+  /**
+   * Resolves available workflow status changes.
+   */
+  private readonly ApplicationWorkflowRead $workflowRead;
+
+  /**
+   * Applies application status and deadline changes.
+   */
+  private readonly ApplicationWorkflowMutation $workflowMutation;
 
   /**
    * Error code of an undo whose target the form's workflow no longer has.
    */
-  public const ROLLBACK_TARGET_NOT_IN_WORKFLOW_CODE = 'workflow.rollback_target_not_in_workflow';
+  public const ROLLBACK_TARGET_NOT_IN_WORKFLOW_CODE = ApplicationWorkflowMutation::ROLLBACK_TARGET_NOT_IN_WORKFLOW_CODE;
 
   /**
    * Reason of the rollback target endpoint for the same case.
@@ -87,43 +92,24 @@ final class ApplicationDataController extends ControllerBase {
     private readonly ?ApplicantScopeMutationLock $applicantScopeMutationLock = NULL,
     private readonly ?ProtectedDataGate $protectedDataGate = NULL,
     private readonly ?EffectiveWorkflowResolver $workflowResolver = NULL,
-    private readonly ?ApplicationCorrectionTransferLock $correctionTransferLock = NULL,
+    ?ApplicationCorrectionTransferLock $correctionTransferLock = NULL,
+    ?ApplicationDataEditAccess $data_edit_access = NULL,
+    ?ApplicationWorkflowRead $workflow_read = NULL,
+    ?ApplicationWorkflowMutation $workflow_mutation = NULL,
+    ?ApplicationDataCorrection $data_correction = NULL,
   ) {
     $this->currentUser = $current_user;
-    $this->dataEditValidator = $data_edit_validator ?? new ApplicationDataEditValidator();
+    $this->dataEditAccess = $data_edit_access ?? new ApplicationDataEditAccess($manager, $applicationCaseScope, $dataProtection, $applicationMutationLock, $correctionTransferLock);
+    $this->workflowRead = $workflow_read ?? new ApplicationWorkflowRead($manager, $applicationCaseScope, $workflowResolver);
+    $this->workflowMutation = $workflow_mutation ?? new ApplicationWorkflowMutation($manager, $current_user, $time, $this->workflowRead, $workflowResolver);
+    $this->dataCorrection = $data_correction ?? new ApplicationDataCorrection($manager, $current_user, $time, $this->dataEditAccess, $data_edit_validator ?? new ApplicationDataEditValidator(), $dataProtection, $applicationMutationLock, $this->workflowMutation);
   }
 
   /**
    * Checks scoped access for administrative application data edits.
    */
   public function access(ApplicationInterface $application, AccountInterface $account): AccessResultInterface {
-    if ($account->hasPermission('administer application entities')
-          || $account->hasPermission('bypass beantragt group scope')
-      ) {
-      return AccessResult::allowed()
-        ->cachePerPermissions()
-        ->cachePerUser()
-        ->addCacheableDependency($application);
-    }
-
-    if (!$account->hasPermission('edit application data entities')) {
-      return AccessResult::forbidden('Missing application data edit permission.')
-        ->cachePerPermissions()
-        ->cachePerUser()
-        ->addCacheableDependency($application);
-    }
-
-    if ($this->applicationRequiresProtectedReveal($application)
-          && !$account->hasPermission('view protected application data')
-      ) {
-      return AccessResult::forbidden(self::PROTECTED_DATA_EDIT_DENIAL)
-        ->cachePerPermissions()
-        ->cachePerUser()
-        ->setCacheMaxAge(0)
-        ->addCacheableDependency($application);
-    }
-
-    return $this->applicationCaseScope->access($application, $account)->setCacheMaxAge(0);
+    return $this->dataEditAccess->access($application, $account);
   }
 
   /**
@@ -183,29 +169,19 @@ final class ApplicationDataController extends ControllerBase {
     $resolver = $this->workflowResolver();
     $source = $resolver->workflowSource($application);
     $override = $resolver->hasOverride($application);
-    $review_code = $resolver->reviewCode($application);
-
-    $can_change_status = $this->applicationCaseScope->canChangeStatus($application, $this->currentUser);
-    $allowed_next = [];
-    if ($can_change_status && $review_code === NULL) {
-      $allowed_next = $this->statusReferences($this->allowedNextStatusIds($application, $resolver));
-    }
-
-    $review = NULL;
-    if ($review_code !== NULL) {
-      $review = [
-        'code' => $review_code,
-        'can_correct' => $can_change_status,
-        'targets' => $can_change_status ? $this->statusReferences($resolver->correctionTargetIds($application)) : [],
-      ];
-    }
+    $options = $this->workflowRead->statusOptions($application, $this->currentUser);
+    $review = $options['reviewCode'] === NULL ? NULL : [
+      'code' => $options['reviewCode'],
+      'can_correct' => $options['canChangeStatus'],
+      'targets' => $this->statusReferences($options['correctionTargets']),
+    ];
 
     $response = new JsonResponse([
       'form' => $source,
       'override' => $override,
       'definition' => $override ? $resolver->workflowDefinition($application) : NULL,
-      'can_change_status' => $can_change_status,
-      'allowed_next' => $allowed_next,
+      'can_change_status' => $options['canChangeStatus'],
+      'allowed_next' => $this->statusReferences($options['allowedTargets']),
       'review' => $review,
     ]);
     $response->headers->set('Cache-Control', 'private, no-store, max-age=0');
@@ -266,51 +242,15 @@ final class ApplicationDataController extends ControllerBase {
         throw new ConflictHttpException('Application changed since it was loaded.');
       }
 
-      $resolver = $this->workflowResolver();
-      $resolver->refresh($application);
-      // A publish between this check and save can remove the chosen status.
-      // The application is then marked for review again, the designed recovery.
-      if ($resolver->reviewCode($application) === NULL) {
-        throw new ConflictHttpException('Application status is part of the current workflow.');
-      }
+      $this->workflowMutation->assertInReview($application);
 
       $target_status_id = $payload['target_status_id'] ?? NULL;
       if (!is_string($target_status_id) && !is_int($target_status_id)) {
         throw new BadRequestHttpException('Missing target workflow status.');
       }
-      $target_status_id = (int) $target_status_id;
-      if ($target_status_id <= 0
-        || $target_status_id === $current_status_id
-        || !in_array($target_status_id, $resolver->correctionTargetIds($application), TRUE)) {
-        throw new UnprocessableEntityHttpException('Target workflow status cannot be set by a correction.');
-      }
-
-      $note = is_string($payload['note'] ?? NULL) ? trim($payload['note']) : '';
-      // Count characters like the dialog: a byte cut can split a multi-byte
-      // character and break the JSON revision log on save.
-      if (mb_strlen($note) > 2000) {
-        $note = mb_substr($note, 0, 2000);
-      }
-
-      $application->allowWorkflowStatusReset();
-      $application->setNewRevision(TRUE);
-      $application->setRevisionUserId((int) $this->currentUser->id());
-      $application->setRevisionCreationTime($this->time->getRequestTime());
-      RevisionLog::setMessage($application, $note);
-      $application->set('field_workflow_status', ['target_id' => $target_status_id]);
-      // Same as a transition without attributes: only the submission locale
-      // survives.
-      $application->set('field_workflow_attributes', $this->encodeWorkflowAttributes(
-        $this->withPreservedSubmissionLocale($application, []),
-      ));
-      $this->applyStatusSlaDueDate($application, $target_status_id);
-
-      $violations = $application->validate();
-      if ($violations->count() > 0) {
-        throw new UnprocessableEntityHttpException((string) $violations[0]->getMessage());
-      }
-
-      $this->saveUnlessLocked($application);
+      $note = is_string($payload['note'] ?? NULL) ? mb_substr(trim($payload['note']), 0, 2000) : '';
+      $this->workflowMutation->prepareCorrection($application, (int) $target_status_id, $note);
+      $this->workflowMutation->saveUnlessLocked($application);
 
       return new JsonResponse(
             [
@@ -329,57 +269,20 @@ final class ApplicationDataController extends ControllerBase {
   }
 
   /**
-   * Returns the targets that enforcement accepts for this application.
+   * Builds legacy id/UUID pairs for statuses; labels come from the catalogue.
    *
-   * Same result as WorkflowManager::isApplicationTransitionAllowed() for
-   * every status of the group.
-   *
-   * The form's transitions when its governing workflow overrides the graph,
-   * else the organisation edges of the current status; nothing from a
-   * terminal status. Statuses of another group are never targets.
-   *
-   * @return int[]
-   *   Status ids.
-   */
-  private function allowedNextStatusIds(ApplicationInterface $application, EffectiveWorkflowResolver $resolver): array {
-    $current = $application->get('field_workflow_status')->entity ?? NULL;
-    if (!$current instanceof WorkflowStatusInterface || $current->isTerminal()) {
-      return [];
-    }
-
-    $ids = $resolver->allowedTargetIds($application, $current) ?? $current->getAllowedNextIds();
-    $current_id = (int) $current->id();
-    $result = [];
-    foreach ($this->manager->getStorage('workflow_status')->loadMultiple(array_map('intval', $ids)) as $status) {
-      if ($status instanceof WorkflowStatusInterface
-        && (int) $status->id() !== $current_id
-        && $status->getGroupId() === $current->getGroupId()) {
-        $result[] = (int) $status->id();
-      }
-    }
-    return $result;
-  }
-
-  /**
-   * Builds id/UUID pairs for status ids; labels come from the catalogue.
-   *
-   * @param int[] $status_ids
-   *   Status ids.
+   * @param \Drupal\beantragt_workflow_status\Entity\WorkflowStatusInterface[] $statuses
+   *   Target statuses.
    *
    * @return array<int, array{id: int, uuid: string}>
    *   References in the order given.
    */
-  private function statusReferences(array $status_ids): array {
-    if ($status_ids === []) {
-      return [];
-    }
-    $statuses = $this->manager->getStorage('workflow_status')->loadMultiple($status_ids);
+  private function statusReferences(array $statuses): array {
     $references = [];
-    foreach ($status_ids as $status_id) {
-      $status = $statuses[$status_id] ?? NULL;
-      $uuid = $status instanceof WorkflowStatusInterface ? $status->uuid() : NULL;
+    foreach ($statuses as $status) {
+      $uuid = $status->uuid();
       if (is_string($uuid) && $uuid !== '') {
-        $references[] = ['id' => (int) $status_id, 'uuid' => $uuid];
+        $references[] = ['id' => (int) $status->id(), 'uuid' => $uuid];
       }
     }
     return $references;
@@ -409,94 +312,18 @@ final class ApplicationDataController extends ControllerBase {
       throw new BadRequestHttpException('Application data must be an object.');
     }
 
-    $reason = $payload['reason'] ?? NULL;
-    $reason = is_string($reason) ? trim(preg_replace('/[\p{C}\s]+/u', ' ', strip_tags($reason)) ?? '') : '';
-    if ($reason === '') {
-      return $this->dataEditError('application.data_edit_reason_required', 'A reason is required to correct application data.', 400);
-    }
-    if (mb_strlen($reason) > self::MAX_DATA_EDIT_REASON_LENGTH) {
-      return $this->dataEditError('application.data_edit_reason_too_long', 'The correction reason must be at most 500 characters.', 400);
-    }
-
-    $expected_changed = $payload['expected_changed'] ?? NULL;
-    if (!is_string($expected_changed) && !is_int($expected_changed)) {
-      throw new HttpException(428, 'Missing expected changed timestamp.');
-    }
-
-    $expected_changed = $this->normalizeChangedTimestamp($expected_changed);
-    if ($expected_changed !== $application->getChangedTime()) {
-      throw new ConflictHttpException('Application changed since it was loaded.');
-    }
-
-    if ($this->applicationMutationLock === NULL || !$this->applicationMutationLock->acquireApplication($application)) {
-      throw new ApplicationLockedHttpException();
-    }
     try {
-      $storage = $this->manager->getStorage('application');
-      $current = $storage->loadUnchanged($application->id());
-      if (!$current instanceof ApplicationInterface || $current->uuid() !== $application->uuid()) {
-        throw new ConflictHttpException('Application no longer exists.');
+      $reason = $this->dataCorrection->normalizeReason($payload['reason'] ?? NULL);
+      $expected_changed = $payload['expected_changed'] ?? NULL;
+      if (!is_string($expected_changed) && !is_int($expected_changed)) {
+        throw new HttpException(428, 'Missing expected changed timestamp.');
       }
-      $this->manager->getAccessControlHandler('application')->resetCache();
-      $blocked_reason = $this->dataEditAccessBlockedReason($current, $this->currentUser);
-      if ($blocked_reason === 'transfer') {
-        return $this->dataEditError('application.data_edit_transfer_locked', 'Application data cannot be corrected after a transfer has been planned.', 409);
-      }
-      if ($blocked_reason !== NULL) {
-        throw new AccessDeniedHttpException();
-      }
-      if ($expected_changed !== $current->getChangedTime() || $current->getRevisionId() !== $application->getRevisionId()) {
-        throw new ConflictHttpException('Application changed since it was loaded.');
-      }
-      return $this->saveDataCorrection($current, $data, $reason);
+      $saved = $this->dataCorrection->updateLegacy($application, $this->normalizeChangedTimestamp($expected_changed), $data, $reason);
+      return new JsonResponse(['success' => TRUE, 'revision_id' => (int) $saved->getRevisionId()]);
     }
-    finally {
-      $this->applicationMutationLock->release($application);
+    catch (StaffApiException $exception) {
+      return $this->dataEditError($exception->errorCode, $exception->getMessage(), $exception->getStatusCode());
     }
-  }
-
-  /**
-   * Validates and stores a correction with its reason in the revision log.
-   */
-  private function saveDataCorrection(ApplicationInterface $application, array $data, string $reason): JsonResponse {
-    $this->dataEditValidator->assertSafeDataShape($data);
-    $schema_entity = $this->validateApplicationData($application, $data);
-
-    try {
-      $data_json = json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
-    }
-    catch (\JsonException $exception) {
-      throw new BadRequestHttpException('Application data is not valid JSON.', $exception);
-    }
-
-    if (strlen($data_json) > self::MAX_DATA_BYTES) {
-      throw new BadRequestHttpException('Application data is too large.');
-    }
-
-    $application->setNewRevision(TRUE);
-    $application->setRevisionUserId((int) $this->currentUser->id());
-    $application->setRevisionCreationTime($this->time->getRequestTime());
-    RevisionLog::setEvent($application, 'data_edited');
-    RevisionLog::setMessage($application, $reason);
-    $application->set('field_data', $data_json);
-    $application->refreshCrmDataFromSchema($data_json, $schema_entity);
-    if ($this->dataProtection instanceof ApplicationDataProtectionService) {
-      $this->dataProtection->protectApplicationIdentityLinkage($application);
-    }
-
-    $violations = $application->validate();
-    if ($violations->count() > 0) {
-      throw new UnprocessableEntityHttpException((string) $violations[0]->getMessage());
-    }
-
-    $this->saveUnlessLocked($application);
-
-    return new JsonResponse(
-          [
-            'success' => TRUE,
-            'revision_id' => (int) $application->getRevisionId(),
-          ]
-      );
   }
 
   /**
@@ -507,26 +334,6 @@ final class ApplicationDataController extends ControllerBase {
       'message' => $message,
       'error' => ['code' => $code, 'message' => $message],
     ], $status, ['Cache-Control' => 'private, no-store, max-age=0']);
-  }
-
-  /**
-   * Returns the first permission or transfer barrier to correcting data.
-   */
-  private function dataEditAccessBlockedReason(ApplicationInterface $application, AccountInterface $account): ?string {
-    if (!$account->hasPermission('edit application data entities') || !$application->access('update', $account)) {
-      return 'permission';
-    }
-    $access = $this->access($application, $account);
-    if (!$access->isAllowed()) {
-      return $access instanceof AccessResultReasonInterface && $access->getReason() === self::PROTECTED_DATA_EDIT_DENIAL
-        ? 'protected'
-        : 'permission';
-    }
-    // The transfer check also depends on the availability of the case lock.
-    if ($this->applicationMutationLock === NULL || $this->correctionTransferLock?->blocksCorrection((int) $application->id()) !== FALSE) {
-      return 'transfer';
-    }
-    return NULL;
   }
 
   /**
@@ -617,7 +424,7 @@ final class ApplicationDataController extends ControllerBase {
    * Returns decrypted application data for administrative detail/edit views.
    */
   public function view(ApplicationInterface $application): JsonResponse {
-    $sensitive = $this->applicationRequiresProtectedReveal($application);
+    $sensitive = $this->dataEditAccess->requiresProtectedReveal($application);
     $can_reveal = !$sensitive || $this->accountCanRevealProtectedData($application, $this->currentUser);
     $data = $can_reveal
       ? $this->revealDataJson($application->getData())
@@ -626,16 +433,15 @@ final class ApplicationDataController extends ControllerBase {
     if ($sensitive && $can_reveal && $this->dataProtection instanceof ApplicationDataProtectionService) {
       $this->dataProtection->logProtectedReveal($application, $this->currentUser, 'admin_data');
     }
-    $blocked_reason = $this->dataEditAccessBlockedReason($application, $this->currentUser);
-    $schema = $this->applicationSchemaMeta($application);
-    $blocked_reason ??= $schema === NULL ? 'schema' : NULL;
+    $schema = $this->dataEditAccess->schema($application);
+    $blocked_reason = $this->dataEditAccess->blockedReason($application, $this->currentUser, $schema);
     $response = new JsonResponse(
           [
             'data' => $data,
             'changed' => (string) $application->getChangedTime(),
             'meta' => [
               'protected_data_redacted' => !$can_reveal,
-              'schema' => $schema,
+              'schema' => $this->applicationSchemaMeta($schema),
               'can_edit_data' => $blocked_reason === NULL,
               'can_delete' => $this->applicationCaseScope->canDelete($application, $this->currentUser),
               'edit_data_blocked_reason' => $blocked_reason,
@@ -653,9 +459,8 @@ final class ApplicationDataController extends ControllerBase {
    * @return array<string, mixed>|null
    *   A JSON:API-like schema shape, or NULL when the application has no schema.
    */
-  private function applicationSchemaMeta(ApplicationInterface $application): ?array {
-    $schema = $this->applicationSchema($application);
-    if (!$schema instanceof FormSchemaInterface) {
+  private function applicationSchemaMeta(?FormSchemaInterface $schema): ?array {
+    if ($schema === NULL) {
       return NULL;
     }
 
@@ -683,89 +488,45 @@ final class ApplicationDataController extends ControllerBase {
       throw new BadRequestHttpException('Missing status update payload.');
     }
 
-    $expected_status_id = $payload['expected_status_id'] ?? NULL;
-    if (!is_string($expected_status_id) && !is_int($expected_status_id)) {
-      throw new HttpException(428, 'Missing expected workflow status.');
-    }
-    $expected_status_id = (int) $expected_status_id;
-    $current_status_id = (int) ($application->get('field_workflow_status')->target_id ?? 0);
-    if ($expected_status_id <= 0 || $expected_status_id !== $current_status_id) {
-      throw new ConflictHttpException('Application workflow status changed since it was loaded.');
-    }
+    $bound_revision = $application->getRevisionId();
+    return $this->withWorkflowCaseLock($application, function (ApplicationInterface $application) use ($payload, $bound_revision): JsonResponse {
+      $expected_status_id = $payload['expected_status_id'] ?? NULL;
+      if (!is_string($expected_status_id) && !is_int($expected_status_id)) {
+        throw new HttpException(428, 'Missing expected workflow status.');
+      }
+      $expected_status_id = (int) $expected_status_id;
+      $current_status_id = (int) ($application->get('field_workflow_status')->target_id ?? 0);
+      if ($expected_status_id <= 0 || $expected_status_id !== $current_status_id) {
+        throw new ConflictHttpException('Application workflow status changed since it was loaded.');
+      }
 
-    $expected_changed = $payload['expected_changed'] ?? NULL;
-    if (!is_string($expected_changed) && !is_int($expected_changed)) {
-      throw new HttpException(428, 'Missing expected changed timestamp.');
-    }
-    if ($this->normalizeChangedTimestamp($expected_changed) !== $application->getChangedTime()) {
-      throw new ConflictHttpException('Application changed since it was loaded.');
-    }
+      $this->assertWorkflowChangedTimestamp($application, $bound_revision, $payload['expected_changed'] ?? NULL);
 
-    $target_status_id = $payload['target_status_id'] ?? NULL;
-    if (!is_string($target_status_id) && !is_int($target_status_id)) {
-      throw new BadRequestHttpException('Missing target workflow status.');
-    }
-    $target_status_id = (int) $target_status_id;
-    if ($target_status_id <= 0 || $target_status_id === $current_status_id) {
-      throw new BadRequestHttpException('Target workflow status is invalid.');
-    }
+      $target_status_id = $payload['target_status_id'] ?? NULL;
+      if (!is_string($target_status_id) && !is_int($target_status_id)) {
+        throw new BadRequestHttpException('Missing target workflow status.');
+      }
+      $target_status_id = (int) $target_status_id;
+      $this->workflowMutation->assertTransitionTarget($application, $target_status_id);
 
-    $attributes = $payload['attributes'] ?? [];
-    // An empty JSON object decodes to [] in PHP and is a valid "no
-    // attributes" payload for transitions without attribute definitions.
-    if (!is_array($attributes) || ($attributes !== [] && array_is_list($attributes))) {
-      throw new BadRequestHttpException('Workflow attributes must be an object.');
-    }
-    if (array_key_exists(self::SUBMISSION_LOCALE_WORKFLOW_ATTRIBUTE, $attributes)) {
-      throw new BadRequestHttpException('Workflow attributes contain reserved submission metadata.');
-    }
-    $attributes = $this->withPreservedSubmissionLocale($application, $attributes);
+      $attributes = $payload['attributes'] ?? [];
+      // An empty JSON object decodes to [] in PHP and is a valid "no
+      // attributes" payload for transitions without attribute definitions.
+      if (!is_array($attributes) || ($attributes !== [] && array_is_list($attributes))) {
+        throw new BadRequestHttpException('Workflow attributes must be an object.');
+      }
+      $note = is_string($payload['note'] ?? NULL) ? substr(trim($payload['note']), 0, 2000) : '';
+      $reason = $this->workflowMutation->prepareTransition($application, $target_status_id, $attributes, $note, $payload['public_rejection_reason'] ?? '');
+      $this->workflowMutation->saveTransition($application, $reason);
 
-    try {
-      $attributes_json = $this->encodeWorkflowAttributes($attributes);
-    }
-    catch (\JsonException $exception) {
-      throw new BadRequestHttpException('Workflow attributes are not valid JSON.', $exception);
-    }
-    if (strlen($attributes_json) > 16384) {
-      throw new BadRequestHttpException('Workflow attributes are too large.');
-    }
-
-    // The internal staff endpoint accepts a separate citizen-facing reason.
-    // A revision note or workflow attribute has no such audience.
-    $reason = $payload['public_rejection_reason'] ?? '';
-    if (!is_string($reason) || mb_strlen($reason) > 1000) {
-      throw new BadRequestHttpException('The public rejection reason must be text of at most 1000 characters.');
-    }
-    $reason = trim(preg_replace('/[\p{C}\s]+/u', ' ', strip_tags($reason)) ?? '');
-
-    $note = is_string($payload['note'] ?? NULL) ? trim($payload['note']) : '';
-    if (strlen($note) > 2000) {
-      $note = substr($note, 0, 2000);
-    }
-
-    $application->setNewRevision(TRUE);
-    $application->setRevisionUserId((int) $this->currentUser->id());
-    $application->setRevisionCreationTime($this->time->getRequestTime());
-    RevisionLog::setMessage($application, $note);
-    $application->set('field_workflow_status', ['target_id' => $target_status_id]);
-    $application->set('field_workflow_attributes', $attributes_json);
-    $this->applyStatusSlaDueDate($application, $target_status_id);
-
-    $violations = $application->validate();
-    if ($violations->count() > 0) {
-      throw new UnprocessableEntityHttpException((string) $violations[0]->getMessage());
-    }
-
-    PublicRejectionReason::duringSave($application, $reason, $this->saveUnlessLocked(...));
-
-    return new JsonResponse(
-          [
-            'success' => TRUE,
-            'revision_id' => (int) $application->getRevisionId(),
-            'target_status' => $this->statusSummaryFromApplication($application),
-          ]
-      );
+      return new JsonResponse(
+            [
+              'success' => TRUE,
+              'revision_id' => (int) $application->getRevisionId(),
+              'target_status' => $this->statusSummaryFromApplication($application),
+            ]
+        );
+    });
   }
 
   /**
@@ -777,117 +538,35 @@ final class ApplicationDataController extends ControllerBase {
       throw new BadRequestHttpException('Missing deadline update payload.');
     }
 
-    if (!$application->hasField('field_due_date')) {
-      throw new UnprocessableEntityHttpException('Application due date field is not installed.');
-    }
+    $bound_revision = $application->getRevisionId();
+    return $this->withWorkflowCaseLock($application, function (ApplicationInterface $application) use ($payload, $bound_revision): JsonResponse {
+      $this->workflowMutation->assertDeadlineAvailable($application);
 
-    $expected_changed = $payload['expected_changed'] ?? NULL;
-    if (!is_string($expected_changed) && !is_int($expected_changed)) {
-      throw new HttpException(428, 'Missing expected changed timestamp.');
-    }
-    if ($this->normalizeChangedTimestamp($expected_changed) !== $application->getChangedTime()) {
-      throw new ConflictHttpException('Application changed since it was loaded.');
-    }
+      $this->assertWorkflowChangedTimestamp($application, $bound_revision, $payload['expected_changed'] ?? NULL);
 
-    if (!array_key_exists('due_date', $payload)) {
-      throw new BadRequestHttpException('Missing due date.');
-    }
-    $due_date = $payload['due_date'];
-    if ($due_date !== NULL && !is_string($due_date)) {
-      throw new BadRequestHttpException('Due date must be a date string or null.');
-    }
-    if (is_string($due_date)) {
-      $due_date = trim($due_date);
-      if ($due_date === '') {
-        $due_date = NULL;
+      if (!array_key_exists('due_date', $payload)) {
+        throw new BadRequestHttpException('Missing due date.');
       }
-      elseif (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $due_date)) {
-        throw new BadRequestHttpException('Due date must use YYYY-MM-DD.');
-      }
-      else {
-        [$year, $month, $day] = array_map('intval', explode('-', $due_date));
-        if (!checkdate($month, $day, $year)) {
-          throw new BadRequestHttpException('Due date is invalid.');
-        }
-      }
-    }
+      $due_date = $this->workflowMutation->normalizeDueDate($payload['due_date'], allow_blank: TRUE);
+      $note = is_string($payload['note'] ?? NULL) ? substr(trim($payload['note']), 0, 2000) : '';
+      $this->workflowMutation->prepareDeadline($application, $due_date, $note);
+      $this->workflowMutation->saveUnlessLocked($application);
 
-    $note = is_string($payload['note'] ?? NULL) ? trim($payload['note']) : '';
-    if (strlen($note) > 2000) {
-      $note = substr($note, 0, 2000);
-    }
-    RevisionLog::setEvent($application, 'due_date_changed');
-
-    $application->setNewRevision(TRUE);
-    $application->setRevisionUserId((int) $this->currentUser->id());
-    $application->setRevisionCreationTime($this->time->getRequestTime());
-    RevisionLog::setMessage($application, $note);
-    $application->set('field_due_date', $due_date);
-
-    $violations = $application->validate();
-    if ($violations->count() > 0) {
-      throw new UnprocessableEntityHttpException((string) $violations[0]->getMessage());
-    }
-
-    $this->saveUnlessLocked($application);
-
-    return new JsonResponse(
-          [
-            'success' => TRUE,
-            'revision_id' => (int) $application->getRevisionId(),
-            'due_date' => $due_date,
-          ]
-      );
-  }
-
-  /**
-   * Saves a staff change, or answers 423 while another process holds the case.
-   *
-   * A running transfer, deletion or comment holds the shared case lock that the
-   * application presave hook takes without waiting. Nothing was stored then,
-   * and the editor may send the same change again shortly.
-   */
-  private function saveUnlessLocked(ApplicationInterface $application): void {
-    try {
-      $application->save();
-    }
-    catch (EntityStorageException $exception) {
-      throw ApplicationLockedHttpException::fromFailure($exception);
-    }
-  }
-
-  /**
-   * Applies the target status SLA as a due date when configured.
-   */
-  private function applyStatusSlaDueDate(ApplicationInterface $application, int $target_status_id): void {
-    if ($target_status_id <= 0 || !$application->hasField('field_due_date')) {
-      return;
-    }
-
-    $status = $this->manager
-      ->getStorage('workflow_status')
-      ->load($target_status_id);
-    if (!$status instanceof WorkflowStatusInterface || $status->isTerminal()) {
-      return;
-    }
-
-    $sla_days = $status->getSlaDays();
-    if ($sla_days <= 0) {
-      return;
-    }
-
-    $due_date = (new \DateTimeImmutable('@' . $this->time->getRequestTime()))
-      ->setTimezone(new \DateTimeZone('Europe/Berlin'))
-      ->modify('+' . $sla_days . ' days')
-      ->format('Y-m-d');
-    $application->set('field_due_date', $due_date);
+      return new JsonResponse(
+            [
+              'success' => TRUE,
+              'revision_id' => (int) $application->getRevisionId(),
+              'due_date' => $due_date,
+            ]
+        );
+    });
   }
 
   /**
    * Returns the previous distinct workflow status from revision history.
    */
   public function statusRollbackTarget(ApplicationInterface $application): JsonResponse {
-    $rollback_context = $this->workflowStatusRollbackContext($application);
+    $rollback_context = $this->workflowRead->rollbackContext($application, $this->currentUser);
     if ($rollback_context === NULL) {
       return new JsonResponse(
             [
@@ -898,7 +577,7 @@ final class ApplicationDataController extends ControllerBase {
 
     $previous_revision = $rollback_context['targetRevision'];
     $target_status_id = (int) ($previous_revision->get('field_workflow_status')->target_id ?? 0);
-    if (!$this->rollbackTargetInWorkflow($application, $target_status_id)) {
+    if (!$this->workflowRead->rollbackTargetInWorkflow($application, $target_status_id)) {
       // Said before the click: the page offers the status correction.
       return new JsonResponse([
         'available' => FALSE,
@@ -927,137 +606,81 @@ final class ApplicationDataController extends ControllerBase {
       throw new BadRequestHttpException('Missing status rollback payload.');
     }
 
-    $expected_status_id = $payload['expected_status_id'] ?? NULL;
-    if (!is_string($expected_status_id) && !is_int($expected_status_id)) {
-      throw new HttpException(428, 'Missing expected workflow status.');
-    }
-    $expected_status_id = (int) $expected_status_id;
-    if ($expected_status_id <= 0 || $expected_status_id !== (int) ($application->get('field_workflow_status')->target_id ?? 0)) {
-      throw new ConflictHttpException('Application workflow status changed since it was loaded.');
+    $bound_revision = $application->getRevisionId();
+    return $this->withWorkflowCaseLock($application, function (ApplicationInterface $application) use ($payload, $bound_revision): JsonResponse {
+      $expected_status_id = $payload['expected_status_id'] ?? NULL;
+      if (!is_string($expected_status_id) && !is_int($expected_status_id)) {
+        throw new HttpException(428, 'Missing expected workflow status.');
+      }
+      $expected_status_id = (int) $expected_status_id;
+      if ($expected_status_id <= 0 || $expected_status_id !== (int) ($application->get('field_workflow_status')->target_id ?? 0)) {
+        throw new ConflictHttpException('Application workflow status changed since it was loaded.');
+      }
+
+      $this->assertWorkflowChangedTimestamp($application, $bound_revision, $payload['expected_changed'] ?? NULL);
+
+      $note = is_string($payload['note'] ?? NULL) ? substr(trim($payload['note']), 0, 2000) : '';
+      if (!$this->workflowMutation->prepareRollback($application, $note)) {
+        $message = ApplicationWorkflowMutation::ROLLBACK_TARGET_NOT_IN_WORKFLOW_MESSAGE;
+        $response = new JsonResponse([
+          'message' => $message,
+          'error' => [
+            'code' => self::ROLLBACK_TARGET_NOT_IN_WORKFLOW_CODE,
+            'message' => $message,
+          ],
+        ], 422);
+        $response->headers->set('Cache-Control', 'private, no-store, max-age=0');
+        return $response;
+      }
+      $this->workflowMutation->saveUnlessLocked($application);
+
+      return new JsonResponse(
+            [
+              'success' => TRUE,
+              'revision_id' => (int) $application->getRevisionId(),
+              'target_status' => $this->statusSummaryFromApplication($application),
+            ]
+        );
+    });
+  }
+
+  /**
+   * Keeps the legacy workflow preconditions and save under the case lease.
+   *
+   * @param \Drupal\beantragt_application\Entity\ApplicationInterface $application
+   *   The application already loaded and checked by the route.
+   * @param callable(\Drupal\beantragt_application\Entity\ApplicationInterface): \Symfony\Component\HttpFoundation\JsonResponse $write
+   *   The legacy preconditions, mutation and response.
+   */
+  private function withWorkflowCaseLock(ApplicationInterface $application, callable $write): JsonResponse {
+    if ($this->applicationMutationLock === NULL) {
+      return $write($application);
     }
 
-    $expected_changed = $payload['expected_changed'] ?? NULL;
+    $owner = new \stdClass();
+    try {
+      $current = $this->applicationMutationLock->acquireCurrentApplication($application, $owner);
+      if ($current === NULL) {
+        throw new ApplicationLockedHttpException();
+      }
+      return $write($current);
+    }
+    finally {
+      $this->applicationMutationLock->release($owner);
+    }
+  }
+
+  /**
+   * Rejects a stale timestamp or a same-second write since route binding.
+   */
+  private function assertWorkflowChangedTimestamp(ApplicationInterface $application, int|string|null $bound_revision, mixed $expected_changed): void {
     if (!is_string($expected_changed) && !is_int($expected_changed)) {
       throw new HttpException(428, 'Missing expected changed timestamp.');
     }
-    if ($this->normalizeChangedTimestamp($expected_changed) !== $application->getChangedTime()) {
+    if ($this->normalizeChangedTimestamp($expected_changed) !== $application->getChangedTime()
+      || $bound_revision !== $application->getRevisionId()) {
       throw new ConflictHttpException('Application changed since it was loaded.');
     }
-
-    $rollback_context = $this->workflowStatusRollbackContext($application);
-    if ($rollback_context === NULL) {
-      throw new ConflictHttpException('No previous workflow status revision exists.');
-    }
-
-    $previous_revision = $rollback_context['targetRevision'];
-    $target_status_id = (int) ($previous_revision->get('field_workflow_status')->target_id ?? 0);
-    if ($target_status_id <= 0) {
-      throw new UnprocessableEntityHttpException('Previous workflow status is missing.');
-    }
-    if (!$this->rollbackTargetInWorkflow($application, $target_status_id)) {
-      // Refused before anything changes: no save, so no status mail.
-      $message = 'The previous status is not part of the workflow that governs this form.';
-      $response = new JsonResponse([
-        'message' => $message,
-        'error' => [
-          'code' => self::ROLLBACK_TARGET_NOT_IN_WORKFLOW_CODE,
-          'message' => $message,
-        ],
-      ], 422);
-      $response->headers->set('Cache-Control', 'private, no-store, max-age=0');
-      return $response;
-    }
-
-    $note = is_string($payload['note'] ?? NULL) ? trim($payload['note']) : '';
-    if (strlen($note) > 2000) {
-      $note = substr($note, 0, 2000);
-    }
-    $previous_attributes = $this->withPreservedSubmissionLocale(
-      $application,
-      $this->decodeWorkflowAttributes($previous_revision->get('field_workflow_attributes')->value ?? NULL),
-    );
-    $previous_attributes_json = $previous_attributes === []
-      ? NULL
-      : $this->encodeWorkflowAttributes($previous_attributes);
-
-    $application->allowWorkflowStatusReset();
-    $application->setNewRevision(TRUE);
-    $application->setRevisionUserId((int) $this->currentUser->id());
-    $application->setRevisionCreationTime($this->time->getRequestTime());
-    RevisionLog::setMessage($application, $note);
-    $application->set('field_workflow_status', ['target_id' => $target_status_id]);
-    $application->set('field_workflow_attributes', $previous_attributes_json);
-
-    $violations = $application->validate();
-    if ($violations->count() > 0) {
-      throw new UnprocessableEntityHttpException((string) $violations[0]->getMessage());
-    }
-
-    $this->saveUnlessLocked($application);
-
-    return new JsonResponse(
-          [
-            'success' => TRUE,
-            'revision_id' => (int) $application->getRevisionId(),
-            'target_status' => $this->statusSummaryFromApplication($application),
-          ]
-      );
-  }
-
-  /**
-   * Validates submitted data against the application's form schema.
-   *
-   * @param \Drupal\beantragt_application\Entity\ApplicationInterface $application
-   *   Application being edited.
-   * @param array<string, mixed> $data
-   *   Submitted application data.
-   *
-   * @return \Drupal\beantragt_schema\Entity\FormSchemaInterface
-   *   The schema revision used to validate this edit.
-   */
-  private function validateApplicationData(ApplicationInterface $application, array &$data): FormSchemaInterface {
-    $schema_entity = $this->applicationSchema($application);
-    if (!$schema_entity instanceof FormSchemaInterface) {
-      throw new UnprocessableEntityHttpException('Application schema is missing.');
-    }
-
-    $original_data = $this->decodeStoredData($application->getData());
-
-    $data = $this->dataEditValidator->normalizeData($schema_entity, $data);
-    // The origin decides whether a repeatable section holds entry columns;
-    // it is read-only and set at intake, the edit cannot change it.
-    $this->dataEditValidator->validate($schema_entity, $data, $original_data, $application->getOrigin());
-
-    return $schema_entity;
-  }
-
-  /**
-   * Resolves the submitted form schema without falling back past a pin.
-   */
-  private function applicationSchema(ApplicationInterface $application): ?FormSchemaInterface {
-    return PublicSubmission::protectedSchema($application, $this->manager);
-  }
-
-  /**
-   * Determines whether viewing the data requires the protected reveal gate.
-   */
-  private function applicationRequiresProtectedReveal(ApplicationInterface $application): bool {
-    try {
-      return $this->dataProtection?->applicationRequiresProtectedReveal($application) ?? TRUE;
-    }
-    catch (\Throwable) {
-      return TRUE;
-    }
-  }
-
-  /**
-   * Decodes stored application data.
-   *
-   * @return array<string, mixed>
-   *   Decoded stored data.
-   */
-  private function decodeStoredData(?string $data_json): array {
-    return $this->revealDataJson($data_json);
   }
 
   /**
@@ -1111,89 +734,6 @@ final class ApplicationDataController extends ControllerBase {
       return FALSE;
     }
     return $this->protectedDataAccess($application, $account)->isAllowed();
-  }
-
-  /**
-   * Whether "Rückgängig" may lead into a status.
-   *
-   * Only into a status of the workflow that governs the application's form
-   * (EffectiveWorkflowResolver::governingStatusIds(): the published
-   * workflow, or for a form without own workflow the statuses its standard
-   * reaches), terminal statuses included. An undo is a person's change, and
-   * a status the form switched off would bring back its outcome and mail.
-   * A status without group restricts nothing, as everywhere in the resolver.
-   */
-  private function rollbackTargetInWorkflow(ApplicationInterface $application, int $target_status_id): bool {
-    $target = $this->manager->getStorage('workflow_status')->load($target_status_id);
-    if (!$target instanceof WorkflowStatusInterface) {
-      return FALSE;
-    }
-    $group_id = $target->getGroupId();
-    if ($group_id === NULL || $group_id <= 0) {
-      return TRUE;
-    }
-    return in_array($target_status_id, $this->workflowResolver()->governingStatusIds($application, $group_id), TRUE);
-  }
-
-  /**
-   * Builds context for undoing the latest distinct workflow status run.
-   *
-   * @return array{targetRevision: \Drupal\beantragt_application\Entity\ApplicationInterface, currentStatusRevision: \Drupal\beantragt_application\Entity\ApplicationInterface}|null
-   *   The earlier target revision and the revision that introduced the current
-   *   status run, or NULL when no earlier distinct status exists.
-   */
-  private function workflowStatusRollbackContext(ApplicationInterface $application): ?array {
-    $application_id = $application->id();
-    if ($application_id === NULL) {
-      return NULL;
-    }
-
-    $storage = $this->manager->getStorage('application');
-    if (!$storage instanceof RevisionableStorageInterface) {
-      return NULL;
-    }
-
-    $current_revision_id = (int) $application->getRevisionId();
-    $current_status_id = (int) ($application->get('field_workflow_status')->target_id ?? 0);
-    if ($current_status_id <= 0) {
-      return NULL;
-    }
-
-    $current_status_revision = $application;
-    $revision_ids = $storage->getQuery()
-      ->accessCheck(FALSE)
-      ->allRevisions()
-      ->condition('id', $application_id)
-      ->sort('revision_id', 'DESC')
-      ->execute();
-
-    foreach (array_keys($revision_ids) as $revision_id) {
-      $revision_id = (int) $revision_id;
-      if ($revision_id === $current_revision_id) {
-        continue;
-      }
-      $revision = $storage->loadRevision($revision_id);
-      if (!$revision instanceof ApplicationInterface) {
-        continue;
-      }
-      if (!$revision->access('view', $this->currentUser)) {
-        // A rollback cannot skip an invisible intervening scope transition.
-        return NULL;
-      }
-      $revision_status_id = (int) ($revision->get('field_workflow_status')->target_id ?? 0);
-      if ($revision_status_id === $current_status_id) {
-        $current_status_revision = $revision;
-        continue;
-      }
-      if ($revision_status_id > 0) {
-        return [
-          'targetRevision' => $revision,
-          'currentStatusRevision' => $current_status_revision,
-        ];
-      }
-    }
-
-    return NULL;
   }
 
   /**
@@ -1273,78 +813,6 @@ final class ApplicationDataController extends ControllerBase {
   }
 
   /**
-   * Encodes workflow attributes as a JSON object string.
-   *
-   * @param array<string, mixed> $attributes
-   *   Workflow attributes.
-   *
-   * @throws \JsonException
-   *   Thrown when the attributes cannot be encoded.
-   */
-  private function encodeWorkflowAttributes(array $attributes): string {
-    return $attributes === []
-      ? '{}'
-      : json_encode($attributes, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION);
-  }
-
-  /**
-   * Decodes stored workflow attributes.
-   *
-   * @return array<string, mixed>
-   *   Stored object attributes, or an empty object when absent or invalid.
-   */
-  private function decodeWorkflowAttributes(?string $attributes_json): array {
-    if ($attributes_json === NULL || trim($attributes_json) === '') {
-      return [];
-    }
-
-    try {
-      $attributes = json_decode($attributes_json, TRUE, 512, JSON_THROW_ON_ERROR);
-    }
-    catch (\JsonException) {
-      return [];
-    }
-
-    if (!is_array($attributes) || ($attributes !== [] && array_is_list($attributes))) {
-      return [];
-    }
-
-    return $attributes;
-  }
-
-  /**
-   * Keeps submit-time metadata across workflow status attribute writes.
-   *
-   * @param \Drupal\beantragt_application\Entity\ApplicationInterface $application
-   *   Application with stored workflow attributes.
-   * @param array<string, mixed> $attributes
-   *   Workflow transition attributes.
-   *
-   * @return array<string, mixed>
-   *   Attributes with durable submission metadata restored.
-   */
-  private function withPreservedSubmissionLocale(ApplicationInterface $application, array $attributes): array {
-    $submission_locale = $this->submissionLocaleFromApplication($application);
-    if ($submission_locale !== NULL) {
-      $attributes[self::SUBMISSION_LOCALE_WORKFLOW_ATTRIBUTE] = $submission_locale;
-    }
-
-    return $attributes;
-  }
-
-  /**
-   * Returns the stored submit-time locale for citizen notifications.
-   */
-  private function submissionLocaleFromApplication(ApplicationInterface $application): ?string {
-    $attributes = $this->decodeWorkflowAttributes($application->get('field_workflow_attributes')->value ?? NULL);
-    $submission_locale = $attributes[self::SUBMISSION_LOCALE_WORKFLOW_ATTRIBUTE] ?? NULL;
-
-    return is_string($submission_locale) && isset(self::SUBMISSION_LOCALES[$submission_locale])
-      ? $submission_locale
-      : NULL;
-  }
-
-  /**
    * {@inheritdoc}
    */
   public static function create(ContainerInterface $container): self {
@@ -1360,6 +828,10 @@ final class ApplicationDataController extends ControllerBase {
           $container->get('beantragt_application.protected_data_gate'),
           $container->get('beantragt_application.effective_workflow_resolver'),
           $container->get('beantragt_application.correction_transfer_lock', ContainerInterface::NULL_ON_INVALID_REFERENCE),
+          $container->get('beantragt_application.data_edit_access'),
+          $container->get('beantragt_application.workflow_read'),
+          $container->get('beantragt_application.workflow_mutation'),
+          $container->get('beantragt_application.data_correction'),
       );
   }
 

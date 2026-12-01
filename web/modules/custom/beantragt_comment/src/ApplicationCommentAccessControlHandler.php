@@ -7,16 +7,35 @@ namespace Drupal\beantragt_comment;
 use Drupal\Core\Access\AccessResult;
 use Drupal\Core\Access\AccessResultInterface;
 use Drupal\Core\Entity\EntityAccessControlHandler;
+use Drupal\Core\Entity\EntityHandlerInterface;
 use Drupal\Core\Entity\EntityInterface;
+use Drupal\Core\Entity\EntityTypeInterface;
 use Drupal\Core\Entity\FieldableEntityInterface;
 use Drupal\Core\Session\AccountInterface;
+use Drupal\beantragt_application\Access\ApplicationCommentStaffScope;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
+use Drupal\beantragt_comment\Entity\ApplicationCommentInterface;
 use Drupal\beantragt_roles_api\BeantragtRoles;
+use Symfony\Component\DependencyInjection\ContainerInterface;
 
 /**
  * Defines the access control handler for the application_comment entity type.
  */
-class ApplicationCommentAccessControlHandler extends EntityAccessControlHandler {
+final class ApplicationCommentAccessControlHandler extends EntityAccessControlHandler implements EntityHandlerInterface {
+
+  /**
+   * Constructs the access handler.
+   */
+  public function __construct(EntityTypeInterface $entity_type, protected readonly ApplicationCommentStaffScope $staffScope) {
+    parent::__construct($entity_type);
+  }
+
+  /**
+   * {@inheritdoc}
+   */
+  public static function createInstance(ContainerInterface $container, EntityTypeInterface $entity_type): static {
+    return new static($entity_type, $container->get('beantragt_application.comment_staff_scope'));
+  }
 
   /**
    * {@inheritdoc}
@@ -30,7 +49,16 @@ class ApplicationCommentAccessControlHandler extends EntityAccessControlHandler 
         ->cachePerUser();
     }
 
-    if ($account->hasPermission($this->entityType->getAdminPermission())) {
+    $admin = $account->hasPermission($this->entityType->getAdminPermission());
+    if ($operation === 'view' && $entity instanceof ApplicationCommentInterface && $entity->isInternal()) {
+      $application = $this->commentApplication($entity);
+      if (!$application instanceof ApplicationInterface || (!$admin && !$account->hasPermission('view application_comment entities'))) {
+        return AccessResult::forbidden()->cachePerPermissions()->addCacheableDependency($entity);
+      }
+      return $this->staffScope->canReadInternalComment($account, $application)->addCacheableDependency($entity);
+    }
+
+    if ($admin) {
       return AccessResult::allowed()->cachePerPermissions();
     }
 

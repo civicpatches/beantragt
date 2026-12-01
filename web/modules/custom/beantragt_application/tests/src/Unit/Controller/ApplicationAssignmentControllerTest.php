@@ -9,6 +9,7 @@ use Drupal\beantragt_application\Controller\ApplicationAssignmentController;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_application\Exception\ApplicationDeletionLockedException;
 use Drupal\beantragt_application\Exception\ApplicationLockedHttpException;
+use Drupal\beantragt_application\Service\ApplicationAssignment;
 use Drupal\beantragt_comment\Entity\ApplicationCommentInterface;
 use Drupal\beantragt_group\Service\JurisdictionConfigServiceInterface;
 use Drupal\beantragt_group\Service\OrgHierarchyResolverInterface;
@@ -43,6 +44,7 @@ use Symfony\Component\Validator\ConstraintViolationList;
  * Tests scoped administrative application assignment.
  */
 #[CoversClass(ApplicationAssignmentController::class)]
+#[CoversClass(ApplicationAssignment::class)]
 #[Group('beantragt_application')]
 final class ApplicationAssignmentControllerTest extends UnitTestCase {
 
@@ -73,7 +75,7 @@ final class ApplicationAssignmentControllerTest extends UnitTestCase {
     $application->method('getRevisionId')->willReturn(51);
     $application->expects($this->never())->method('save');
     $manager = $this->createMock(EntityTypeManagerInterface::class);
-    $controller = new ApplicationAssignmentController(
+    $controller = $this->createAssignmentController(
       $this->account(),
       $this->createMock(TimeInterface::class),
       $manager,
@@ -111,7 +113,7 @@ final class ApplicationAssignmentControllerTest extends UnitTestCase {
     ))->willReturn($comment);
     $manager = $this->createMock(EntityTypeManagerInterface::class);
     $manager->method('getStorage')->with('application_comment')->willReturn($storage);
-    $controller = new ApplicationAssignmentController($this->account(), $this->createMock(TimeInterface::class), $manager, new ApplicationCaseScope($manager));
+    $controller = $this->createAssignmentController($this->account(), $this->createMock(TimeInterface::class), $manager, new ApplicationCaseScope($manager));
     $this->invokePrivate($controller, 'createAssignmentAuditComment', [$application, $target, 'Please review.']);
   }
 
@@ -140,7 +142,7 @@ final class ApplicationAssignmentControllerTest extends UnitTestCase {
     ))->willReturn($comment);
     $manager = $this->createMock(EntityTypeManagerInterface::class);
     $manager->method('getStorage')->with('application_comment')->willReturn($storage);
-    $controller = new ApplicationAssignmentController($this->account(), $this->createMock(TimeInterface::class), $manager, new ApplicationCaseScope($manager));
+    $controller = $this->createAssignmentController($this->account(), $this->createMock(TimeInterface::class), $manager, new ApplicationCaseScope($manager));
     $this->invokePrivate($controller, 'createAssignmentAuditComment', [$application, $target, 'Please review.']);
   }
 
@@ -170,7 +172,7 @@ final class ApplicationAssignmentControllerTest extends UnitTestCase {
     $application->method('id')->willReturn(99);
     $application->method('validate')->willReturn(new ConstraintViolationList());
     $application->expects($this->never())->method('save');
-    $controller = new ApplicationAssignmentController($this->account(), $this->createMock(TimeInterface::class), $manager, new ApplicationCaseScope($manager));
+    $controller = $this->createAssignmentController($this->account(), $this->createMock(TimeInterface::class), $manager, new ApplicationCaseScope($manager));
     $this->expectExceptionMessage('Note storage unavailable');
     $controller->assign($application, new Request([], [], [], [], [], [], json_encode([
       'expected_changed' => 1779780300,
@@ -192,7 +194,7 @@ final class ApplicationAssignmentControllerTest extends UnitTestCase {
     $application->expects($this->never())->method('save');
 
     $manager = $this->createMock(EntityTypeManagerInterface::class);
-    $controller = new ApplicationAssignmentController(
+    $controller = $this->createAssignmentController(
       $account,
       $this->createMock(TimeInterface::class),
       $manager,
@@ -217,7 +219,7 @@ final class ApplicationAssignmentControllerTest extends UnitTestCase {
     $application->expects($this->never())->method('save');
 
     $manager = $this->createMock(EntityTypeManagerInterface::class);
-    $controller = new ApplicationAssignmentController(
+    $controller = $this->createAssignmentController(
       $this->account(),
       $this->createMock(TimeInterface::class),
       $manager,
@@ -243,7 +245,7 @@ final class ApplicationAssignmentControllerTest extends UnitTestCase {
     $application->expects($this->never())->method('save');
 
     $manager = $this->createMock(EntityTypeManagerInterface::class);
-    $controller = new ApplicationAssignmentController(
+    $controller = $this->createAssignmentController(
       $this->account(),
       $this->createMock(TimeInterface::class),
       $manager,
@@ -268,7 +270,7 @@ final class ApplicationAssignmentControllerTest extends UnitTestCase {
     $application->expects($this->never())->method('save');
 
     $manager = $this->createMock(EntityTypeManagerInterface::class);
-    $controller = new ApplicationAssignmentController(
+    $controller = $this->createAssignmentController(
       $this->account(),
       $this->createMock(TimeInterface::class),
       $manager,
@@ -337,7 +339,7 @@ final class ApplicationAssignmentControllerTest extends UnitTestCase {
       ->willReturn($assignment_field);
 
     $manager = $this->createMock(EntityTypeManagerInterface::class);
-    $controller = new ApplicationAssignmentController(
+    $controller = $this->createAssignmentController(
       $account,
       $time,
       $manager,
@@ -387,7 +389,7 @@ final class ApplicationAssignmentControllerTest extends UnitTestCase {
     $application->expects($this->once())->method('save')->willThrowException(new EntityStorageException('Locked.', 0,
       new ApplicationDeletionLockedException('The application is currently being deleted or delivered.')));
     $manager = $this->createMock(EntityTypeManagerInterface::class);
-    $controller = new ApplicationAssignmentController($this->account(), $time, $manager, new ApplicationCaseScope($manager));
+    $controller = $this->createAssignmentController($this->account(), $time, $manager, new ApplicationCaseScope($manager));
     try {
       $controller->assign($application, new Request([], [], [], [], [], [], '{"assignee_uuid":null,"expected_changed":1779780300,"expected_revision_id":51}'));
       $this->fail('A held case lock must refuse the assignment.');
@@ -417,7 +419,7 @@ final class ApplicationAssignmentControllerTest extends UnitTestCase {
     $mailer = $this->createMock(NotificationMailer::class);
     $mailer->expects($this->never())->method('sendStaffNotification');
     $manager = $this->entityTypeManagerForDelegation($target_org, $comment);
-    $controller = new ApplicationAssignmentController(
+    $controller = $this->createAssignmentController(
       $this->account(),
       $time,
       $manager,
@@ -512,7 +514,7 @@ final class ApplicationAssignmentControllerTest extends UnitTestCase {
         return TRUE;
       });
 
-    $controller = new ApplicationAssignmentController(
+    $controller = $this->createAssignmentController(
       $account,
       $time,
       $manager,
@@ -571,7 +573,7 @@ final class ApplicationAssignmentControllerTest extends UnitTestCase {
     $application->expects($this->never())->method('save');
 
     $manager = $this->entityTypeManagerForDelegation($target_org);
-    $controller = new ApplicationAssignmentController(
+    $controller = $this->createAssignmentController(
       $this->account(),
       $this->createMock(TimeInterface::class),
       $manager,
@@ -608,7 +610,7 @@ final class ApplicationAssignmentControllerTest extends UnitTestCase {
     $application->expects($this->never())->method('save');
 
     $manager = $this->entityTypeManagerForDelegation($target_org);
-    $controller = new ApplicationAssignmentController(
+    $controller = $this->createAssignmentController(
       $this->account(),
       $this->createMock(TimeInterface::class),
       $manager,
@@ -708,7 +710,7 @@ final class ApplicationAssignmentControllerTest extends UnitTestCase {
     $application->expects($this->never())->method('save');
 
     $manager = $this->entityTypeManagerForDelegation($target_org);
-    $controller = new ApplicationAssignmentController(
+    $controller = $this->createAssignmentController(
       $this->account(),
       $this->createMock(TimeInterface::class),
       $manager,
@@ -738,7 +740,7 @@ final class ApplicationAssignmentControllerTest extends UnitTestCase {
     $application->expects($this->never())->method('save');
 
     $manager = $this->entityTypeManagerForDelegation($source_org);
-    $controller = new ApplicationAssignmentController(
+    $controller = $this->createAssignmentController(
       $this->account(),
       $this->createMock(TimeInterface::class),
       $manager,
@@ -766,7 +768,7 @@ final class ApplicationAssignmentControllerTest extends UnitTestCase {
     $application->expects($this->never())->method('save');
 
     $manager = $this->createMock(EntityTypeManagerInterface::class);
-    $controller = new ApplicationAssignmentController(
+    $controller = $this->createAssignmentController(
       $this->account(),
       $this->createMock(TimeInterface::class),
       $manager,
@@ -797,7 +799,7 @@ final class ApplicationAssignmentControllerTest extends UnitTestCase {
       $target_empty_slug,
       $target_missing_slug,
     ]);
-    $controller = new ApplicationAssignmentController(
+    $controller = $this->createAssignmentController(
       $this->account(),
       $this->createMock(TimeInterface::class),
       $manager,
@@ -847,7 +849,7 @@ final class ApplicationAssignmentControllerTest extends UnitTestCase {
       ->willReturnCallback(static fn (int $group_id): array => $group_id === 8 ? [5] : []);
 
     $manager = $this->entityTypeManagerForDelegationTargets([$source_org, $child_org]);
-    $controller = new ApplicationAssignmentController(
+    $controller = $this->createAssignmentController(
       $this->account(),
       $this->createMock(TimeInterface::class),
       $manager,
@@ -887,7 +889,7 @@ final class ApplicationAssignmentControllerTest extends UnitTestCase {
     $source_org = $this->group(5, '22222222-2222-4222-8222-222222222222', 'org', 'Personalamt', $jurisdiction);
     $application = $this->applicationForDelegationValidation($source_org);
     $manager = $this->createMock(EntityTypeManagerInterface::class);
-    $controller = new ApplicationAssignmentController(
+    $controller = $this->createAssignmentController(
       $this->account(),
       $this->createMock(TimeInterface::class),
       $manager,
@@ -913,7 +915,7 @@ final class ApplicationAssignmentControllerTest extends UnitTestCase {
     $user->method('getRoles')->willReturn(array_merge(['authenticated'], $roles));
     $user->method('isActive')->willReturn($active);
     $manager = $this->createMock(EntityTypeManagerInterface::class);
-    $controller = new ApplicationAssignmentController(
+    $controller = $this->createAssignmentController(
       $this->account(),
       $this->createMock(TimeInterface::class),
       $manager,
@@ -948,7 +950,7 @@ final class ApplicationAssignmentControllerTest extends UnitTestCase {
     $application = $this->createMock(ApplicationInterface::class);
     $application->method('hasField')->willReturn(FALSE);
     $manager = $this->createMock(EntityTypeManagerInterface::class);
-    $controller = new ApplicationAssignmentController(
+    $controller = $this->createAssignmentController(
       $this->account(),
       $this->createMock(TimeInterface::class),
       $manager,
@@ -963,7 +965,7 @@ final class ApplicationAssignmentControllerTest extends UnitTestCase {
    */
   public function testCandidatesExposeCanDelegateWhenCurrentUserCanDelegate(): void {
     $manager = $this->createMock(EntityTypeManagerInterface::class);
-    $controller = new ApplicationAssignmentController(
+    $controller = $this->createAssignmentController(
       $this->account(['administer application entities', 'assign applications', 'delegate applications']),
       $this->createMock(TimeInterface::class),
       $manager,
@@ -996,7 +998,7 @@ final class ApplicationAssignmentControllerTest extends UnitTestCase {
    */
   public function testCandidatesExposeCanDelegateFalseWithoutDelegatePermission(): void {
     $manager = $this->createMock(EntityTypeManagerInterface::class);
-    $controller = new ApplicationAssignmentController(
+    $controller = $this->createAssignmentController(
       $this->account(['view workflow assignments']),
       $this->createMock(TimeInterface::class),
       $manager,
@@ -1033,7 +1035,7 @@ final class ApplicationAssignmentControllerTest extends UnitTestCase {
     $target_org = $this->group(8, '33333333-3333-4333-8333-333333333333', 'org', 'Bauamt', $jurisdiction);
 
     $manager = $this->entityTypeManagerForDelegationTargets([$source_org, $target_org]);
-    $controller = new ApplicationAssignmentController(
+    $controller = $this->createAssignmentController(
       $this->account(['administer application entities']),
       $this->createMock(TimeInterface::class),
       $manager,
@@ -1080,7 +1082,7 @@ final class ApplicationAssignmentControllerTest extends UnitTestCase {
     $account->method('hasPermission')->willReturn(FALSE);
 
     $manager = $this->createMock(EntityTypeManagerInterface::class);
-    $controller = new ApplicationAssignmentController(
+    $controller = $this->createAssignmentController(
       $this->account(),
       $this->createMock(TimeInterface::class),
       $manager,
@@ -1191,7 +1193,7 @@ final class ApplicationAssignmentControllerTest extends UnitTestCase {
       )
       ->willReturn(TRUE);
 
-    $controller = new ApplicationAssignmentController(
+    $controller = $this->createAssignmentController(
       $this->account(),
       $time,
       $manager,
@@ -1424,10 +1426,15 @@ final class ApplicationAssignmentControllerTest extends UnitTestCase {
    *   Arguments passed to the private method.
    */
   private function invokePrivate(ApplicationAssignmentController $controller, string $method, array $args): mixed {
-    $reflection = new \ReflectionMethod($controller, $method);
-    $reflection->setAccessible(TRUE);
+    $assignment = (new \ReflectionProperty($controller, 'assignment'))->getValue($controller);
+    return (new \ReflectionMethod($assignment, $method))->invokeArgs($assignment, $args);
+  }
 
-    return $reflection->invokeArgs($controller, $args);
+  /**
+   * Creates a controller around the service with unit-test dependencies.
+   */
+  private function createAssignmentController(mixed ...$arguments): ApplicationAssignmentController {
+    return new ApplicationAssignmentController(new ApplicationAssignment(...$arguments));
   }
 
 }

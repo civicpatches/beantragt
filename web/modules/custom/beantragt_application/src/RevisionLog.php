@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Drupal\beantragt_application;
 
+use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\Core\Entity\ContentEntityInterface;
 use Drupal\Core\Entity\RevisionLogInterface;
 
@@ -12,6 +13,8 @@ use Drupal\Core\Entity\RevisionLogInterface;
  *
  * Contract shared with Mark-a-Spot: civic.revision.v1. Human explanations are
  * retained verbatim; clients translate the action codes, never the audit data.
+ *
+ * @phpstan-import-type SignIn from \Drupal\beantragt_application\Service\StaffRevisionSignIn
  */
 final class RevisionLog {
 
@@ -40,6 +43,48 @@ final class RevisionLog {
    * @var \WeakMap<\Drupal\Core\Entity\ContentEntityInterface, string[]>|null
    */
   private static ?\WeakMap $pendingEvents = NULL;
+
+  /**
+   * Explicit staff sign-in for a pending system revision.
+   *
+   * @var \WeakMap<\Drupal\beantragt_application\Entity\ApplicationInterface, SignIn>|null
+   */
+  private static ?\WeakMap $pendingStaffSignIn = NULL;
+
+  /**
+   * Supplies verified staff metadata for this save only.
+   *
+   * @param \Drupal\beantragt_application\Entity\ApplicationInterface $entity
+   *   The application being saved.
+   * @param SignIn|null $staff_sign_in
+   *   Staff metadata supplied by the authorized caller.
+   */
+  public static function saveWithStaffSignIn(ApplicationInterface $entity, ?array $staff_sign_in): void {
+    if ($staff_sign_in !== NULL) {
+      self::$pendingStaffSignIn ??= new \WeakMap();
+      self::$pendingStaffSignIn[$entity] = $staff_sign_in;
+    }
+    try {
+      $entity->save();
+    }
+    finally {
+      self::takeStaffSignIn($entity);
+    }
+  }
+
+  /**
+   * Consumes explicit sign-in metadata during the pending system save.
+   *
+   * @return SignIn|null
+   *   The verified staff sign-in, if supplied.
+   */
+  public static function takeStaffSignIn(ApplicationInterface $entity): ?array {
+    $sign_in = self::$pendingStaffSignIn[$entity] ?? NULL;
+    if (self::$pendingStaffSignIn !== NULL) {
+      unset(self::$pendingStaffSignIn[$entity]);
+    }
+    return $sign_in;
+  }
 
   /**
    * Marks a server-generated event without storing translated prose or names.
@@ -80,8 +125,10 @@ final class RevisionLog {
    *   The entity being saved.
    * @param array<string, string> $fields
    *   Entity reference field names mapped to stable domain concepts.
+   * @param array{authenticationMethod?: string, signInProviderLabel?: string} $sign_in
+   *   Server-observed sign-in metadata safe to show in staff audit histories.
    */
-  public static function build(ContentEntityInterface $entity, array $fields): string {
+  public static function build(ContentEntityInterface $entity, array $fields, array $sign_in = []): string {
     if (!$entity instanceof RevisionLogInterface) {
       throw new \InvalidArgumentException('A revision log entity is required.');
     }
@@ -111,13 +158,31 @@ final class RevisionLog {
     if (self::$pendingEvents !== NULL) {
       unset(self::$pendingEvents[$entity]);
     }
-    return json_encode([
+    $log = [
       'schema' => 'civic.revision.v1',
       'action' => $entity->isNew() ? 'created' : 'updated',
       'changes' => $changes,
       'events' => $events,
       'message' => $message,
-    ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+    ] + $sign_in;
+    return json_encode($log, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+  }
+
+  /**
+   * Projects sign-in metadata for a staff history entry.
+   *
+   * @return array{signInMethod: string, signInProviderLabel?: string}
+   *   Method and, if recorded, the public provider label.
+   */
+  public static function signInSummary(array $log): array {
+    $method = $log['authenticationMethod'] ?? NULL;
+    $summary = [
+      'signInMethod' => in_array($method, ['code', 'sso', 'basic'], TRUE) ? $method : 'unknown',
+    ];
+    if ($method === 'sso' && is_string($log['signInProviderLabel'] ?? NULL)) {
+      $summary['signInProviderLabel'] = $log['signInProviderLabel'];
+    }
+    return $summary;
   }
 
   /**

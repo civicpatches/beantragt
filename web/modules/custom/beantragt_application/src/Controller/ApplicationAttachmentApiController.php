@@ -524,7 +524,13 @@ final class ApplicationAttachmentApiController extends ControllerBase {
 
     $attachments = $this->entityTypeManager->getStorage('application_attachment')->loadMultiple($ids);
     $correctedFields = ApplicationProofAssignments::read($application);
-    $messages = $this->attachmentMessages($application, $attachments);
+    $file_ids = [];
+    foreach ($attachments as $attachment) {
+      if ($attachment instanceof ApplicationAttachmentInterface) {
+        $file_ids[] = (int) $attachment->get('field_file')->target_id;
+      }
+    }
+    $messages = $this->attachmentMessages($application, $file_ids);
     $data = [];
     // Row index per attachment entity id that may get a pre-check block.
     $precheck_rows = [];
@@ -539,11 +545,10 @@ final class ApplicationAttachmentApiController extends ControllerBase {
       }
       $field_id = (string) $attachment->get('field_field_id')->value;
       $file_id = (int) ($attachment->get('field_file')->target_id ?? 0);
-      $message = $field_id === 'comment_attachment' ? ($messages[$file_id] ?? NULL) : NULL;
-      // Upload reservations are not messages until a sent comment links them.
-      if ($field_id === 'comment_attachment' && $message === NULL) {
+      if (!$this->canReadCommentAttachment($attachment, $messages)) {
         continue;
       }
+      $message = $messages[$file_id] ?? NULL;
       $scan_status = $this->attachmentScanStatus($attachment);
       if (!$this->canAccessClaimedAttachment($application, $attachment, $field_id, $correctedFields)) {
         continue;
@@ -679,53 +684,75 @@ final class ApplicationAttachmentApiController extends ControllerBase {
   }
 
   /**
-   * Maps sent message files to their context, without exposing message text.
+   * Maps message files to visible context or NULL when access is denied.
    *
    * @param \Drupal\beantragt_application\Entity\ApplicationInterface $application
    *   The application already checked by the scoped admin route.
-   * @param array $attachments
-   *   Attachments being listed.
+   * @param int[] $file_ids
+   *   Attachment file IDs being read.
    *
-   * @return array<int, array{id: string, authorRole: string, visibility: string, createdAt: string}>
+   * @return array<int, array{id: string, authorRole: string, visibility: string, createdAt: string}|null>
    *   Message context by file id.
    */
-  private function attachmentMessages(ApplicationInterface $application, array $attachments): array {
-    $has_message_files = FALSE;
-    foreach ($attachments as $attachment) {
-      if ($attachment instanceof ApplicationAttachmentInterface
-        && $attachment->get('field_field_id')->value === 'comment_attachment') {
-        $has_message_files = TRUE;
-        break;
-      }
-    }
-    if (!$has_message_files) {
+  private function attachmentMessages(ApplicationInterface $application, array $file_ids): array {
+    $account = $this->currentUser();
+    if ($file_ids === [] || !$this->entityTypeManager->hasDefinition('application_comment')) {
       return [];
     }
+    $can_view_comments = $account->hasPermission('view application_comment entities');
     $storage = $this->entityTypeManager->getStorage('application_comment');
     $ids = $storage->getQuery()->accessCheck(FALSE)
       ->condition('field_application', (int) $application->id())
-      ->condition('status', 1)
+      ->condition('field_attachments.target_id', $file_ids, 'IN')
       ->sort('created', 'DESC')
       ->execute();
     $messages = [];
-    $account = $this->currentUser();
-    $staff = (int) $account->id() === 1 || BeantragtRoles::isStaffAccount($account);
     foreach ($storage->loadMultiple($ids) as $comment) {
-      if (!$comment instanceof ApplicationCommentInterface
-        || ($comment->getVisibility() === 'internal' && !$staff)) {
+      if (!$comment instanceof ApplicationCommentInterface) {
         continue;
       }
+      $visible = $can_view_comments && $comment->isPublished()
+        && (!$comment->isInternal() || $comment->access('view', $account));
       foreach ($comment->get('field_attachments')->getValue() as $item) {
         $fid = (int) ($item['target_id'] ?? 0);
-        $messages[$fid] ??= [
-          'id' => (string) $comment->id(),
-          'authorRole' => $comment->getAuthorRole(),
-          'visibility' => $comment->getVisibility(),
-          'createdAt' => gmdate('c', $comment->getCreatedTime()),
-        ];
+        if (!$visible) {
+          $messages[$fid] = NULL;
+        }
+        elseif (!array_key_exists($fid, $messages)) {
+          $messages[$fid] = [
+            'id' => (string) $comment->id(),
+            'authorRole' => $comment->getAuthorRole(),
+            'visibility' => $comment->getVisibility(),
+            'createdAt' => gmdate('c', $comment->getCreatedTime()),
+          ];
+        }
       }
     }
     return $messages;
+  }
+
+  /**
+   * Checks that the owning message is visible before serving its attachment.
+   *
+   * @param \Drupal\beantragt_application\Entity\ApplicationAttachmentInterface $attachment
+   *   The attachment being served.
+   * @param array<int, array{id: string, authorRole: string, visibility: string, createdAt: string}|null> $messages
+   *   The message context keyed by file ID.
+   */
+  private function canReadCommentAttachment(ApplicationAttachmentInterface $attachment, array $messages): bool {
+    $file_id = (int) $attachment->get('field_file')->target_id;
+    if (array_key_exists($file_id, $messages)) {
+      return isset($messages[$file_id]);
+    }
+    // A message upload reservation stays hidden until a comment links it.
+    $metadata = $attachment->hasField('field_analysis_metadata')
+      ? json_decode((string) $attachment->get('field_analysis_metadata')->value, TRUE)
+      : NULL;
+    return !in_array($metadata['context'] ?? NULL, [
+      'application_comment',
+      'legacy_application_comment',
+      'staff_application_message',
+    ], TRUE);
   }
 
   /**
@@ -1493,7 +1520,9 @@ final class ApplicationAttachmentApiController extends ControllerBase {
     }
 
     $field_id = (string) $attachment->get('field_field_id')->value;
-    if (!$this->canAccessClaimedAttachment($application, $attachment, $field_id)) {
+    $file_id = (int) $attachment->get('field_file')->target_id;
+    if (!$this->canReadCommentAttachment($attachment, $this->attachmentMessages($application, [$file_id]))
+      || !$this->canAccessClaimedAttachment($application, $attachment, $field_id)) {
       throw new AccessDeniedHttpException();
     }
     if ($this->attachmentScanStatus($attachment) === AttachmentScanResult::STATUS_QUARANTINED) {
@@ -1580,7 +1609,9 @@ final class ApplicationAttachmentApiController extends ControllerBase {
     }
 
     $field_id = (string) $attachment->get('field_field_id')->value;
-    if (!$this->canAccessClaimedAttachment($application, $attachment, $field_id)) {
+    $file_id = (int) $attachment->get('field_file')->target_id;
+    if (!$this->canReadCommentAttachment($attachment, $this->attachmentMessages($application, [$file_id]))
+      || !$this->canAccessClaimedAttachment($application, $attachment, $field_id)) {
       throw new AccessDeniedHttpException();
     }
     if ($this->attachmentScanStatus($attachment) === AttachmentScanResult::STATUS_QUARANTINED) {

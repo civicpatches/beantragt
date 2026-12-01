@@ -1,4 +1,32 @@
 services:
+  beantragt_application.audited_basic_auth:
+    class: Drupal\beantragt_application\Authentication\AuditedBasicAuth
+    decorates: basic_auth.authentication.basic_auth
+    decoration_on_invalid: ignore
+    arguments: ['@beantragt_application.audited_basic_auth.inner']
+
+  beantragt_application.staff_revision_sign_in:
+    class: Drupal\beantragt_application\Service\StaffRevisionSignIn
+    arguments: ['@request_stack', '@current_user', '@session_configuration']
+
+  Drupal\beantragt_application\Service\StaffRevisionSignIn:
+    alias: beantragt_application.staff_revision_sign_in
+
+  beantragt_application.staff_api_access_check:
+    class: Drupal\beantragt_application\Access\StaffApiAccessCheck
+    arguments: ['@session_configuration', '@access_check.header.csrf']
+    tags:
+      - { name: access_check, applies_to: _beantragt_staff_api, needs_incoming_request: TRUE }
+
+  beantragt_application.staff_api_response_subscriber:
+    class: Drupal\beantragt_application\EventSubscriber\StaffApiResponseSubscriber
+    tags:
+      - { name: event_subscriber }
+
+  beantragt_application.staff_access:
+    class: Drupal\beantragt_application\Service\StaffApplicationAccess
+    arguments: ['@entity_type.manager', '@current_user', '@beantragt_application.tenant_scoped_entity_query']
+
   beantragt_application.event_read_state:
     class: Drupal\beantragt_application\Service\ApplicationEventReadState
     arguments: ['@database', '@datetime.time', '@beantragt_application.message_read_state', '@state', '@class_resolver', '@beantragt_application.protected_data_gate', '@?beantragt_delivery.scope_access', '@?beantragt_docgen.scope_access', '@?beantragt_docgen.document_service', '@?beantragt_bulk.scan_event_intake_source', '@?beantragt_group.shared_account_read_only']
@@ -14,6 +42,10 @@ services:
   beantragt_application.application_case_scope:
     class: Drupal\beantragt_application\Access\ApplicationCaseScope
     arguments: ['@entity_type.manager']
+
+  beantragt_application.assignment:
+    class: Drupal\beantragt_application\Service\ApplicationAssignment
+    arguments: ['@current_user', '@datetime.time', '@entity_type.manager', '@beantragt_application.application_case_scope', '@entity_field.manager', '@?beantragt_group.org_hierarchy_resolver', '@?beantragt_notification.mailer', '@database', '@?beantragt_group.jurisdiction_config', '@?beantragt_notification.sent_mail_collector']
 
   beantragt_application.route_subscriber:
     class: Drupal\beantragt_application\Routing\ApplicationRouteSubscriber
@@ -33,6 +65,12 @@ services:
     arguments:
       - '@entity_type.manager'
       - '@beantragt_workflow_status.status_manager'
+  beantragt_application.workflow_read:
+    class: Drupal\beantragt_application\Service\ApplicationWorkflowRead
+    arguments: ['@entity_type.manager', '@beantragt_application.application_case_scope', '@beantragt_application.effective_workflow_resolver']
+  beantragt_application.workflow_mutation:
+    class: Drupal\beantragt_application\Service\ApplicationWorkflowMutation
+    arguments: ['@entity_type.manager', '@current_user', '@datetime.time', '@beantragt_application.workflow_read', '@beantragt_application.effective_workflow_resolver', '@?beantragt_workflow.workflow_manager']
   beantragt_application.citizen_status_projection:
     class: Drupal\beantragt_application\Service\CitizenStatusProjection
     arguments:
@@ -65,6 +103,15 @@ services:
       - '@?beantragt_passwordless.verified_mail'
   beantragt_application.data_edit_validator:
     class: Drupal\beantragt_application\Service\ApplicationDataEditValidator
+  beantragt_application.data_edit_access:
+    class: Drupal\beantragt_application\Service\ApplicationDataEditAccess
+    arguments: ['@entity_type.manager', '@beantragt_application.application_case_scope', '@beantragt_application.data_protection', '@?beantragt_application.dependent_mutation_lock', '@?beantragt_application.correction_transfer_lock']
+  beantragt_application.data_correction:
+    class: Drupal\beantragt_application\Service\ApplicationDataCorrection
+    arguments: ['@entity_type.manager', '@current_user', '@datetime.time', '@beantragt_application.data_edit_access', '@beantragt_application.data_edit_validator', '@beantragt_application.data_protection', '@beantragt_application.dependent_mutation_lock', '@beantragt_application.workflow_mutation', '@beantragt_application.staff_access']
+  beantragt_application.data_correction_history:
+    class: Drupal\beantragt_application\Service\ApplicationDataCorrectionHistory
+    arguments: ['@entity_type.manager', '@database', '@current_user', '@beantragt_application.data_protection', '@beantragt_application.protected_data_gate']
   beantragt_application.correction_transfer_lock:
     class: Drupal\beantragt_application\Service\ApplicationCorrectionTransferLock
     arguments: ['@?database', '@module_handler']
@@ -87,6 +134,14 @@ services:
       - '@beantragt_application.public_idempotency_store'
       - '@lock'
       - '@datetime.time'
+  beantragt_application.staff_idempotency:
+    class: Drupal\beantragt_application\Service\StaffApplicationIdempotency
+    arguments:
+      - '@beantragt_application.public_idempotency_store'
+      - '@lock'
+      - '@beantragt_application.staff_access'
+      - '@request_stack'
+      - '@current_user'
   beantragt_application.public_attachment_claims:
     class: Drupal\beantragt_application\Service\PublicApplicationAttachmentClaimService
     arguments:
@@ -118,6 +173,9 @@ services:
       - '@beantragt_application.tenant_scoped_entity_query'
       - '@entity.query.sql'
       - '@datetime.time'
+  beantragt_application.staff_application_version:
+    class: Drupal\beantragt_application\Service\StaffApplicationVersion
+    arguments: ['@beantragt_application.dependent_mutation_lock', '@database']
   beantragt_application.retention_cleanup:
     class: Drupal\beantragt_application\Service\RetentionCleanupService
     arguments:
@@ -133,6 +191,7 @@ services:
       - '@entity_type.manager'
       - '@lock'
       - '@database'
+      - '@logger.channel.beantragt_application'
   beantragt_application.applicant_scope_mutation_lock:
     class: Drupal\beantragt_application\Service\ApplicantScopeMutationLock
     arguments:

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Drupal\beantragt_workflow\Service;
 
 use Drupal\beantragt_application\Entity\ApplicationInterface;
+use Drupal\beantragt_application\RevisionLog;
 use Drupal\beantragt_application\Service\EffectiveWorkflowResolver;
 use Drupal\beantragt_workflow_status\Entity\WorkflowStatusInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
@@ -23,6 +24,8 @@ use Psr\Log\LoggerInterface;
  * there first with their whole candidate list, and only when that finds
  * nothing in the catalogue as before, so a notice still closes a form whose
  * workflow has no closing status.
+ *
+ * @phpstan-import-type SignIn from \Drupal\beantragt_application\Service\StaffRevisionSignIn
  */
 class SemanticStatusChanger {
 
@@ -441,11 +444,13 @@ class SemanticStatusChanger {
    *   Follow-up flags of the connection; missing entries use the defaults.
    * @param string $source
    *   The source: fit_connect (any connection) or docgen.
+   * @param SignIn|null $staff_sign_in
+   *   Verified sign-in of the staff member resuming a decision release.
    *
    * @return bool
    *   TRUE when the status changed. Never throws.
    */
-  public function caseSystemResponded(ApplicationInterface $application, ?string $outcome, bool $released_by_person = FALSE, array $follow_up = [], string $source = 'fit_connect'): bool {
+  public function caseSystemResponded(ApplicationInterface $application, ?string $outcome, bool $released_by_person = FALSE, array $follow_up = [], string $source = 'fit_connect', ?array $staff_sign_in = NULL): bool {
     if ($outcome !== NULL && !in_array($outcome, self::OUTCOMES, TRUE)) {
       $this->logger->warning('Application @id: unknown response outcome, automatic change skipped.', ['@id' => $application->id()]);
       return FALSE;
@@ -458,6 +463,7 @@ class SemanticStatusChanger {
       TRUE,
       ['closed'],
       TRUE,
+      staff_sign_in: $source === 'docgen' && !$released_by_person ? $staff_sign_in : NULL,
     );
   }
 
@@ -601,11 +607,13 @@ class SemanticStatusChanger {
    * @param string[] $only_when_current_has
    *   When not empty: the change applies only to a current status carrying
    *   one of these flags; any other status stays.
+   * @param SignIn|null $staff_sign_in
+   *   Explicit staff metadata accompanying the system revision.
    *
    * @return bool
    *   TRUE when the status changed. Never throws.
    */
-  protected function changeTo(ApplicationInterface $application, array $candidates, string $reason, bool $outside_graph = FALSE, array $skip_when_current_has = [], bool $closing = FALSE, array $only_when_current_has = []): bool {
+  protected function changeTo(ApplicationInterface $application, array $candidates, string $reason, bool $outside_graph = FALSE, array $skip_when_current_has = [], bool $closing = FALSE, array $only_when_current_has = [], ?array $staff_sign_in = NULL): bool {
     try {
       // Work on the stored state: pending edits of the caller must not ride
       // along, and a refused change must not leave a half-changed object.
@@ -660,7 +668,7 @@ class SemanticStatusChanger {
       if ($outside_graph) {
         $stored->allowWorkflowStatusReset();
       }
-      $stored->save();
+      RevisionLog::saveWithStaffSignIn($stored, $staff_sign_in);
       return TRUE;
     }
     catch (\Throwable $e) {

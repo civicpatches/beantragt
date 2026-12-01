@@ -33,7 +33,7 @@ services:
 
   beantragt_docgen.document_service:
     class: Drupal\beantragt_docgen\Service\DocumentService
-    arguments: ['@beantragt_docgen.document_repository', '@beantragt_docgen.template_catalog', '@beantragt_docgen.settings', '@beantragt_docgen.render_data_builder', '@beantragt_docgen.client', '@beantragt_docgen.scope_access', '@entity_type.manager', '@file_system', '@file.repository', '@uuid', '@datetime.time', '@lock', '@logger.channel.beantragt_docgen', '@?beantragt_delivery.external_response_service', '@?beantragt_application.dependent_mutation_lock', '@beantragt_docgen.case_extensions', '@beantragt_docgen.letterhead', '@?beantragt_docgen.appendix']
+    arguments: ['@beantragt_docgen.document_repository', '@beantragt_docgen.template_catalog', '@beantragt_docgen.settings', '@beantragt_docgen.render_data_builder', '@beantragt_docgen.client', '@beantragt_docgen.scope_access', '@entity_type.manager', '@file_system', '@file.repository', '@uuid', '@datetime.time', '@lock', '@logger.channel.beantragt_docgen', '@?beantragt_delivery.external_response_service', '@?beantragt_application.dependent_mutation_lock', '@beantragt_docgen.case_extensions', '@beantragt_docgen.letterhead', '@?beantragt_docgen.appendix', '@?beantragt_application.staff_revision_sign_in']
 
   beantragt_docgen.case_extensions:
     class: Drupal\beantragt_docgen\Service\DocgenCaseExtensions

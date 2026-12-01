@@ -572,6 +572,121 @@ final class StaffApplicationStatisticsKernelTest extends GroupKernelTestBase {
   }
 
   /**
+   * Selects inclusive deadlines and keeps due-date offset pages in date order.
+   */
+  public function testDeadlineListFiltersAndSortsInWorkspace(): void {
+    $terminal_status = $this->createStatus($this->organisationA, 'endstand', TRUE, []);
+    $completed = $this->createApplication($this->formA, $this->organisationA, $terminal_status, [
+      'field_due_date' => '2000-02-28',
+    ]);
+    $due_today = $this->createApplication($this->formA, $this->organisationA, $this->openA, [
+      'field_due_date' => '2000-02-29',
+    ]);
+    $later = $this->createApplication($this->formA, $this->organisationA, $this->openA, [
+      'field_due_date' => '2000-03-01',
+    ]);
+    $this->createApplication($this->formB, $this->organisationB, $this->approvedB, [
+      'field_due_date' => '2000-02-27',
+    ]);
+    $viewer = $this->createCaseWorker();
+    $this->organisationA->addMember($viewer, ['group_roles' => ['org-member']]);
+    $this->organisationB->addMember($viewer, ['group_roles' => ['org-member']]);
+    $this->setCurrentUser($viewer);
+    $controller = StaffApplicationApiController::create($this->container);
+    $path = '/api/v1/staff/applications';
+    $scope = ['jurisdiction' => 'statistik-stadt', 'organisation' => 'statistik-amt-a'];
+    $filtered = $scope + ['sort' => 'dueDate', 'dueBefore' => '2000-02-29'];
+    $response = $controller->list(Request::create($path, 'GET', $filtered));
+    $this->assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+    $rows = json_decode((string) $response->getContent(), TRUE)['data'];
+    $this->assertSame([$completed->uuid(), $due_today->uuid()], array_column($rows, 'id'));
+    $this->assertSame(['2000-02-28', '2000-02-29'], array_column($rows, 'dueDate'));
+    $this->assertTrue($rows[0]['status']['isTerminal']);
+    $this->assertSame([], $rows[0]['status']['semanticFlags']);
+    $this->assertFalse($rows[1]['status']['isTerminal']);
+
+    $response = $controller->list(Request::create($path, 'GET', $scope + ['dueBefore' => '2000-02-29']));
+    $this->assertSame(200, $response->getStatusCode());
+    $this->assertEqualsCanonicalizing([$completed->uuid(), $due_today->uuid()], array_column(json_decode((string) $response->getContent(), TRUE)['data'], 'id'));
+    $response = $controller->list(Request::create($path, 'GET', $scope + [
+      'sort' => 'dueDate',
+      'offset' => '1',
+      'limit' => '500',
+    ]));
+    $page = json_decode((string) $response->getContent(), TRUE);
+    $this->assertSame([$due_today->uuid(), $later->uuid()], array_column(array_slice($page['data'], 0, 2), 'id'));
+    $this->assertArrayNotHasKey('dueDate', $page['data'][array_key_last($page['data'])]);
+
+    foreach (['', '2000-2-29', '1900-02-29', '0000-01-01', '2000-02-29T00:00:00Z', ['2000-02-29']] as $invalid) {
+      $response = $controller->list(Request::create($path, 'GET', $scope + ['dueBefore' => $invalid]));
+      $this->assertSame(400, $response->getStatusCode());
+      $this->assertSame('request.invalid', json_decode((string) $response->getContent(), TRUE)['error']['code']);
+    }
+  }
+
+  /**
+   * Continues unread messages by deadline and UUID across equal and NULL dates.
+   */
+  public function testUnreadDeadlineCursorAcrossPages(): void {
+    $deadline = '2000-02-29';
+    $uuids = [];
+    $cases = [];
+    foreach ([3 => $deadline, 1 => $deadline, 2 => $deadline, 5 => NULL, 4 => NULL] as $last_digit => $due_date) {
+      $uuids[$last_digit] = $uuid = '00000000-0000-4000-8000-00000000000' . $last_digit;
+      $cases[] = $this->createApplication($this->formA, $this->organisationA, $this->openA, [
+        'uuid' => $uuid,
+        'field_due_date' => $due_date,
+      ]);
+    }
+    $cases[] = $this->createApplication($this->formB, $this->organisationB, $this->approvedB, [
+      'field_due_date' => '2000-02-28',
+    ]);
+    $this->installMessageReadState();
+    foreach ($cases as $case) {
+      $this->seedReply($case);
+    }
+    $viewer = $this->createCaseWorker(['view application_comment entities']);
+    $this->organisationA->addMember($viewer, ['group_roles' => ['org-member']]);
+    $this->organisationB->addMember($viewer, ['group_roles' => ['org-member']]);
+    $this->container->get('state')->set(ApplicationMessageReadState::BASELINE_STATE, $this->now - 10);
+    $this->setCurrentUser($viewer);
+    $controller = StaffApplicationApiController::create($this->container);
+    $path = '/api/v1/staff/applications';
+    $query = [
+      'jurisdiction' => 'statistik-stadt',
+      'organisation' => 'statistik-amt-a',
+      'sort' => 'dueDate',
+      'unreadMessages' => 'true',
+      'limit' => '1',
+    ];
+    for ($i = 1; $i <= 5; $i++) {
+      $response = $controller->list(Request::create($path, 'GET', $query));
+      $this->assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+      $body = json_decode((string) $response->getContent(), TRUE);
+      $this->assertSame([$uuids[$i]], array_column($body['data'], 'id'));
+      $this->assertSame($i <= 3 ? $deadline : NULL, $body['data'][0]['dueDate'] ?? NULL);
+      $page = $body['meta']['page'];
+      $this->assertSame($i < 5, $page['hasMore']);
+      if ($i < 5) {
+        $query['after'] = $page['nextCursor'];
+      }
+      else {
+        $this->assertArrayNotHasKey('nextCursor', $page);
+      }
+    }
+    unset($query['after']);
+    $query['dueBefore'] = $deadline;
+    $response = $controller->list(Request::create($path, 'GET', $query));
+    $body = json_decode((string) $response->getContent(), TRUE);
+    $this->assertSame([$uuids[1]], array_column($body['data'], 'id'));
+    $query['after'] = $body['meta']['page']['nextCursor'];
+    $this->assertInvalidUnreadCursor($controller, $path, array_replace($query, ['dueBefore' => '2000-03-01']));
+    $this->assertInvalidUnreadCursor($controller, $path, array_replace($query, ['organisation' => 'statistik-amt-b']));
+    $response = $controller->list(Request::create($path, 'GET', $query));
+    $this->assertSame([$uuids[2]], array_column(json_decode((string) $response->getContent(), TRUE)['data'], 'id'));
+  }
+
+  /**
    * Filters the scoped list before paging and respects personal message reads.
    */
   public function testUnreadMessageFilter(): void {

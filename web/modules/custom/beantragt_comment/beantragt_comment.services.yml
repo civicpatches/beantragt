@@ -2,3 +2,23 @@ services:
   logger.channel.beantragt_comment:
     parent: logger.channel_base
     arguments: ['beantragt_comment']
+
+  beantragt_comment.application_comments:
+    class: Drupal\beantragt_comment\Service\ApplicationComments
+    arguments:
+      - '@entity_type.manager'
+      - '@current_user'
+      - '@logger.channel.beantragt_comment'
+      - '@file_system'
+      - '@file.repository'
+      - '@beantragt_application.tenant_scoped_entity_query'
+      - '@csrf_token'
+      - '@lock'
+      - '@datetime.time'
+      - '@flood'
+      - '@database'
+      - '@beantragt_application.attachment_scanner'
+      - '@beantragt_application.attachment_storage_quota'
+      - '@beantragt_application.dependent_mutation_lock'
+      - '@?beantragt_workflow.semantic_status_changer'
+      - '@beantragt_application.confirmed_mailbox'

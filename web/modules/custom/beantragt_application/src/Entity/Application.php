@@ -1335,6 +1335,12 @@ class Application extends ContentEntityBase implements ApplicationInterface {
       ->setReadOnly(TRUE)
       ->setInternal(TRUE);
 
+    $fields['revision_sso_context'] = BaseFieldDefinition::create('string_long')
+      ->setLabel(t('Internal revision SSO context'))
+      ->setRevisionable(TRUE)
+      ->setReadOnly(TRUE)
+      ->setInternal(TRUE);
+
     $fields['field_schema_version'] = BaseFieldDefinition::create('integer')
       ->setLabel(t('Schema Version'))
       ->setDescription(t('The version of the schema that was used at application time.'))

@@ -6,7 +6,7 @@ namespace Drupal\Tests\beantragt_comment\Unit\Controller;
 
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_application\Service\TenantScopedEntityQuery;
-use Drupal\beantragt_comment\Controller\CommentApiController;
+use Drupal\beantragt_comment\Service\ApplicationComments;
 use Drupal\beantragt_workflow\Service\SemanticStatusChanger;
 use Drupal\beantragt_workflow_status\Entity\WorkflowStatusInterface;
 use Drupal\Core\DependencyInjection\ContainerBuilder;
@@ -25,7 +25,7 @@ use Psr\Log\LoggerInterface;
 /**
  * The staff message looks for "request info" in the governing workflow only.
  */
-#[CoversClass(CommentApiController::class)]
+#[CoversClass(ApplicationComments::class)]
 #[Group('beantragt_comment')]
 final class CommentRequestInfoLookupTest extends UnitTestCase {
 
@@ -137,6 +137,8 @@ final class CommentRequestInfoLookupTest extends UnitTestCase {
       $changer->method('governingStatusIds')->with($this->anything(), 7)->willReturn($governing);
     }
     return new CommentRequestInfoTestController(
+      \Drupal::entityTypeManager(),
+      \Drupal::currentUser(),
       $this->logger,
       $this->createMock(FileSystemInterface::class),
       $this->createMock(FileRepositoryInterface::class),
@@ -178,7 +180,7 @@ final class CommentRequestInfoLookupTest extends UnitTestCase {
 /**
  * Exposes the lookup of the controller; the application belongs to org 7.
  */
-final class CommentRequestInfoTestController extends CommentApiController {
+final class CommentRequestInfoTestController extends ApplicationComments {
 
   /**
    * The organisation the application belongs to.

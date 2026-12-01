@@ -313,8 +313,8 @@ beantragt_application.api_v1_staff_applications_list:
     _controller: '\Drupal\beantragt_application\Controller\StaffApplicationApiController::list'
     _format: json
   requirements:
-    # Controller requires an authenticated staff account allowed to view applications.
-    _access: 'TRUE'
+    _beantragt_staff_api: 'TRUE'
+    _permission: 'administer application entities+bypass beantragt group scope+view published application entities+view unpublished application entities'
   methods: [GET]
   options:
     _format: json
@@ -329,8 +329,8 @@ beantragt_application.api_v1_staff_application_counts:
     _controller: '\Drupal\beantragt_application\Controller\StaffApplicationApiController::counts'
     _format: json
   requirements:
-    # Same staff profile and workspace checks as the staff list, in the controller.
-    _access: 'TRUE'
+    _beantragt_staff_api: 'TRUE'
+    _permission: 'administer application entities+bypass beantragt group scope+view published application entities+view unpublished application entities'
   methods: [GET]
   options:
     # No no_cache: the response carries user, permission, application and
@@ -347,8 +347,8 @@ beantragt_application.api_v1_staff_application_report:
     _controller: '\Drupal\beantragt_application\Controller\StaffApplicationApiController::report'
     _format: json
   requirements:
-    # Same staff profile and workspace checks as the staff list, in the controller.
-    _access: 'TRUE'
+    _beantragt_staff_api: 'TRUE'
+    _permission: 'administer application entities+bypass beantragt group scope+view published application entities+view unpublished application entities'
   methods: [GET]
   options:
     _format: json
@@ -362,9 +362,9 @@ beantragt_application.api_v1_staff_application_detail:
     _controller: '\Drupal\beantragt_application\Controller\StaffApplicationApiController::detail'
     _format: json
   requirements:
-    # Controller requires a staff account allowed to view applications in the workspace scope.
-    _access: 'TRUE'
-    application_uuid: '[0-9a-fA-F-]{36}'
+    _beantragt_staff_api: 'TRUE'
+    _permission: 'administer application entities+bypass beantragt group scope+view published application entities+view unpublished application entities'
+    application_uuid: '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
   methods: [GET]
   options:
     _format: json
@@ -372,6 +372,158 @@ beantragt_application.api_v1_staff_application_detail:
     _auth:
       - basic_auth
       - cookie
+
+beantragt_application.api_v1_staff_application_workflow:
+  path: '/api/v1/staff/applications/{application_uuid}/workflow'
+  defaults:
+    _controller: '\Drupal\beantragt_application\Controller\StaffApplicationApiController::workflow'
+    _format: json
+  requirements:
+    _beantragt_staff_api: 'TRUE'
+    _permission: 'administer application entities+bypass beantragt group scope+view published application entities+view unpublished application entities'
+    application_uuid: '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+  methods: [GET]
+  options:
+    _format: json
+    no_cache: 'TRUE'
+    _auth:
+      - cookie
+
+beantragt_application.api_v1_staff_application_transition:
+  path: '/api/v1/staff/applications/{application_uuid}/transitions'
+  defaults:
+    _controller: '\Drupal\beantragt_application\Controller\StaffApplicationWorkflowController::mutate'
+    _format: json
+    operation: transition
+  requirements:
+    _beantragt_staff_api: 'TRUE'
+    _csrf_request_header_token: 'TRUE'
+    _permission: 'manage workflow transitions'
+    application_uuid: '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+  methods: [POST]
+  options:
+    no_cache: 'TRUE'
+    _auth: [cookie]
+
+beantragt_application.api_v1_staff_application_rollback:
+  path: '/api/v1/staff/applications/{application_uuid}/status-rollback'
+  defaults:
+    _controller: '\Drupal\beantragt_application\Controller\StaffApplicationWorkflowController::mutate'
+    _format: json
+    operation: rollback
+  requirements:
+    _beantragt_staff_api: 'TRUE'
+    _csrf_request_header_token: 'TRUE'
+    _permission: 'manage workflow transitions'
+    application_uuid: '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+  methods: [POST]
+  options:
+    no_cache: 'TRUE'
+    _auth: [cookie]
+
+beantragt_application.api_v1_staff_application_correction:
+  path: '/api/v1/staff/applications/{application_uuid}/status-correction'
+  defaults:
+    _controller: '\Drupal\beantragt_application\Controller\StaffApplicationWorkflowController::mutate'
+    _format: json
+    operation: correction
+  requirements:
+    _beantragt_staff_api: 'TRUE'
+    _csrf_request_header_token: 'TRUE'
+    _permission: 'manage workflow transitions'
+    application_uuid: '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+  methods: [POST]
+  options:
+    no_cache: 'TRUE'
+    _auth: [cookie]
+
+beantragt_application.api_v1_staff_application_deadline:
+  path: '/api/v1/staff/applications/{application_uuid}/deadline'
+  defaults:
+    _controller: '\Drupal\beantragt_application\Controller\StaffApplicationWorkflowController::mutate'
+    _format: json
+    operation: deadline
+  requirements:
+    _beantragt_staff_api: 'TRUE'
+    _csrf_request_header_token: 'TRUE'
+    _permission: 'manage workflow transitions'
+    application_uuid: '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+  methods: [PUT]
+  options:
+    no_cache: 'TRUE'
+    _auth: [cookie]
+
+beantragt_application.api_v1_staff_application_assignees:
+  path: '/api/v1/staff/applications/{application_uuid}/assignees'
+  defaults:
+    _controller: '\Drupal\beantragt_application\Controller\StaffApplicationAssignmentController::candidates'
+    _format: json
+  requirements:
+    _beantragt_staff_api: 'TRUE'
+    _permission: 'view workflow assignments'
+    application_uuid: '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+  methods: [GET]
+  options:
+    no_cache: 'TRUE'
+    _auth: [cookie]
+
+beantragt_application.api_v1_staff_application_assignment:
+  path: '/api/v1/staff/applications/{application_uuid}/assignment'
+  defaults:
+    _controller: '\Drupal\beantragt_application\Controller\StaffApplicationAssignmentController::assign'
+    _format: json
+  requirements:
+    _beantragt_staff_api: 'TRUE'
+    _csrf_request_header_token: 'TRUE'
+    _permission: 'assign applications'
+    application_uuid: '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+  methods: [PUT]
+  options:
+    no_cache: 'TRUE'
+    _auth: [cookie]
+
+beantragt_application.api_v1_staff_application_delegation:
+  path: '/api/v1/staff/applications/{application_uuid}/delegation'
+  defaults:
+    _controller: '\Drupal\beantragt_application\Controller\StaffApplicationAssignmentController::delegate'
+    _format: json
+  requirements:
+    _beantragt_staff_api: 'TRUE'
+    _csrf_request_header_token: 'TRUE'
+    _permission: 'delegate applications'
+    application_uuid: '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+  methods: [POST]
+  options:
+    no_cache: 'TRUE'
+    _auth: [cookie]
+
+beantragt_application.api_v1_staff_application_data:
+  path: '/api/v1/staff/applications/{application_uuid}/data'
+  defaults:
+    _controller: '\Drupal\beantragt_application\Controller\StaffApplicationDataController::update'
+    _format: json
+  requirements:
+    _beantragt_staff_api: 'TRUE'
+    _csrf_request_header_token: 'TRUE'
+    _permission: 'edit application data entities'
+    application_uuid: '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+  methods: [PATCH]
+  options:
+    no_cache: 'TRUE'
+    _auth: [cookie]
+
+beantragt_application.api_v1_staff_application_data_corrections:
+  path: '/api/v1/staff/applications/{application_uuid}/data-corrections'
+  defaults:
+    _controller: '\Drupal\beantragt_application\Controller\StaffApplicationDataController::history'
+    _format: json
+  requirements:
+    _beantragt_staff_api: 'TRUE'
+    application_uuid: '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+  methods: [GET]
+  options:
+    no_cache: 'TRUE'
+    _auth: [cookie]
 
 beantragt_application.api_v1_attachments_create:
   path: '/api/v1/attachments'
@@ -522,10 +674,14 @@ beantragt_application.api_v1_staff_application_event_seen:
     _controller: '\Drupal\beantragt_application\Controller\StaffApplicationApiController::markEventSeen'
     _format: json
   requirements:
-    _user_is_logged_in: 'TRUE'
+    _beantragt_staff_api: 'TRUE'
     _csrf_request_header_token: 'TRUE'
+    _permission: 'administer application entities+bypass beantragt group scope+view published application entities+view unpublished application entities'
     application_uuid: '[0-9a-fA-F-]{36}'
     kind: '[a-z]+'
   methods: [POST]
   options:
     no_cache: 'TRUE'
+    _staff_api_allow_jsonapi: TRUE
+    _auth:
+      - cookie

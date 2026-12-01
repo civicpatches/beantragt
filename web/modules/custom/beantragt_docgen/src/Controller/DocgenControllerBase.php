@@ -44,7 +44,7 @@ abstract class DocgenControllerBase extends ControllerBase {
   protected const MAX_UPLOAD_BYTES = 7 * 1024 * 1024 + 65536;
 
   /**
-   * Per-person limits of operations that run a docgen conversion.
+   * Per-person limits for docgen operations.
    *
    * Drafts (/render), previews (/finalize, LibreOffice plus veraPDF), sample
    * templates (/render) and DOCX uploads (malware scan plus docgen /inspect,
@@ -58,6 +58,10 @@ abstract class DocgenControllerBase extends ControllerBase {
     'preview' => [30, 600],
     'sample' => [20, 600],
     'upload' => [20, 600],
+    'release' => [60, 60],
+    'discard' => [60, 60],
+    'viewed' => [60, 60],
+    'bulk_viewed' => [600, 60],
   ];
 
   /**
@@ -117,7 +121,7 @@ abstract class DocgenControllerBase extends ControllerBase {
   }
 
   /**
-   * Counts one attempt of an expensive operation for the current person.
+   * Counts one attempt of an operation for the current person.
    *
    * Beyond the limit: 429 docgen.rate_limited with Retry-After (the window).
    */
@@ -137,7 +141,35 @@ abstract class DocgenControllerBase extends ControllerBase {
    * @return array<string, mixed>
    *   The data object.
    */
-  protected function body(Request $request, int $max_bytes = self::MAX_JSON_BYTES): array {
+  protected function body(Request $request, int $max_bytes = self::MAX_JSON_BYTES, bool $preserve_objects = FALSE): array {
+    $decoded = $this->decodeBody($request, $max_bytes, !$preserve_objects);
+    if ($decoded === NULL && $request->getContent() === '') {
+      return [];
+    }
+    if ($preserve_objects && $decoded instanceof \stdClass && ($decoded->data ?? NULL) instanceof \stdClass) {
+      $decoded = ['data' => (array) $decoded->data] + (array) $decoded;
+    }
+    if (!is_array($decoded) || array_keys($decoded) !== ['data'] || !is_array($decoded['data']) || ($decoded['data'] !== [] && array_is_list($decoded['data']))) {
+      throw new DocgenApiException('docgen.input_invalid', 400);
+    }
+    return $decoded['data'];
+  }
+
+  /**
+   * Requires a body with no input fields, as used by discard.
+   */
+  protected function requireEmptyBody(Request $request): void {
+    $decoded = $this->decodeBody($request, self::MAX_JSON_BYTES, FALSE);
+    if (($decoded === NULL && $request->getContent() === '') || ($decoded instanceof \stdClass && (array) $decoded === [])) {
+      return;
+    }
+    throw new DocgenApiException('docgen.input_invalid', 400);
+  }
+
+  /**
+   * Decodes bounded JSON, preserving objects where a list must be distinct.
+   */
+  private function decodeBody(Request $request, int $max_bytes, bool $associative): mixed {
     $length = (int) $request->headers->get('Content-Length', '0');
     if ($length > $max_bytes) {
       throw new DocgenApiException('docgen.input_too_large', 413);
@@ -147,21 +179,17 @@ abstract class DocgenControllerBase extends ControllerBase {
       throw new DocgenApiException('docgen.input_too_large', 413);
     }
     if ($raw === '') {
-      return [];
+      return NULL;
     }
     if ($request->getContentTypeFormat() !== 'json') {
       throw new DocgenApiException('docgen.json_required', 415);
     }
     try {
-      $decoded = json_decode($raw, TRUE, 16, JSON_THROW_ON_ERROR);
+      return json_decode($raw, $associative, 16, JSON_THROW_ON_ERROR);
     }
     catch (\JsonException) {
       throw new DocgenApiException('docgen.invalid_json', 400);
     }
-    if (!is_array($decoded) || array_keys($decoded) !== ['data'] || !is_array($decoded['data']) || ($decoded['data'] !== [] && array_is_list($decoded['data']))) {
-      throw new DocgenApiException('docgen.input_invalid', 400);
-    }
-    return $decoded['data'];
   }
 
   /**

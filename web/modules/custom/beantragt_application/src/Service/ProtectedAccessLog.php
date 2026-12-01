@@ -41,7 +41,7 @@ class ProtectedAccessLog {
   }
 
   /**
-   * Records a read unless the same person read the same case recently.
+   * Records a read, deduplicating recent reads by default.
    *
    * Only earlier application reads count for the dedupe: a subject row that
    * names the application (a cover sheet print) must not hide the next read.
@@ -49,23 +49,24 @@ class ProtectedAccessLog {
    * later read through another channel. An incoming attachment_list read still
    * deduplicates against every recent application read by the same account.
    */
-  public function record(ApplicationInterface $application, AccountInterface $account, string $channel): void {
+  public function record(ApplicationInterface $application, AccountInterface $account, string $channel, bool $deduplicate = TRUE): void {
     $now = $this->time->getRequestTime();
     $uid = (int) $account->id();
     $uuid = (string) $application->uuid();
-    $query = $this->database->select(self::TABLE, 'l')
-      ->fields('l', ['id'])
-      ->condition('uid', $uid)
-      ->condition('application_uuid', $uuid)
-      ->condition('subject_type', 'application')
-      ->condition('created', $now - self::DEDUPE_SECONDS, '>=')
-      ->range(0, 1);
-    if ($channel !== 'attachment_list') {
-      $query->condition('channel', 'attachment_list', '!=');
-    }
-    $recent = $query->execute()->fetchField();
-    if ($recent !== FALSE) {
-      return;
+    if ($deduplicate) {
+      $query = $this->database->select(self::TABLE, 'l')
+        ->fields('l', ['id'])
+        ->condition('uid', $uid)
+        ->condition('application_uuid', $uuid)
+        ->condition('subject_type', 'application')
+        ->condition('created', $now - self::DEDUPE_SECONDS, '>=')
+        ->range(0, 1);
+      if ($channel !== 'attachment_list') {
+        $query->condition('channel', 'attachment_list', '!=');
+      }
+      if ($query->execute()->fetchField() !== FALSE) {
+        return;
+      }
     }
     $this->database->insert(self::TABLE)
       ->fields([

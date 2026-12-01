@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Drupal\beantragt_application\Service;
 
+use Drupal\beantragt_application\Exception\ApplicationDataValidationException;
 use Drupal\beantragt_schema\Entity\FormSchemaInterface;
 use Drupal\beantragt_schema\Service\PublicFieldContract;
 use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
@@ -272,7 +273,7 @@ final class ApplicationDataEditValidator {
       if (!$is_visible) {
         if (!$has_value) {
           if (!$was_visible && array_key_exists($field_id, $original_data)) {
-            throw new UnprocessableEntityHttpException(sprintf('Hidden field "%s" cannot be removed.', $field_id));
+            throw $this->fieldRefusal($field, 'hidden', 'Hidden field "%s" cannot be removed.');
           }
           continue;
         }
@@ -280,7 +281,7 @@ final class ApplicationDataEditValidator {
               && array_key_exists($field_id, $original_data)
               && $this->stableJson($data[$field_id]) === $this->stableJson($original_data[$field_id]))
         ) {
-          throw new UnprocessableEntityHttpException(sprintf('Hidden field "%s" cannot be changed.', $field_id));
+          throw $this->fieldRefusal($field, 'hidden', 'Hidden field "%s" cannot be changed.');
         }
         continue;
       }
@@ -325,7 +326,7 @@ final class ApplicationDataEditValidator {
     $unchanged = $has_value === $stored
       && (!$has_value || $this->stableJson($data[$field_id]) === $this->stableJson($original_data[$field_id]));
     if (!$unchanged) {
-      throw new UnprocessableEntityHttpException(sprintf('File field "%s" cannot be changed by a data edit.', $field_id));
+      throw $this->fieldRefusal($field, 'read_only', 'File field "%s" cannot be changed by a data edit.');
     }
     if (!$was_visible) {
       $this->validateFieldValue($field, $has_value ? $data[$field_id] : NULL);
@@ -353,7 +354,7 @@ final class ApplicationDataEditValidator {
    * @param string|null $origin
    *   The application's origin.
    *
-   * @return list<array{id: string, fields: list<string>, members: list<string>, length: int}>
+   * @return list<array{id: ?string, fields: list<string>, members: list<string>, length: int}>
    *   Section id, its entry column ids, all its field ids and the stored
    *   number of entries (the length of its first column).
    */
@@ -389,7 +390,7 @@ final class ApplicationDataEditValidator {
       }
       if ($length !== NULL) {
         $sections[] = [
-          'id' => is_string($section['id'] ?? NULL) ? $section['id'] : '',
+          'id' => is_string($section['id'] ?? NULL) ? $section['id'] : NULL,
           'fields' => $ids,
           'members' => $members,
           'length' => $length,
@@ -414,7 +415,7 @@ final class ApplicationDataEditValidator {
    *   Normalized schema field.
    * @param array<string, mixed> $data
    *   Application data.
-   * @param array{id: string, fields: list<string>, members: list<string>, length: int}|null $section
+   * @param array{id: ?string, fields: list<string>, members: list<string>, length: int}|null $section
    *   The field's section with entries, or NULL.
    */
   private function sectionFieldIsVisible(array $field, array $data, ?array $section): bool {
@@ -433,7 +434,7 @@ final class ApplicationDataEditValidator {
   /**
    * Validates one repeatable section stored as entries.
    *
-   * @param string $section_id
+   * @param string|null $section_id
    *   Section id, for messages.
    * @param list<string> $field_ids
    *   Entry column ids of the section (stored as lists).
@@ -446,18 +447,24 @@ final class ApplicationDataEditValidator {
    * @param array<string, mixed> $original_data
    *   Existing stored application data.
    */
-  private function validateEntrySection(string $section_id, array $field_ids, int $length, array $fields, array $data, array $original_data): void {
+  private function validateEntrySection(?string $section_id, array $field_ids, int $length, array $fields, array $data, array $original_data): void {
     // Shape first: one value per entry, as many entries as stored.
     foreach ($field_ids as $field_id) {
       $value = $data[$field_id] ?? NULL;
       if (is_array($value) && array_is_list($value)) {
         if (count($value) !== $length) {
-          throw new UnprocessableEntityHttpException(sprintf('Section "%s" must keep %d entries; field "%s" has %d.', $section_id, $length, $field_id, count($value)));
+          throw new ApplicationDataValidationException(
+            sprintf('Section "%s" must keep %d entries; field "%s" has %d.', $section_id, $length, $field_id, count($value)),
+            $field_id, $section_id, NULL, 'length',
+          );
         }
         continue;
       }
       // A scalar or a missing value would collapse the stored entries.
-      throw new UnprocessableEntityHttpException(sprintf('Field "%s" of section "%s" must keep one value per entry.', $field_id, $section_id));
+      throw new ApplicationDataValidationException(
+        sprintf('Field "%s" of section "%s" must keep one value per entry.', $field_id, $section_id),
+        $field_id, $section_id, NULL, 'type',
+      );
     }
 
     for ($index = 0; $index < $length; $index++) {
@@ -467,8 +474,11 @@ final class ApplicationDataEditValidator {
         try {
           $this->validateEntryElement($fields[$field_id], $entry[$field_id], $stored_entry[$field_id], $entry, $stored_entry);
         }
-        catch (UnprocessableEntityHttpException $exception) {
-          throw new UnprocessableEntityHttpException(sprintf('Section "%s", entry %d: %s', $section_id, $index, $exception->getMessage()), $exception);
+        catch (ApplicationDataValidationException $exception) {
+          throw new ApplicationDataValidationException(
+            sprintf('Section "%s", entry %d: %s', $section_id, $index, $exception->getMessage()),
+            $field_id, $section_id, $index, $exception->reason, $exception,
+          );
         }
       }
     }
@@ -516,17 +526,16 @@ final class ApplicationDataEditValidator {
    *   Stored data as the entry sees it.
    */
   private function validateEntryElement(array $field, mixed $element, mixed $stored_element, array $entry, array $stored_entry): void {
-    $field_id = (string) ($field['id'] ?? '');
     if (!$this->fieldIsVisible($field, $entry)) {
       $was_visible = $this->fieldIsVisible($field, $stored_entry);
       if ($element === NULL) {
         if (!$was_visible && $stored_element !== NULL) {
-          throw new UnprocessableEntityHttpException(sprintf('Hidden field "%s" cannot be removed.', $field_id));
+          throw $this->fieldRefusal($field, 'hidden', 'Hidden field "%s" cannot be removed.');
         }
         return;
       }
       if ($was_visible || $stored_element === NULL || $this->stableJson($element) !== $this->stableJson($stored_element)) {
-        throw new UnprocessableEntityHttpException(sprintf('Hidden field "%s" cannot be changed.', $field_id));
+        throw $this->fieldRefusal($field, 'hidden', 'Hidden field "%s" cannot be changed.');
       }
       return;
     }
@@ -639,6 +648,7 @@ final class ApplicationDataEditValidator {
           throw new UnprocessableEntityHttpException('Application schema contains an invalid field id.');
         }
         $field['id'] = $field_id;
+        $field['sectionId'] = is_string($section['id'] ?? NULL) ? $section['id'] : NULL;
         $fields_by_id[$field_id] = $this->normalizeSchemaField($field);
       }
     }
@@ -965,7 +975,7 @@ final class ApplicationDataEditValidator {
         continue;
       }
       if (!array_key_exists($key, $data) || $this->stableJson($data[$key]) !== $this->stableJson($value)) {
-        throw new UnprocessableEntityHttpException(sprintf('Unknown stored field "%s" cannot be changed.', $key));
+        throw new ApplicationDataValidationException(sprintf('Unknown stored field "%s" cannot be changed.', $key), (string) $key, NULL, NULL, 'unknown');
       }
     }
 
@@ -974,7 +984,7 @@ final class ApplicationDataEditValidator {
         continue;
       }
       if (!array_key_exists($key, $original_data) || $this->stableJson($original_data[$key]) !== $this->stableJson($value)) {
-        throw new UnprocessableEntityHttpException(sprintf('Unknown submitted field "%s" is not allowed.', $key));
+        throw new ApplicationDataValidationException(sprintf('Unknown submitted field "%s" is not allowed.', $key), (string) $key, NULL, NULL, 'unknown');
       }
     }
   }
@@ -1031,54 +1041,53 @@ final class ApplicationDataEditValidator {
    *   Whether the value equals the stored element.
    */
   private function validateFieldValue(array $field, mixed $value, bool $unchanged = FALSE): void {
-    $field_id = (string) ($field['id'] ?? '');
     $type = is_string($field['type'] ?? NULL) ? (string) $field['type'] : 'text';
     $required = (bool) ($field['required'] ?? FALSE);
     $options = $this->fieldOptions($field);
 
     if ($this->fieldValueIsEmpty($value)) {
       if ($required) {
-        throw new UnprocessableEntityHttpException(sprintf('Required field "%s" is empty.', $field_id));
+        throw $this->fieldRefusal($field, 'required', 'Required field "%s" is empty.');
       }
       return;
     }
 
     if ($type === 'checkbox' && $required && $options === [] && $value !== TRUE) {
-      throw new UnprocessableEntityHttpException(sprintf('Required checkbox field "%s" must be checked.', $field_id));
+      throw $this->fieldRefusal($field, 'required', 'Required checkbox field "%s" must be checked.');
     }
 
     if ($options !== []) {
-      $this->validateOptionsValue($field_id, $type, $value, $options);
+      $this->validateOptionsValue($field, $type, $value, $options);
     }
 
     if (in_array($type, self::STRING_FIELD_TYPES, TRUE) && !is_string($value)) {
-      throw new UnprocessableEntityHttpException(sprintf('Field "%s" must be a string.', $field_id));
+      throw $this->fieldRefusal($field, 'type', 'Field "%s" must be a string.');
     }
 
     if ($type === 'checkbox' && $options === [] && !is_bool($value)) {
-      throw new UnprocessableEntityHttpException(sprintf('Field "%s" must be a boolean.', $field_id));
+      throw $this->fieldRefusal($field, 'type', 'Field "%s" must be a boolean.');
     }
 
     if ($type === 'address' && !$this->isValidAddressValue($value)) {
-      throw new UnprocessableEntityHttpException(sprintf('Field "%s" must be a structured address.', $field_id));
+      throw $this->fieldRefusal($field, 'type', 'Field "%s" must be a structured address.');
     }
 
     // Preserve comma and dot numeric values when another field is edited.
     // New values must satisfy the shared parser's unambiguous-number contract.
     if ($type === 'number' && ($unchanged ? !$this->isNumericValue($value) : (new FormValueParser())->parse(['type' => 'number'], $value)['issue'] !== NULL)) {
-      throw new UnprocessableEntityHttpException(sprintf('Field "%s" must be numeric.', $field_id));
+      throw $this->fieldRefusal($field, 'type', 'Field "%s" must be numeric.');
     }
 
     if ($type === 'email' && is_string($value) && !filter_var($value, FILTER_VALIDATE_EMAIL)) {
-      throw new UnprocessableEntityHttpException(sprintf('Field "%s" must be an email address.', $field_id));
+      throw $this->fieldRefusal($field, 'type', 'Field "%s" must be an email address.');
     }
 
     if ($type === 'date' && is_string($value) && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $value)) {
-      throw new UnprocessableEntityHttpException(sprintf('Field "%s" must be an ISO date.', $field_id));
+      throw $this->fieldRefusal($field, 'type', 'Field "%s" must be an ISO date.');
     }
 
     if (($field['format'] ?? NULL) === 'url' && is_string($value) && !$this->validUrlFormat($value)) {
-      throw new UnprocessableEntityHttpException(sprintf('Field "%s" must be a valid URL.', $field_id));
+      throw $this->fieldRefusal($field, 'type', 'Field "%s" must be a valid URL.');
     }
 
     $this->validateFieldRules($field, $value);
@@ -1184,8 +1193,8 @@ final class ApplicationDataEditValidator {
   /**
    * Validates select, radio, and checkbox-group values.
    *
-   * @param string $field_id
-   *   Field ID being validated.
+   * @param array<string, mixed> $field
+   *   Normalized schema field.
    * @param string $type
    *   Field type.
    * @param mixed $value
@@ -1193,21 +1202,21 @@ final class ApplicationDataEditValidator {
    * @param string[] $options
    *   Allowed option values.
    */
-  private function validateOptionsValue(string $field_id, string $type, mixed $value, array $options): void {
+  private function validateOptionsValue(array $field, string $type, mixed $value, array $options): void {
     if ($type === 'checkbox') {
       if (!is_array($value) || !array_is_list($value)) {
-        throw new UnprocessableEntityHttpException(sprintf('Field "%s" must be a list of options.', $field_id));
+        throw $this->fieldRefusal($field, 'type', 'Field "%s" must be a list of options.');
       }
       foreach ($value as $item) {
         if (!is_string($item) || !in_array($item, $options, TRUE)) {
-          throw new UnprocessableEntityHttpException(sprintf('Field "%s" contains an invalid option.', $field_id));
+          throw $this->fieldRefusal($field, 'option', 'Field "%s" contains an invalid option.');
         }
       }
       return;
     }
 
     if (($type === 'select' || $type === 'radio') && !in_array((string) $value, $options, TRUE)) {
-      throw new UnprocessableEntityHttpException(sprintf('Field "%s" contains an invalid option.', $field_id));
+      throw $this->fieldRefusal($field, 'option', 'Field "%s" contains an invalid option.');
     }
   }
 
@@ -1225,19 +1234,18 @@ final class ApplicationDataEditValidator {
       return;
     }
 
-    $field_id = (string) ($field['id'] ?? '');
     if (is_string($value)) {
       $trimmed = trim($value);
       if (isset($validation['minLength']) && is_numeric($validation['minLength']) && mb_strlen($trimmed) < (int) $validation['minLength']) {
-        throw new UnprocessableEntityHttpException(sprintf('Field "%s" is too short.', $field_id));
+        throw $this->fieldRefusal($field, 'length', 'Field "%s" is too short.');
       }
       if (isset($validation['maxLength']) && is_numeric($validation['maxLength']) && mb_strlen($trimmed) > (int) $validation['maxLength']) {
-        throw new UnprocessableEntityHttpException(sprintf('Field "%s" is too long.', $field_id));
+        throw $this->fieldRefusal($field, 'length', 'Field "%s" is too long.');
       }
       if (isset($validation['pattern']) && is_string($validation['pattern'])) {
         $pattern = trim($validation['pattern']);
         if ($pattern !== '' && $this->matchValidationPattern($pattern, $trimmed) !== TRUE) {
-          throw new UnprocessableEntityHttpException(sprintf('Field "%s" does not match the required pattern.', $field_id));
+          throw $this->fieldRefusal($field, 'pattern', 'Field "%s" does not match the required pattern.');
         }
       }
     }
@@ -1245,16 +1253,16 @@ final class ApplicationDataEditValidator {
     if ($this->isNumericValue($value)) {
       $number = is_int($value) || is_float($value) ? (float) $value : (float) str_replace(',', '.', (string) $value);
       if (isset($validation['min']) && is_numeric($validation['min']) && $number < (float) $validation['min']) {
-        throw new UnprocessableEntityHttpException(sprintf('Field "%s" is below the minimum.', $field_id));
+        throw $this->fieldRefusal($field, 'min', 'Field "%s" is below the minimum.');
       }
       if (isset($validation['max']) && is_numeric($validation['max']) && $number > (float) $validation['max']) {
-        throw new UnprocessableEntityHttpException(sprintf('Field "%s" is above the maximum.', $field_id));
+        throw $this->fieldRefusal($field, 'max', 'Field "%s" is above the maximum.');
       }
       if (isset($validation['step']) && is_numeric($validation['step']) && (float) $validation['step'] > 0.0) {
         $base = isset($validation['min']) && is_numeric($validation['min']) ? (float) $validation['min'] : 0.0;
         $remainder = abs(($number - $base) / (float) $validation['step']);
         if (abs($remainder - round($remainder)) > 0.0000001) {
-          throw new UnprocessableEntityHttpException(sprintf('Field "%s" does not match the required step.', $field_id));
+          throw $this->fieldRefusal($field, 'step', 'Field "%s" does not match the required step.');
         }
       }
     }
@@ -1348,6 +1356,21 @@ final class ApplicationDataEditValidator {
     }
 
     return TRUE;
+  }
+
+  /**
+   * Builds a field refusal with its existing legacy message.
+   *
+   * @param array<string, mixed> $field
+   *   Normalized schema field.
+   * @param string $reason
+   *   Machine-readable refusal reason.
+   * @param string $message
+   *   Legacy message template with a placeholder for the field ID.
+   */
+  private function fieldRefusal(array $field, string $reason, string $message): ApplicationDataValidationException {
+    $id = (string) $field['id'];
+    return new ApplicationDataValidationException(sprintf($message, $id), $id, $field['sectionId'], NULL, $reason);
   }
 
   /**

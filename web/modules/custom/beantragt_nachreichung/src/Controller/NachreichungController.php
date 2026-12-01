@@ -38,6 +38,8 @@ final class NachreichungController implements ContainerInjectionInterface {
    */
   public const PRINT_LIMIT = 10;
   public const PRINT_WINDOW = 3600;
+  private const WRITE_LIMIT = 60;
+  private const WRITE_WINDOW = 60;
   private const MAX_BODY_BYTES = 4096;
 
   /**
@@ -98,12 +100,7 @@ final class NachreichungController implements ContainerInjectionInterface {
       if ($data !== []) {
         throw new NachreichungException('nachreichung.input_invalid', 400);
       }
-      $event = 'beantragt_nachreichung.cover_print';
-      $identifier = 'uid:' . $this->account->id();
-      if (!$this->flood->isAllowed($event, self::PRINT_LIMIT, self::PRINT_WINDOW, $identifier)) {
-        throw new NachreichungException('nachreichung.rate_limited', 429, [], self::PRINT_WINDOW);
-      }
-      $this->flood->register($event, self::PRINT_WINDOW, $identifier);
+      $this->throttle('cover_print', self::PRINT_LIMIT, self::PRINT_WINDOW);
       $printed = $this->print->print($application, $this->account);
       $response = new Response($printed['pdf'], 200, [
         'Content-Type' => 'application/pdf',
@@ -132,6 +129,7 @@ final class NachreichungController implements ContainerInjectionInterface {
       if (array_keys($data) !== ['reason'] || !is_string($data['reason'])) {
         throw new NachreichungException('nachreichung.input_invalid', 400);
       }
+      $this->throttle('write', self::WRITE_LIMIT, self::WRITE_WINDOW);
       $this->print->revoke($application, $cover, $data['reason'], $this->account);
       return $this->card->build($application, $this->account);
     });
@@ -146,7 +144,9 @@ final class NachreichungController implements ContainerInjectionInterface {
       if (!$application->access('update', $this->account)) {
         throw new NachreichungException('nachreichung.access_denied', 403);
       }
-      $this->entriesService()->extendDeadline($application, $nachforderung, $this->body($request), $this->account);
+      $data = $this->body($request);
+      $this->throttle('write', self::WRITE_LIMIT, self::WRITE_WINDOW);
+      $this->entriesService()->extendDeadline($application, $nachforderung, $data, $this->account);
       return $this->auditedCard($application);
     });
   }
@@ -157,7 +157,8 @@ final class NachreichungController implements ContainerInjectionInterface {
   public function remove(Request $request, ApplicationInterface $application, string $entry): Response {
     return $this->handle(function () use ($request, $application, $entry): array {
       $this->noQuery($request);
-      $this->body($request);
+      $this->body($request, empty_only: TRUE);
+      $this->throttle('write', self::WRITE_LIMIT, self::WRITE_WINDOW);
       $this->entriesService()->revert($application, $entry, 'remove', $this->account);
       return $this->auditedCard($application);
     });
@@ -169,10 +170,23 @@ final class NachreichungController implements ContainerInjectionInterface {
   public function reassign(Request $request, ApplicationInterface $application, string $entry): Response {
     return $this->handle(function () use ($request, $application, $entry): array {
       $this->noQuery($request);
-      $this->body($request);
+      $this->body($request, empty_only: TRUE);
+      $this->throttle('write', self::WRITE_LIMIT, self::WRITE_WINDOW);
       $this->entriesService()->revert($application, $entry, 'reassign', $this->account);
       return $this->auditedCard($application);
     });
+  }
+
+  /**
+   * Counts an attempt for the current account.
+   */
+  private function throttle(string $operation, int $limit, int $window): void {
+    $event = 'beantragt_nachreichung.' . $operation;
+    $identifier = 'uid:' . $this->account->id();
+    if (!$this->flood->isAllowed($event, $limit, $window, $identifier)) {
+      throw new NachreichungException('nachreichung.rate_limited', 429, [], $window);
+    }
+    $this->flood->register($event, $window, $identifier);
   }
 
   /**
@@ -235,24 +249,34 @@ final class NachreichungController implements ContainerInjectionInterface {
   }
 
   /**
-   * Reads an optional {"data": {...}} body.
+   * Reads the JSON envelope, or only an empty body or object for entry actions.
    *
    * @return array<string, mixed>
    *   The data object, [] for an empty body.
    */
-  private function body(Request $request): array {
+  private function body(Request $request, bool $empty_only = FALSE): array {
     $raw = (string) $request->getContent();
     if (strlen($raw) > self::MAX_BODY_BYTES) {
       throw new NachreichungException('nachreichung.input_invalid', 413);
     }
-    if (trim($raw) === '') {
+    if ($raw === '') {
       return [];
     }
+    $content_type = strtolower(trim(explode(';', $request->headers->get('Content-Type', ''), 2)[0]));
+    if ($content_type !== 'application/json') {
+      throw new NachreichungException('nachreichung.input_invalid', 400);
+    }
     try {
-      $decoded = json_decode($raw, TRUE, 8, JSON_THROW_ON_ERROR);
+      $decoded = json_decode($raw, !$empty_only, 8, JSON_THROW_ON_ERROR);
     }
     catch (\JsonException) {
       throw new NachreichungException('nachreichung.input_invalid', 400);
+    }
+    if ($empty_only) {
+      if (!$decoded instanceof \stdClass || (array) $decoded !== []) {
+        throw new NachreichungException('nachreichung.input_invalid', 400);
+      }
+      return [];
     }
     if (!is_array($decoded) || array_keys($decoded) !== ['data'] || !is_array($decoded['data']) || ($decoded['data'] !== [] && array_is_list($decoded['data']))) {
       throw new NachreichungException('nachreichung.input_invalid', 400);

@@ -114,3 +114,63 @@ beantragt_comment.api_v1_application_comment_attachments_create:
     _auth:
       - basic_auth
       - cookie
+
+beantragt_comment.staff_messages_list:
+  path: '/api/v1/staff/applications/{application_uuid}/messages'
+  defaults:
+    _controller: '\Drupal\beantragt_comment\Controller\StaffApplicationMessageController::messages'
+    _format: json
+  requirements:
+    _beantragt_staff_api: 'TRUE'
+    _permission: 'view application_comment entities'
+    application_uuid: '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'
+  methods: [GET]
+  options:
+    _auth: [cookie]
+    no_cache: 'TRUE'
+
+beantragt_comment.staff_messages_create:
+  path: '/api/v1/staff/applications/{application_uuid}/messages'
+  defaults:
+    _controller: '\Drupal\beantragt_comment\Controller\StaffApplicationMessageController::createMessage'
+    _format: json
+  requirements:
+    _beantragt_staff_api: 'TRUE'
+    _csrf_request_header_token: 'TRUE'
+    _permission: 'create application_comment entities'
+    application_uuid: '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'
+  methods: [POST]
+  options:
+    _auth: [cookie]
+    no_cache: 'TRUE'
+
+beantragt_comment.staff_message_attachments_create:
+  path: '/api/v1/staff/applications/{application_uuid}/message-attachments'
+  defaults:
+    _controller: '\Drupal\beantragt_comment\Controller\StaffApplicationMessageController::upload'
+    _format: json
+  requirements:
+    _beantragt_staff_api: 'TRUE'
+    _csrf_request_header_token: 'TRUE'
+    _permission: 'create application_comment entities'
+    application_uuid: '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'
+  methods: [POST]
+  options:
+    _auth: [cookie]
+    _staff_api_upload: true
+    no_cache: 'TRUE'
+
+beantragt_comment.staff_message_attachment_file:
+  path: '/api/v1/staff/applications/{application_uuid}/messages/{message_uuid}/attachments/{file_uuid}/file'
+  defaults:
+    _controller: '\Drupal\beantragt_comment\Controller\StaffApplicationMessageController::download'
+  requirements:
+    _beantragt_staff_api: 'TRUE'
+    _permission: 'view application_comment entities'
+    application_uuid: '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'
+    message_uuid: '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'
+    file_uuid: '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'
+  methods: [GET]
+  options:
+    _auth: [cookie]
+    no_cache: 'TRUE'

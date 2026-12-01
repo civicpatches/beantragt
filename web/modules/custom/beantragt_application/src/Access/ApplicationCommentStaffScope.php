@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Drupal\beantragt_application\Access;
 
 use Drupal\beantragt_application\Entity\ApplicationInterface;
+use Drupal\beantragt_roles_api\BeantragtRoles;
+use Drupal\Core\Access\AccessResult;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\group\Entity\GroupInterface;
@@ -48,6 +50,30 @@ class ApplicationCommentStaffScope {
     }
     $jurisdiction = ApplicationCaseScope::recordedParentJurisdiction($application, $group, $this->entityTypeManager);
     return $jurisdiction instanceof GroupInterface && $this->accountHasGroupAdminRole($jurisdiction, $account);
+  }
+
+  /**
+   * Requires staff comment scope and case view for internal notes.
+   */
+  public function canReadInternalComment(AccountInterface $account, ApplicationInterface $application): AccessResult {
+    // Case view also has an applicant path (UID or verified mailbox).
+    // Require the corresponding staff permission as well as staff scope.
+    $staff_view_permission = $application->isPublished()
+      ? 'view published application entities'
+      : 'view unpublished application entities';
+    $scope = AccessResult::allowedIf(((int) $account->id() === 1 || BeantragtRoles::isStaffAccount($account))
+      && ($account->hasPermission('administer application entities') || $account->hasPermission($staff_view_permission))
+      && $this->allows($application, $account))
+      ->cachePerUser()->cachePerPermissions()
+      ->addCacheContexts(['user.roles'])
+      ->addCacheTags(ApplicationCaseScope::cacheTags($account))
+      ->addCacheableDependency($application);
+    if (!$scope->isAllowed()) {
+      return AccessResult::forbidden()->addCacheableDependency($scope);
+    }
+    $view = $application->access('view', $account, TRUE);
+    $result = $view->isAllowed() ? AccessResult::allowed() : AccessResult::forbidden();
+    return $result->addCacheableDependency($scope)->addCacheableDependency($view);
   }
 
   /**

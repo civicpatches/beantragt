@@ -12,6 +12,7 @@ use Drupal\beantragt_application\Service\ProtectedDataGate;
 use Drupal\beantragt_delivery\Service\DeliveryLogRepository;
 use Drupal\beantragt_schema\Entity\FormSchemaInterface;
 use Drupal\Core\Access\CsrfRequestHeaderAccessCheck;
+use Drupal\Core\Entity\RevisionableStorageInterface;
 use Drupal\Core\Session\AnonymousUserSession;
 use Drupal\group\Entity\GroupInterface;
 use Drupal\group\Entity\GroupMembership;
@@ -392,6 +393,79 @@ final class FachadministrationReachKernelTest extends GroupKernelTestBase {
     $this->assertSame(200, $response->getStatusCode(), (string) $response->getContent());
     $response = $this->correct($this->applications['b1'], $editor);
     $this->assertSame(403, $response->getStatusCode(), (string) $response->getContent());
+  }
+
+  /**
+   * Archiving a form keeps data correction scoped to the case.
+   */
+  public function testCaseWorkerCorrectionAfterFormArchive(): void {
+    $application = $this->applications['a1'];
+    $path = '/api/admin/applications/' . $application->id() . '/data';
+    $form = $this->archiveForm($application);
+    $this->assertFalse($form->access('view', $this->editor));
+
+    $detail = $this->send('GET', $path, $this->editor);
+    $this->assertSame(200, $detail->getStatusCode());
+    $this->assertTrue(json_decode((string) $detail->getContent(), TRUE)['meta']['can_edit_data']);
+    $response = $this->correct($application, $this->editor);
+    $this->assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+    $saved = $this->entityTypeManager()->getStorage('application')->loadUnchanged($application->id());
+    assert($saved instanceof ApplicationInterface);
+    $this->assertSame(['message' => 'Updated count'], json_decode($saved->getData(), TRUE));
+
+    $outsider = $this->createPersona('reach_outside_editor', 'case_worker');
+    $office = $this->applications['a2']->get('field_organisation')->entity;
+    assert($office instanceof GroupInterface);
+    $office->addMember($outsider, ['group_roles' => ['org-admin']]);
+    $this->assertSame(403, $this->send('GET', $path, $outsider)->getStatusCode());
+    // The GET route denies access before it can return the edit capability.
+    $switcher = $this->container->get('account_switcher');
+    $switcher->switchTo($outsider);
+    try {
+      $detail = ApplicationDataController::create($this->container)->view($saved);
+      $this->assertFalse(json_decode((string) $detail->getContent(), TRUE)['meta']['can_edit_data']);
+    }
+    finally {
+      $switcher->switchBack();
+    }
+    $this->assertSame(403, $this->correct($saved, $outsider)->getStatusCode());
+    $this->assertSame($saved->getRevisionId(), $this->entityTypeManager()->getStorage('application')->loadUnchanged($application->id())->getRevisionId());
+  }
+
+  /**
+   * A missing pin blocks correction even if a current form still exists.
+   */
+  public function testCaseWorkerCorrectionWithMissingSubmittedRevision(): void {
+    $application = $this->applications['a1'];
+    $this->archiveForm($application);
+    $storage = $this->entityTypeManager()->getStorage('form_schema');
+    assert($storage instanceof RevisionableStorageInterface);
+    $storage->deleteRevision((int) $application->get('field_schema_revision_id')->value);
+
+    $detail = $this->send('GET', '/api/admin/applications/' . $application->id() . '/data', $this->editor);
+    $this->assertSame(200, $detail->getStatusCode());
+    $meta = json_decode((string) $detail->getContent(), TRUE)['meta'];
+    $this->assertFalse($meta['can_edit_data']);
+    $this->assertSame('schema', $meta['edit_data_blocked_reason']);
+    $response = $this->correct($application, $this->editor);
+    $this->assertSame(422, $response->getStatusCode(), (string) $response->getContent());
+    $this->assertSame($application->getRevisionId(), $this->entityTypeManager()->getStorage('application')->loadUnchanged($application->id())->getRevisionId());
+  }
+
+  /**
+   * Archives the current form and leaves the submitted revision pinned.
+   */
+  private function archiveForm(ApplicationInterface $application): FormSchemaInterface {
+    $form = $application->get('field_schema')->entity;
+    assert($form instanceof FormSchemaInterface);
+    $pin = (int) $application->get('field_schema_revision_id')->value;
+    $this->assertSame((int) $form->getRevisionId(), $pin);
+    $form->set('field_workflow_status', 'archived');
+    $form->setUnpublished();
+    $this->saveUnderScopeBypass($form);
+    $this->assertNotSame($pin, (int) $form->getRevisionId());
+    $this->assertSame($application->getSchemaVersion(), $form->getVersion());
+    return $form;
   }
 
   /**

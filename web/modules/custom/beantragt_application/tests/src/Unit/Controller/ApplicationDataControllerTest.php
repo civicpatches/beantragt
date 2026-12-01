@@ -2230,6 +2230,7 @@ final class ApplicationDataControllerTest extends UnitTestCase {
     $schema_entity->method('id')->willReturn($id);
     $schema_entity->method('uuid')->willReturn($uuid);
     $schema_entity->method('label')->willReturn($label);
+    $schema_entity->method('access')->willReturnCallback(static fn (string $operation): bool => $operation === 'view');
     $schema_entity->method('getSchema')
       ->willReturn(json_encode($schema, JSON_THROW_ON_ERROR));
     $schema_entity->method('getWorkflowDefinition')->willReturn($workflow_definition);

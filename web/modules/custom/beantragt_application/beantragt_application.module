@@ -44,6 +44,13 @@ function beantragt_application_query_beantragt_application_message_candidates_al
 }
 
 /**
+ * Implements hook_query_TAG_alter() for a case already locked by staff v1.
+ */
+function beantragt_application_query_beantragt_application_locked_visibility_alter(SelectInterface $query): void {
+  $query->forUpdate();
+}
+
+/**
  * Implements hook_group_relationship_insert().
  */
 function beantragt_application_group_relationship_insert(GroupRelationshipInterface $relationship): void {
@@ -445,6 +452,9 @@ function beantragt_application_entity_field_access(
     && $field_definition->getName() === 'field_analysis_metadata') {
     return AccessResult::forbidden('Attachment analysis metadata requires the dedicated API.');
   }
+  if ($field_definition->getTargetEntityTypeId() === 'application' && $field_definition->getName() === 'revision_sso_context') {
+    return AccessResult::forbidden('SSO details are internal revision metadata.');
+  }
   if ($field_definition->getTargetEntityTypeId() === 'application' && $field_definition->getName() === 'revision_log_message') {
     if ($operation === 'edit') {
       return AccessResult::forbidden('Revision action metadata is server-managed.');
@@ -728,7 +738,7 @@ function beantragt_application_jsonapi_entity_field_filter_access(FieldDefinitio
   if ($field_name === 'field_public_status_token_hash') {
     return AccessResult::forbidden('Application public status token hashes are internal.');
   }
-  if ($field_name === 'revision_log_message') {
+  if (in_array($field_name, ['revision_log_message', 'revision_sso_context'], TRUE)) {
     return AccessResult::forbidden('Application revision logs cannot be filtered or sorted.');
   }
   $staff_scope = $account->hasPermission('administer application entities')
@@ -927,7 +937,7 @@ function beantragt_application_application_predelete(ApplicationInterface $appli
  */
 #[\Drupal\Core\Hook\Attribute\LegacyHook]
 function beantragt_application_entity_presave(EntityInterface $entity): void {
-  (new RevisionHooks())->entityPresave($entity);
+  (new RevisionHooks(\Drupal::requestStack(), \Drupal::service('beantragt_application.staff_revision_sign_in')))->entityPresave($entity);
 }
 
 /**

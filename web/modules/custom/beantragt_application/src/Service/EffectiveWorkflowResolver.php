@@ -176,6 +176,35 @@ class EffectiveWorkflowResolver {
   }
 
   /**
+   * Projects the input rules enforced for a transition.
+   *
+   * @return list<array{code: string, datatype: string, required: bool, allowedValues?: string[]}>
+   *   Defined attribute rules without internal workflow metadata.
+   */
+  public function transitionAttributeRules(ApplicationInterface $application, WorkflowStatusInterface $from_status, WorkflowStatusInterface $to_status): array {
+    $rules = [];
+    foreach ($this->transitionAttributes($application, $from_status, $to_status) as $definition) {
+      $datatype = match ($definition['datatype']) {
+        'number', 'singlevaluelist', 'multivaluelist', 'imagelist', 'text', 'datetime' => $definition['datatype'],
+        default => 'string',
+      };
+      $rule = [
+        'code' => $definition['code'],
+        'datatype' => $datatype,
+        'required' => $definition['required'],
+      ];
+      if (in_array($datatype, ['singlevaluelist', 'multivaluelist'], TRUE)) {
+        $values = $this->allowedOptionKeys($definition);
+        if ($values !== []) {
+          $rule['allowedValues'] = $values;
+        }
+      }
+      $rules[] = $rule;
+    }
+    return $rules;
+  }
+
+  /**
    * Validates submitted transition attributes.
    *
    * @param array<int, array<string, mixed>> $definitions
@@ -187,6 +216,21 @@ class EffectiveWorkflowResolver {
    *   Human-readable validation messages.
    */
   public function validateTransitionAttributes(array $definitions, array $values): array {
+    return array_values($this->transitionAttributeViolations($definitions, $values));
+  }
+
+  /**
+   * Validates submitted transition attributes and identifies each invalid code.
+   *
+   * @param array<int, array<string, mixed>> $definitions
+   *   Attribute definitions for the transition.
+   * @param array<array-key, mixed> $values
+   *   Submitted values keyed by attribute code.
+   *
+   * @return array<array-key, string>
+   *   Human-readable validation messages keyed by offending attribute code.
+   */
+  public function transitionAttributeViolations(array $definitions, array $values): array {
     $errors = [];
     $definitions_by_code = [];
     foreach ($definitions as $definition) {
@@ -199,7 +243,7 @@ class EffectiveWorkflowResolver {
 
     foreach ($values as $code => $_value) {
       if (!isset($definitions_by_code[$code])) {
-        $errors[] = sprintf('Workflow attribute "%s" is not allowed for this transition.', $code);
+        $errors[$code] = sprintf('Workflow attribute "%s" is not allowed for this transition.', $code);
       }
     }
 
@@ -210,7 +254,7 @@ class EffectiveWorkflowResolver {
 
       $value = $values[$code] ?? NULL;
       if (($definition['required'] ?? FALSE) === TRUE && $this->emptyValue($value)) {
-        $errors[] = sprintf('Workflow attribute "%s" is required.', $code);
+        $errors[$code] = sprintf('Workflow attribute "%s" is required.', $code);
         continue;
       }
       if ($this->emptyValue($value)) {
@@ -221,28 +265,28 @@ class EffectiveWorkflowResolver {
       switch ($datatype) {
         case 'number':
           if (!is_int($value) && !is_float($value) && !(is_string($value) && is_numeric($value))) {
-            $errors[] = sprintf('Workflow attribute "%s" must be numeric.', $code);
+            $errors[$code] = sprintf('Workflow attribute "%s" must be numeric.', $code);
           }
           break;
 
         case 'singlevaluelist':
           if (!is_scalar($value)) {
-            $errors[] = sprintf('Workflow attribute "%s" must be a single value.', $code);
+            $errors[$code] = sprintf('Workflow attribute "%s" must be a single value.', $code);
             break;
           }
           if ($allowed_options !== [] && !in_array((string) $value, $allowed_options, TRUE)) {
-            $errors[] = sprintf('Workflow attribute "%s" contains an invalid option.', $code);
+            $errors[$code] = sprintf('Workflow attribute "%s" contains an invalid option.', $code);
           }
           break;
 
         case 'multivaluelist':
           if (!is_array($value)) {
-            $errors[] = sprintf('Workflow attribute "%s" must be a list.', $code);
+            $errors[$code] = sprintf('Workflow attribute "%s" must be a list.', $code);
             break;
           }
           foreach ($value as $item) {
             if (!is_scalar($item) || ($allowed_options !== [] && !in_array((string) $item, $allowed_options, TRUE))) {
-              $errors[] = sprintf('Workflow attribute "%s" contains an invalid option.', $code);
+              $errors[$code] = sprintf('Workflow attribute "%s" contains an invalid option.', $code);
               break;
             }
           }
@@ -250,7 +294,7 @@ class EffectiveWorkflowResolver {
 
         case 'imagelist':
           if (!is_array($value)) {
-            $errors[] = sprintf('Workflow attribute "%s" must be a file list.', $code);
+            $errors[$code] = sprintf('Workflow attribute "%s" must be a file list.', $code);
           }
           break;
 
@@ -259,7 +303,7 @@ class EffectiveWorkflowResolver {
         case 'datetime':
         default:
           if (!is_scalar($value)) {
-            $errors[] = sprintf('Workflow attribute "%s" must be a scalar value.', $code);
+            $errors[$code] = sprintf('Workflow attribute "%s" must be a scalar value.', $code);
           }
           break;
       }

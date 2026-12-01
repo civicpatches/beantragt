@@ -10,7 +10,7 @@ use Symfony\Component\EventDispatcher\EventDispatcher;
 use Drupal\Core\Access\CsrfTokenGenerator;
 use Drupal\beantragt_docgen\Controller\DocgenCaseController;
 use Psr\Log\NullLogger;
-use Drupal\Core\Flood\FloodInterface;
+use Drupal\Core\Flood\MemoryBackend;
 use Symfony\Component\HttpFoundation\Request;
 use Drupal\beantragt_application\Service\ConfirmedApplicationMailbox;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
@@ -50,6 +50,8 @@ use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\MockObject\MockObject;
 use Symfony\Component\DependencyInjection\Reference;
+use Symfony\Component\HttpFoundation\Session\Session;
+use Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage;
 
 /**
  * Two decision documents on one application: one closes, one does not.
@@ -503,10 +505,11 @@ final class DocumentReleaseKernelTest extends GroupKernelTestBase {
     // the real changer) as a system change, since a colleague resumes.
     $calls = [];
     $this->statusChanger->expects(self::exactly(2))->method('caseSystemResponded')
-      ->willReturnCallback(static function (ApplicationInterface $application, ?string $outcome, bool $by_person, array $follow_up, string $source) use (&$calls): bool {
+      ->willReturnCallback(static function (ApplicationInterface $application, ?string $outcome, bool $by_person, array $follow_up, string $source, ?array $sign_in) use (&$calls): bool {
         $calls[] = $by_person;
         self::assertSame('approved', $outcome);
         self::assertSame('docgen', $source);
+        self::assertSame($by_person ? NULL : [['authenticationMethod' => 'code'], []], $sign_in);
         return TRUE;
       });
 
@@ -534,8 +537,28 @@ final class DocumentReleaseKernelTest extends GroupKernelTestBase {
 
     // Another person with the release permission finishes it, without a
     // view of their own: the decision stays with the first person.
+    $this->createRole([], 'case_worker');
     $colleague = $this->createUser();
-    $result = $service->resumeRelease($this->application, [$approval], $colleague);
+    $colleague->addRole('case_worker')->save();
+    $request = Request::create('/docgen/release', 'POST');
+    $session = new Session(new MockArraySessionStorage());
+    $session->replace([
+      'uid' => $colleague->id(),
+      'beantragt_passwordless.last_login' => ['uid' => $colleague->id(), 'method' => 'code'],
+    ]);
+    $cookie = $this->container->get('session_configuration')->getOptions($request)['name'];
+    $request->cookies->set($cookie, $session->getId());
+    $request->setSession($session);
+    $stack = $this->container->get('request_stack');
+    $stack->push($request);
+    $this->setCurrentUser($colleague);
+    try {
+      $result = $service->resumeRelease($this->application, [$approval], $colleague);
+    }
+    finally {
+      $stack->pop();
+      $this->setCurrentUser($releaser);
+    }
     self::assertSame('released', $result['documents'][0]['state']);
     self::assertSame($releaser->getDisplayName(), $result['documents'][0]['releasedBy']);
     self::assertCount(1, $this->responses->list(1, TRUE), 'The resume provided a second time.');
@@ -570,7 +593,7 @@ final class DocumentReleaseKernelTest extends GroupKernelTestBase {
     $csrf->method('validate')->willReturn(TRUE);
     $controller = new DocgenCaseController(
       $scope, $account, $csrf, new NullLogger(), $service,
-      $this->createMock(FloodInterface::class),
+      new MemoryBackend($this->container->get('request_stack')),
     );
     $request = Request::create(
       '/api/admin/applications/1/docgen/release', 'POST', [], [], [],

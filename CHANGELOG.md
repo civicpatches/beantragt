@@ -2,13 +2,42 @@
 
 Changes of the open edition. Earlier releases were not published.
 
-## 0.10.0 (2026-11-30)
+## 0.11.0 (2026-12-01)
+
+### Features
+
+* **api:** add author role and stored filename to staff messages
+* **api:** add idempotency keys for creating staff requests
+* **api:** add staff assignment and delegation
+* **api:** add staff data corrections and their history
+* **api:** add staff messages, internal notes and message attachments
+* **api:** add staff status transitions, rollback, repair and deadline
+* **api:** add the shared staff access gate with a fixed error order
+* **api:** add the staff version token checked under the save lock
+* **api:** extend the staff detail and add the workflow read
+* **api:** filter and sort the staff list by deadline
+* **api:** include the version token in staff list rows
+* **api:** mark fallback reference numbers in staff responses
+* **api:** return assignment picker data and notification receipts
+* **audit:** record how staff signed in for each case change
 
 ### Bug Fixes
 
-* send backup alerts when dump validation fails
+* **api:** allow staff data corrections when the case form is archived
+* **api:** build the staff access check without the user module service
+* **api:** enforce staff write limits in Drupal instead of only in the proxy
+* **api:** name the refused field in staff data corrections
+* **security:** keep internal notes and their files staff-only
+
+## 0.10.0 (2026-11-30)
+
+Maintenance release without changes to this component.
 
 ## 0.9.0 (2026-11-29)
+
+### Features
+
+* **api:** publish form conditions across sections, validation patterns and effective file limits
 
 ### Bug Fixes
 
@@ -16,22 +45,26 @@ Changes of the open edition. Earlier releases were not published.
 
 ## 0.8.0 (2026-11-26)
 
+### Features
+
+* **sso:** correlate SAML callbacks
+
 ### Bug Fixes
 
-* align BundID preflight with Nuxt runtime flags
 * report insufficient SSO assurance in browser redirects
 * restrict legacy delivery to submission attachments
 * **security:** block Drupal installer and maintenance scripts in nginx
 * **security:** update Drupal core to 11.4.14 for SA-CORE-2026-019
 * **security:** update Symfony to 7.4.24
+* **sso:** harden SAML login starts
 * **sso:** remove production mock and return error codes
 * **sso:** restrict insufficient assurance to ranked levels
-* validate BundID production proxy configuration
 
 ### Documentation
 
 * **selfhost:** describe BundID through the UI pass-through
 * **selfhost:** point the BundID note to the paragraph above
+* **selfhost:** publish only the user interface and name the BundID exception
 
 ## 0.7.3 (2026-11-24)
 

@@ -148,7 +148,7 @@ final class SsoLoginService {
           $auth->getAttributesWithFriendlyName(),
       );
 
-    $this->storeLastLogin($session, $provider_id, $user);
+    $this->storeLastLogin($session, $provider_id, $provider, $user);
     return $user;
   }
 
@@ -180,7 +180,7 @@ final class SsoLoginService {
     }
 
     $user = $this->identityLinker->authenticate($provider_id, $provider, $name_id, $attributes, $attributes);
-    $this->storeLastLogin($session, $provider_id, $user);
+    $this->storeLastLogin($session, $provider_id, $provider, $user);
     $this->logger->notice('SSO mock login executed for @provider.', ['@provider' => $provider_id]);
     return $user;
   }
@@ -242,12 +242,17 @@ final class SsoLoginService {
    *   Request session.
    * @param string $provider_id
    *   Provider machine name.
+   * @param array<string, mixed> $provider
+   *   The provider configuration used to authenticate the user.
    * @param array<string, mixed> $user
    *   Authenticated user payload.
    */
-  private function storeLastLogin(SessionInterface $session, string $provider_id, array $user): void {
+  private function storeLastLogin(SessionInterface $session, string $provider_id, array $provider, array $user): void {
+    $session->remove('beantragt_passwordless.last_login');
     $session->set('beantragt_sso.last_login', [
+      'method' => 'sso',
       'provider' => $provider_id,
+      'label' => $provider['label'] ?? NULL,
       'uid' => $user['uid'],
       'assurance_level' => $user['assurance_level'] ?? NULL,
       'time' => time(),

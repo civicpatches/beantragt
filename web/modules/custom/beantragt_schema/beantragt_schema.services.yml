@@ -12,6 +12,11 @@ services:
     tags:
       - { name: event_subscriber }
 
+  beantragt_schema.jsonapi_resource_type_subscriber:
+    class: Drupal\beantragt_schema\EventSubscriber\JsonApiResourceTypeSubscriber
+    tags:
+      - { name: event_subscriber }
+
   beantragt_schema.jsonapi_create_subscriber:
     class: Drupal\beantragt_schema\EventSubscriber\WorkspaceCreateSubscriber
     arguments: ['@entity_type.manager', '@beantragt_schema.workspace_scope', '@current_user']

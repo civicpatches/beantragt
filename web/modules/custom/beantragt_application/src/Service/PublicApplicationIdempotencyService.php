@@ -16,8 +16,7 @@ use Symfony\Component\HttpFoundation\Response;
  */
 final class PublicApplicationIdempotencyService {
 
-  private const IDEMPOTENCY_TTL = 900;
-  private const IDEMPOTENCY_KEY_PATTERN = '/^[A-Za-z0-9._:-]{32,128}$/';
+  public const IDEMPOTENCY_KEY_PATTERN = '/\A[A-Za-z0-9._:-]{32,128}\z/';
   private const IDEMPOTENCY_TOKEN_MARKER = '__beantragt_encrypted_idempotency_status_token';
   private const IDEMPOTENCY_TOKEN_CIPHER = 'aes-256-gcm';
 
@@ -66,7 +65,7 @@ final class PublicApplicationIdempotencyService {
     }
 
     try {
-      $payload_hash = $this->canonicalPayloadHash($body);
+      $payload_hash = ApplicationIdempotency::hashBody($body);
     }
     catch (\JsonException) {
       return [
@@ -214,7 +213,7 @@ final class PublicApplicationIdempotencyService {
         'status' => $status,
         'created' => $this->time->getRequestTime(),
       ],
-      self::IDEMPOTENCY_TTL,
+      ApplicationIdempotency::TTL,
     );
   }
 
@@ -352,43 +351,6 @@ final class PublicApplicationIdempotencyService {
     }
 
     return hash_hkdf('sha256', $hash_salt, 32, 'beantragt_public_application_idempotency_v1');
-  }
-
-  /**
-   * Hashes a decoded JSON payload after recursively sorting object keys.
-   *
-   * @param array<string, mixed> $body
-   *   Decoded request body.
-   *
-   * @throws \JsonException
-   *   When canonical JSON encoding fails.
-   */
-  private function canonicalPayloadHash(array $body): string {
-    return hash(
-      'sha256',
-      json_encode(
-        $this->canonicalJsonValue($body),
-        JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR,
-      ),
-    );
-  }
-
-  /**
-   * Recursively normalizes decoded JSON arrays for stable hashing.
-   */
-  private function canonicalJsonValue(mixed $value): mixed {
-    if (!is_array($value)) {
-      return $value;
-    }
-
-    $normalized = [];
-    foreach ($value as $key => $item) {
-      $normalized[$key] = $this->canonicalJsonValue($item);
-    }
-    if (!array_is_list($normalized)) {
-      ksort($normalized, SORT_STRING);
-    }
-    return $normalized;
   }
 
 }

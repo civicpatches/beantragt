@@ -13,7 +13,7 @@ use Drupal\beantragt_application\Entity\Application;
 use Drupal\Core\Entity\EntityStorageException;
 use Drupal\Core\Session\AnonymousUserSession;
 use Drupal\beantragt_application\ApplicationAssignmentPolicy;
-use Drupal\beantragt_application\Controller\ApplicationAssignmentController;
+use Drupal\beantragt_application\Service\ApplicationAssignment;
 use Drupal\beantragt_application\Controller\ApplicationDataController;
 use Drupal\beantragt_application\Controller\StaffApplicationApiController;
 use Drupal\beantragt_application\RevisionLog;
@@ -595,10 +595,10 @@ final class ApplicationDataProtectionKernelTest extends GroupKernelTestBase {
     $schema->set('field_group', ['target_id' => $jurisdiction->id()]);
     $schema->save();
 
-    $controller = (new \ReflectionClass(ApplicationAssignmentController::class))->newInstanceWithoutConstructor();
-    $manager = new \ReflectionProperty(ApplicationAssignmentController::class, 'manager');
+    $controller = (new \ReflectionClass(ApplicationAssignment::class))->newInstanceWithoutConstructor();
+    $manager = new \ReflectionProperty(ApplicationAssignment::class, 'manager');
     $manager->setValue($controller, $this->entityTypeManager());
-    $carry = new \ReflectionMethod(ApplicationAssignmentController::class, 'carryWorkflowStatusToTarget');
+    $carry = new \ReflectionMethod(ApplicationAssignment::class, 'carryWorkflowStatusToTarget');
 
     $application = $this->createApplication($schema, $source, $jurisdiction, $source_checked);
     $application->set('field_organisation', ['target_id' => $same_name->id()]);
@@ -1176,6 +1176,7 @@ final class ApplicationDataProtectionKernelTest extends GroupKernelTestBase {
       'edit any application entities',
       'edit application data entities',
       'view protected application data',
+      'view published form_schema entities',
     ]);
     $organisation->addMember($editor, ['group_roles' => ['org-admin']]);
     $this->setCurrentUser($editor);
@@ -1186,13 +1187,14 @@ final class ApplicationDataProtectionKernelTest extends GroupKernelTestBase {
       $this->entityTypeManager(), new DatabaseLockBackend($database), $database));
     $dispatcher = new DatabaseLockBackend($database);
     $lock_name = Application::deletionLockName((int) $application->id());
+    $request = Request::create('/', 'PATCH', server: ['CONTENT_TYPE' => 'application/json'], content: json_encode([
+      'data' => $data,
+      'reason' => 'Corrected after review',
+      'expected_changed' => gmdate(DATE_ATOM, $application->getChangedTime()),
+    ], JSON_THROW_ON_ERROR));
     $this->assertTrue($dispatcher->acquire($lock_name, 300.0));
     try {
-      ApplicationDataController::create($this->container)->update($application, Request::create('/', 'PATCH', content: json_encode([
-        'data' => $data,
-        'reason' => 'Corrected after review',
-        'expected_changed' => $application->getChangedTime(),
-      ], JSON_THROW_ON_ERROR)));
+      ApplicationDataController::create($this->container)->update($application, $request);
       $this->fail('A held case lock must refuse the edit.');
     }
     catch (HttpException $exception) {
@@ -1204,11 +1206,7 @@ final class ApplicationDataProtectionKernelTest extends GroupKernelTestBase {
     $this->assertSame($before, $storage->loadUnchanged($application->id())->getData());
 
     // Once the send has finished, the same edit goes through.
-    $response = ApplicationDataController::create($this->container)->update($storage->loadUnchanged($application->id()), Request::create('/', 'PATCH', content: json_encode([
-      'data' => $data,
-      'reason' => 'Corrected after review',
-      'expected_changed' => $application->getChangedTime(),
-    ], JSON_THROW_ON_ERROR)));
+    $response = ApplicationDataController::create($this->container)->update($storage->loadUnchanged($application->id()), $request);
     $this->assertSame(200, $response->getStatusCode());
     $this->assertSame('corrected-note', $this->dataProtection->revealDataJson($storage->loadUnchanged($application->id())->getData())['public_note']);
   }

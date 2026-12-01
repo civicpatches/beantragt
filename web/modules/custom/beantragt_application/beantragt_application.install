@@ -1257,6 +1257,23 @@ function beantragt_application_update_10042(array &$sandbox): string {
 }
 
 /**
+ * Stores verified SSO details privately alongside each application revision.
+ */
+function beantragt_application_update_10043(): string {
+  $name = 'revision_sso_context';
+  $updates = \Drupal::entityDefinitionUpdateManager();
+  if (!$updates->getFieldStorageDefinition($name, 'application')) {
+    $field = BaseFieldDefinition::create('string_long')
+      ->setLabel('Internal revision SSO context')
+      ->setRevisionable(TRUE)
+      ->setReadOnly(TRUE)
+      ->setInternal(TRUE);
+    $updates->installFieldStorageDefinition($name, 'application', 'beantragt_application', $field);
+  }
+  return 'Installed the internal application revision SSO context.';
+}
+
+/**
  * Retries both storage tables for applications skipped by update 10042.
  *
  * @return array{updated: int, pending: int}

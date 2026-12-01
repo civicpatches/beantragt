@@ -107,9 +107,11 @@ final class StaffApplicationConfirmationFilterTest extends BrowserTestBase {
     $this->assertArrayNotHasKey($unpublished->uuid(), $rows);
     $summary = $rows[$pending->uuid()];
     $this->assertEqualsCanonicalizing([
-      'id', 'referenceNumber', 'form', 'workspace', 'submittedAt',
+      'id', 'version', 'referenceNumber', 'referenceNumberIsFallback', 'form', 'workspace', 'submittedAt',
       'applicantName', 'confirmationEmail', 'emailConfirmed',
     ], array_keys($summary));
+    $this->assertMatchesRegularExpression('/^[A-Za-z0-9_-]{43}$/', $summary['version']);
+    $this->assertFalse($summary['referenceNumberIsFallback']);
     $this->assertSame($pending->getReferenceNumber(), $summary['referenceNumber']);
     $this->assertSame('Ada Lovelace', $summary['applicantName']);
     $this->assertSame('pending@example.org', $summary['confirmationEmail']);

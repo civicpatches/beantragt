@@ -11,6 +11,8 @@
 declare(strict_types=1);
 
 use Drupal\beantragt_comment\Entity\ApplicationCommentInterface;
+use Drupal\beantragt_comment\Service\ApplicationComments;
+use Drupal\beantragt_application\Entity\ApplicationAttachmentInterface;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\Core\Entity\EntityInterface;
 
@@ -61,4 +63,39 @@ function beantragt_comment_application_comment_insert(EntityInterface $entity): 
     // Citizen replied: notify the staff.
     $mailer->sendStaffNotification($application, 'application_comment_citizen');
   }
+}
+
+/**
+ * Implements hook_file_download().
+ */
+function beantragt_comment_file_download(string $uri): ?int {
+  // Staged uploads must stay private before a message references them.
+  if (str_starts_with($uri, ApplicationComments::STAFF_RECEIPT_DIRECTORY)
+    || str_starts_with($uri, ApplicationComments::COMMENT_ATTACHMENT_DIRECTORY)) {
+    return -1;
+  }
+
+  $manager = \Drupal::entityTypeManager();
+  $file_ids = $manager->getStorage('file')->getQuery()
+    ->accessCheck(FALSE)->condition('uri', $uri)->execute();
+  if ($file_ids === []) {
+    return NULL;
+  }
+  // A guarded derivative has the same delivery rules as the source file.
+  $derivatives = $manager->getStorage('application_attachment')
+    ->loadByProperties(['field_guard_derivative.target_id' => $file_ids]);
+  foreach ($derivatives as $attachment) {
+    if ($attachment instanceof ApplicationAttachmentInterface) {
+      $file_ids[] = (int) $attachment->get('field_file')->target_id;
+    }
+  }
+
+  // A message's file reference is authoritative, including for older files
+  // with a URI outside the message upload directories.
+  $messages = $manager->getStorage('application_comment')->getQuery()
+    ->accessCheck(FALSE)
+    ->condition('field_attachments.target_id', $file_ids, 'IN')
+    ->range(0, 1)
+    ->execute();
+  return $messages !== [] ? -1 : NULL;
 }

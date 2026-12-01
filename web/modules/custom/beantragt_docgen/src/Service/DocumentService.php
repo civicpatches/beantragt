@@ -6,6 +6,7 @@ namespace Drupal\beantragt_docgen\Service;
 
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_application\Service\ApplicationDependentMutationLock;
+use Drupal\beantragt_application\Service\StaffRevisionSignIn;
 use Drupal\beantragt_delivery\Service\ApplicationAnonymizedException;
 use Drupal\beantragt_delivery\Service\ExternalResponseService;
 use Drupal\beantragt_docgen\Docx\DocxPrecheck;
@@ -90,6 +91,7 @@ class DocumentService {
     private readonly ?DocgenCaseExtensionInterface $extensions = NULL,
     private readonly ?LetterheadService $letterhead = NULL,
     private readonly ?DocgenAppendixInterface $appendix = NULL,
+    private readonly ?StaffRevisionSignIn $staffSignIn = NULL,
   ) {}
 
   /**
@@ -967,8 +969,10 @@ class DocumentService {
    */
   private function provide(ApplicationInterface $application, array $rows, array $payload, AccountInterface $account, bool $resume): array {
     $by_person = (int) $account->id() === (int) ($rows[0]['released_by'] ?? 0);
+    // The release access check has already authorized the resuming account.
+    $staff_sign_in = $resume && !$by_person ? $this->staffSignIn?->forAccount((int) $account->id()) : NULL;
     try {
-      return $this->responses->ingest($application, 'docgen', $payload['externalId'], $payload['reference'], $payload['title'], $payload['documents'], TRUE, $payload['closes'], $by_person, $payload['protected'], $resume, outcome: $payload['outcome'], isDecision: $payload['isDecision']);
+      return $this->responses->ingest($application, 'docgen', $payload['externalId'], $payload['reference'], $payload['title'], $payload['documents'], TRUE, $payload['closes'], $by_person, $payload['protected'], $resume, outcome: $payload['outcome'], isDecision: $payload['isDecision'], staff_sign_in: $staff_sign_in);
     }
     catch (\Throwable $exception) {
       try {

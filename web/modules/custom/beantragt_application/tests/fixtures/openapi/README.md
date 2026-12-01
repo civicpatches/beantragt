@@ -4,6 +4,8 @@
 
 Source: documentation repository, branch `docs/api-contract-v1`, commit `2bc37b141be3fd3b797e351fe60ce1a26b942b38`, `public/openapi/beantragt-backend-v1.openapi.yaml` with sha256 `a155fb519cef52893b81f990c62b4e98a255a53ea8d700dc5f0ad2a537659638`.
 
+The staff version change adds the required `version` property to `StaffApplicationDetailMetaV1` before running the generator. The patched source has sha256 `b69a72e975327a06cb1e6afefe83a468eb96ad047fcf17a47fcf7354cfe282d0`.
+
 Refresh it whenever the contract changes. Run from the root of a clean checkout of the documentation repository, then update the commit and hash above:
 
 ```sh

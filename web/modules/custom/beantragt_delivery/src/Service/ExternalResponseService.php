@@ -28,6 +28,8 @@ use Drupal\group\Entity\GroupInterface;
 
 /**
  * Stores verified PDF responses and explicitly releases them to the applicant.
+ *
+ * @phpstan-import-type SignIn from \Drupal\beantragt_application\Service\StaffRevisionSignIn
  */
 final class ExternalResponseService {
 
@@ -120,12 +122,14 @@ final class ExternalResponseService {
    * filing receipt counts as a decision. A provided decision goes by post
    * in stage 1 and announces no email (DeliveryRules).
    *
+   * @phpstan-param SignIn|null $staff_sign_in Verified staff sign-in for a system-authored decision resume.
+   *
    * @throws \Drupal\beantragt_delivery\Service\ApplicationAnonymizedException
    *   When the application was anonymized meanwhile; nothing is stored.
    * @throws \InvalidArgumentException
    *   When the outcome is unknown.
    */
-  public function ingest(ApplicationInterface $application, string $source, string $external_id, string $external_reference, string $title, array $documents, bool $released = FALSE, bool $closes = TRUE, bool $released_by_person = FALSE, bool $contains_protected = FALSE, bool $ensure_closed = FALSE, ?string $outcome = NULL, array $followUp = [], ?string $outcomeLabel = NULL, ?bool $isDecision = NULL): array {
+  public function ingest(ApplicationInterface $application, string $source, string $external_id, string $external_reference, string $title, array $documents, bool $released = FALSE, bool $closes = TRUE, bool $released_by_person = FALSE, bool $contains_protected = FALSE, bool $ensure_closed = FALSE, ?string $outcome = NULL, array $followUp = [], ?string $outcomeLabel = NULL, ?bool $isDecision = NULL, ?array $staff_sign_in = NULL): array {
     if ($outcome !== NULL && !in_array($outcome, SemanticStatusChanger::OUTCOMES, TRUE)) {
       throw new \InvalidArgumentException('Invalid external response outcome.');
     }
@@ -140,7 +144,7 @@ final class ExternalResponseService {
     // status save dispatches workflow events that must never see a notice
     // that is rolled back later.
     if (($created || $ensure_closed) && $closes && $this->statusChanger !== NULL) {
-      $this->statusChanger->caseSystemResponded($application, $outcome, $released_by_person, $followUp, $source);
+      $this->statusChanger->caseSystemResponded($application, $outcome, $released_by_person, $followUp, $source, $staff_sign_in);
     }
     return $response;
   }

@@ -4,17 +4,20 @@ declare(strict_types=1);
 
 namespace Drupal\beantragt_workflow\Service;
 
+use Drupal\beantragt_application\Exception\StaffApiException;
 use Drupal\beantragt_application\RevisionLog;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_application\Service\EffectiveWorkflowResolver;
-use Drupal\beantragt_workflow_status\Entity\WorkflowStatusInterface;
 use Drupal\beantragt_workflow\Event\WorkflowTransitionEvent;
+use Drupal\beantragt_workflow\Exception\WorkflowTransitionRejectedException;
+use Drupal\beantragt_workflow_status\Entity\WorkflowStatusInterface;
 use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Core\Config\ConfigFactoryInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Logger\LoggerChannelFactoryInterface;
 use Drupal\Core\Session\AccountProxyInterface;
 use Psr\Log\LoggerInterface;
+use Symfony\Component\HttpFoundation\Response;
 use Symfony\Contracts\EventDispatcher\EventDispatcherInterface;
 
 /**
@@ -167,7 +170,7 @@ class WorkflowManager {
    * @param \Drupal\beantragt_application\Entity\ApplicationInterface $application
    *   The application entity being saved.
    *
-   * @throws \InvalidArgumentException
+   * @throws \Drupal\beantragt_workflow\Exception\WorkflowTransitionRejectedException
    *   If the transition is not allowed.
    */
   public function validateTransition(ApplicationInterface $application): void {
@@ -185,11 +188,8 @@ class WorkflowManager {
 
     $oldStatus = $this->resolveStatusEntity($original);
 
-    $oldId = $oldStatus !== NULL ? (int) $oldStatus->id() : 0;
-    $newId = $newStatus !== NULL ? (int) $newStatus->id() : 0;
-
     // No change, nothing to validate.
-    if ($oldId === $newId) {
+    if ($this->sameStatus($oldStatus, $newStatus)) {
       return;
     }
 
@@ -197,25 +197,25 @@ class WorkflowManager {
     $this->effectiveWorkflowResolver->refresh($application);
 
     $is_administrative_reset = $application->isWorkflowStatusResetAllowed();
+    $oldMachineName = $oldStatus?->getMachineName() ?? 'unknown';
+    $newMachineName = $newStatus?->getMachineName() ?? 'unknown';
+    $details = ['from' => $oldMachineName, 'to' => $newMachineName];
 
     if (!$is_administrative_reset && !$this->isApplicationTransitionAllowed($application, $oldStatus, $newStatus)) {
-      throw new \InvalidArgumentException(sprintf(
+      throw new WorkflowTransitionRejectedException(sprintf(
         'Workflow transition from "%s" to "%s" is not allowed for application %s.',
-        $oldStatus !== NULL ? $oldStatus->getMachineName() : 'unknown',
-        $newStatus !== NULL ? $newStatus->getMachineName() : 'unknown',
+        $oldMachineName,
+        $newMachineName,
         $application->id() ?? 'new',
-      ));
+      ), $details);
     }
 
-    if (!$is_administrative_reset && $oldStatus !== NULL && $newStatus !== NULL) {
-      $attribute_errors = $this->transitionAttributeErrors($application, $oldStatus, $newStatus);
-      if ($attribute_errors !== []) {
-        throw new \InvalidArgumentException(implode(' ', $attribute_errors));
-      }
+    $attribute_errors = $this->transitionAttributeViolations($application, $oldStatus, $newStatus);
+    if ($attribute_errors !== []) {
+      throw new WorkflowTransitionRejectedException(implode(' ', $attribute_errors), $details + [
+        'attributes' => array_map('strval', array_keys($attribute_errors)),
+      ]);
     }
-
-    $oldMachineName = $oldStatus !== NULL ? $oldStatus->getMachineName() : 'unknown';
-    $newMachineName = $newStatus !== NULL ? $newStatus->getMachineName() : 'unknown';
 
     $account = $this->currentUser->getAccount();
     // Automatic action codes and the original human reason remain separate:
@@ -271,9 +271,82 @@ class WorkflowManager {
    *   Validation messages, empty when the transition attributes are valid.
    */
   public function transitionAttributeErrors(ApplicationInterface $application, WorkflowStatusInterface $from, WorkflowStatusInterface $to): array {
+    return array_values($this->transitionAttributeViolations($application, $from, $to));
+  }
+
+  /**
+   * Validates attributes against the locked application's current status.
+   *
+   * Call after checking transition eligibility, before applying the target
+   * status and attributes to the application.
+   *
+   * @param \Drupal\beantragt_application\Entity\ApplicationInterface $application
+   *   The freshly loaded application under the case lock.
+   * @param \Drupal\beantragt_workflow_status\Entity\WorkflowStatusInterface $target
+   *   The target status to apply after validation.
+   * @param array<array-key, mixed> $attributes
+   *   Submitted attribute values before system attributes are added.
+   *
+   * @throws \Drupal\beantragt_application\Exception\StaffApiException
+   *   When a submitted or required workflow attribute is invalid.
+   */
+  public function validateStaffTransitionAttributes(ApplicationInterface $application, WorkflowStatusInterface $target, array $attributes): void {
+    $from = $this->resolveStatusEntity($application);
+    $violations = $this->transitionAttributeViolations($application, $from, $target, $attributes);
+    if ($violations !== []) {
+      throw new StaffApiException(
+        Response::HTTP_UNPROCESSABLE_ENTITY,
+        'workflow.attributes_invalid',
+        'Workflow attributes are invalid for this transition.',
+        ['attributes' => array_map('strval', array_keys($violations))],
+      );
+    }
+  }
+
+  /**
+   * Returns validation messages keyed by offending attribute code.
+   *
+   * @param \Drupal\beantragt_application\Entity\ApplicationInterface $application
+   *   The application whose effective workflow defines the transition.
+   * @param \Drupal\beantragt_workflow_status\Entity\WorkflowStatusInterface|null $from
+   *   The source status.
+   * @param \Drupal\beantragt_workflow_status\Entity\WorkflowStatusInterface|null $to
+   *   The target status.
+   * @param array<array-key, mixed>|null $submitted
+   *   Client values by code, or NULL to validate values from the entity.
+   *
+   * @return array<array-key, string>
+   *   The violations from the effective workflow.
+   */
+  private function transitionAttributeViolations(ApplicationInterface $application, ?WorkflowStatusInterface $from, ?WorkflowStatusInterface $to, ?array $submitted = NULL): array {
+    if ($from === NULL || $to === NULL || $this->sameStatus($from, $to) || $application->isWorkflowStatusResetAllowed()) {
+      return [];
+    }
+
+    $system_errors = [];
+    if ($submitted === NULL) {
+      $values = $this->decodeWorkflowAttributes($application);
+    }
+    else {
+      // Standalone staff pre-validation needs the current governing revision.
+      $this->effectiveWorkflowResolver->refresh($application);
+      $values = $submitted;
+      foreach (array_keys(array_intersect_key($submitted, self::SYSTEM_WORKFLOW_ATTRIBUTES)) as $code) {
+        $system_errors[$code] = sprintf('Workflow attribute "%s" is not allowed for this transition.', $code);
+      }
+    }
     $definitions = $this->effectiveWorkflowResolver->transitionAttributes($application, $from, $to);
-    $values = array_diff_key($this->decodeWorkflowAttributes($application), self::SYSTEM_WORKFLOW_ATTRIBUTES);
-    return $this->effectiveWorkflowResolver->validateTransitionAttributes($definitions, $values);
+    return $system_errors + $this->effectiveWorkflowResolver->transitionAttributeViolations(
+      $definitions,
+      array_diff_key($values, self::SYSTEM_WORKFLOW_ATTRIBUTES),
+    );
+  }
+
+  /**
+   * Returns whether the source and target reference the same status.
+   */
+  private function sameStatus(?WorkflowStatusInterface $from, ?WorkflowStatusInterface $to): bool {
+    return (int) $from?->id() === (int) $to?->id();
   }
 
   /**
