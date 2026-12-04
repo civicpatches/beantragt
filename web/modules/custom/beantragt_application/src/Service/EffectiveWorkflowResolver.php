@@ -127,11 +127,11 @@ class EffectiveWorkflowResolver {
 
     $targets = [];
     foreach ($this->transitions($workflow) as $transition) {
-      if (($transition['from'] ?? NULL) !== $from_machine_name) {
+      if ($transition['from'] !== $from_machine_name) {
         continue;
       }
-      $target_machine_name = $this->machineName($transition['to'] ?? NULL);
-      if ($target_machine_name === NULL || !$this->workflowContainsStatus($workflow, $target_machine_name)) {
+      $target_machine_name = $transition['to'];
+      if (!$this->workflowContainsStatus($workflow, $target_machine_name)) {
         continue;
       }
       $target = $this->loadStatusByMachineName($group_id, $target_machine_name);
@@ -150,40 +150,53 @@ class EffectiveWorkflowResolver {
    *   Attribute definitions sorted by order.
    */
   public function transitionAttributes(ApplicationInterface $application, WorkflowStatusInterface $from_status, WorkflowStatusInterface $to_status): array {
+    return $this->transitionDefinition($application, $from_status, $to_status)['attributes'] ?? [];
+  }
+
+  /**
+   * Resolves the selected edge and its target in the governing definition.
+   *
+   * @return array{attributes: list<array<string, mixed>>, targetDescription: mixed, condition: mixed}|null
+   *   The effective attributes and configured display texts, or NULL for
+   *   organisation graph edges or missing transitions.
+   */
+  private function transitionDefinition(ApplicationInterface $application, WorkflowStatusInterface $from_status, WorkflowStatusInterface $to_status, bool $for_dialog = FALSE): ?array {
     $workflow = $this->workflowConfig($application);
     if (!$this->hasWorkflowOverride($workflow)) {
-      return [];
+      return NULL;
     }
 
     $from = $from_status->getMachineName();
     $to = $to_status->getMachineName();
     foreach ($this->transitions($workflow) as $transition) {
-      if (($transition['from'] ?? NULL) !== $from || ($transition['to'] ?? NULL) !== $to) {
+      if ($transition['from'] !== $from || $transition['to'] !== $to) {
         continue;
       }
-      $status_attributes = $this->statusAttributes($workflow, $to);
-      $transition_attributes = $transition['attributes'] ?? [];
-      if (!is_array($transition_attributes)) {
-        $transition_attributes = [];
-      }
-      return array_values(array_filter(
-        $this->normalizeAttributes([...$status_attributes, ...$transition_attributes]),
-        static fn(array $attribute): bool => ($attribute['variable'] ?? TRUE) !== FALSE,
-      ));
+      $target = $this->statusDefinition($workflow, $to);
+      $status_attributes = is_array($target['attributes'] ?? NULL) ? $target['attributes'] : [];
+      return [
+        'attributes' => array_values(array_filter(
+          $this->normalizeAttributes([...$status_attributes, ...$transition['attributes']], $for_dialog),
+          static fn(array $attribute): bool => ($attribute['variable'] ?? TRUE) !== FALSE,
+        )),
+        'targetDescription' => $target['description'] ?? NULL,
+        'condition' => $transition['condition'],
+      ];
     }
 
-    return [];
+    return NULL;
   }
 
   /**
-   * Projects the input rules enforced for a transition.
+   * Projects input rules and display texts for the staff status dialog.
    *
-   * @return list<array{code: string, datatype: string, required: bool, allowedValues?: string[]}>
-   *   Defined attribute rules without internal workflow metadata.
+   * @return array{attributes: list<array<string, mixed>>, targetDescription?: string, condition?: string}
+   *   Allowlisted presentation fields from the same workflow as enforcement.
    */
-  public function transitionAttributeRules(ApplicationInterface $application, WorkflowStatusInterface $from_status, WorkflowStatusInterface $to_status): array {
+  public function transitionTargetDetails(ApplicationInterface $application, WorkflowStatusInterface $from_status, WorkflowStatusInterface $to_status): array {
+    $transition = $this->transitionDefinition($application, $from_status, $to_status, for_dialog: TRUE);
     $rules = [];
-    foreach ($this->transitionAttributes($application, $from_status, $to_status) as $definition) {
+    foreach (($transition['attributes'] ?? []) as $definition) {
       $datatype = match ($definition['datatype']) {
         'number', 'singlevaluelist', 'multivaluelist', 'imagelist', 'text', 'datetime' => $definition['datatype'],
         default => 'string',
@@ -192,16 +205,39 @@ class EffectiveWorkflowResolver {
         'code' => $definition['code'],
         'datatype' => $datatype,
         'required' => $definition['required'],
+        'description' => $definition['description'],
+        'order' => $definition['order'],
       ];
+      $help = $definition['datatype_description'] ?? '';
+      if ($help !== '') {
+        $rule['datatypeDescription'] = $help;
+      }
+      $default = $definition['default_value'] ?? NULL;
+      if (is_int($default) || (is_float($default) && is_finite($default)) || (is_string($default) && $default !== '')) {
+        $rule['defaultValue'] = $default;
+      }
       if (in_array($datatype, ['singlevaluelist', 'multivaluelist'], TRUE)) {
-        $values = $this->allowedOptionKeys($definition);
-        if ($values !== []) {
-          $rule['allowedValues'] = $values;
+        $keys = $this->allowedOptionKeys($definition);
+        if ($keys !== []) {
+          $names = $this->optionDisplayNames($definition['values']);
+          $rule['allowedValues'] = $keys;
+          $rule['values'] = array_map(static fn(string $key): array => [
+            'key' => $key,
+            'name' => $names[$key] ?? $key,
+          ], $keys);
         }
       }
       $rules[] = $rule;
     }
-    return $rules;
+    $details = ['attributes' => $rules];
+    foreach (['targetDescription' => 1000, 'condition' => 500] as $field => $limit) {
+      $value = $transition[$field] ?? NULL;
+      $text = is_string($value) ? trim(mb_substr($value, 0, $limit)) : '';
+      if ($text !== '') {
+        $details[$field] = $text;
+      }
+    }
+    return $details;
   }
 
   /**
@@ -950,7 +986,7 @@ class EffectiveWorkflowResolver {
   /**
    * Returns normalized transitions.
    *
-   * @return array<int, array<string, mixed>>
+   * @return list<array{from: string, to: string, attributes: array<array-key, mixed>, condition: mixed}>
    *   Transitions with valid machine-name endpoints.
    */
   private function transitions(array $workflow): array {
@@ -973,18 +1009,19 @@ class EffectiveWorkflowResolver {
         'from' => $from,
         'to' => $to,
         'attributes' => is_array($transition['attributes'] ?? NULL) ? $transition['attributes'] : [],
+        'condition' => $transition['condition'] ?? $transition['description'] ?? NULL,
       ];
     }
     return $normalized;
   }
 
   /**
-   * Returns raw attribute definitions attached to a workflow status.
+   * Returns the configured definition attached to a workflow status.
    *
-   * @return array<int, mixed>
-   *   Attribute definitions from workflow.statuses.
+   * @return array<string, mixed>
+   *   The matching entry from workflow.statuses.
    */
-  private function statusAttributes(array $workflow, string $machine_name): array {
+  private function statusDefinition(array $workflow, string $machine_name): array {
     $statuses = $workflow['statuses'] ?? [];
     if (!is_array($statuses)) {
       return [];
@@ -998,7 +1035,7 @@ class EffectiveWorkflowResolver {
       if ($status_machine_name !== $machine_name) {
         continue;
       }
-      return is_array($status['attributes'] ?? NULL) ? $status['attributes'] : [];
+      return $status;
     }
 
     return [];
@@ -1009,11 +1046,13 @@ class EffectiveWorkflowResolver {
    *
    * @param array<int, mixed> $attributes
    *   Raw attribute definitions.
+   * @param bool $for_dialog
+   *   Whether to use the status dialog's sort order.
    *
    * @return array<int, array<string, mixed>>
    *   Safe attribute definitions.
    */
-  private function normalizeAttributes(array $attributes): array {
+  private function normalizeAttributes(array $attributes, bool $for_dialog): array {
     $normalized = [];
     foreach ($attributes as $attribute) {
       if (!is_array($attribute)) {
@@ -1030,11 +1069,19 @@ class EffectiveWorkflowResolver {
         ? $attribute['values']
         : (is_array($attribute['options'] ?? NULL) ? $attribute['options'] : []);
       $description = is_string($attribute['description'] ?? NULL)
-        ? trim($attribute['description'])
-        : (is_string($attribute['label'] ?? NULL) ? trim($attribute['label']) : $code);
+        ? trim(mb_substr($attribute['description'], 0, 255))
+        : (is_string($attribute['label'] ?? NULL) ? trim(mb_substr($attribute['label'], 0, 255)) : $code);
       $label = is_string($attribute['label'] ?? NULL)
         ? trim($attribute['label'])
         : $description;
+      $help = $attribute['datatype_description'] ?? $attribute['datatypeDescription'] ?? NULL;
+      $default = $attribute['default_value'] ?? NULL;
+      if ($default === NULL && is_string($attribute['defaultValue'] ?? NULL)) {
+        $default = $attribute['defaultValue'];
+      }
+      if (is_string($default)) {
+        $default = trim(mb_substr($default, 0, 255));
+      }
 
       $normalized[] = array_filter(
         [
@@ -1045,7 +1092,7 @@ class EffectiveWorkflowResolver {
           'type' => $datatype,
           'datatype' => $datatype,
           'required' => ($attribute['required'] ?? FALSE) === TRUE,
-          'order' => (int) ($attribute['order'] ?? 0),
+          'order' => $for_dialog ? $this->dialogAttributeOrder($attribute['order'] ?? 0) : (int) ($attribute['order'] ?? 0),
           'options' => $values,
           'values' => $values,
           'media_type' => is_string($attribute['media_type'] ?? NULL)
@@ -1054,12 +1101,8 @@ class EffectiveWorkflowResolver {
           'media_group' => is_string($attribute['media_group'] ?? NULL)
             ? trim($attribute['media_group'])
             : NULL,
-          'datatype_description' => is_string($attribute['datatype_description'] ?? NULL)
-            ? trim($attribute['datatype_description'])
-            : NULL,
-          'default_value' => is_scalar($attribute['default_value'] ?? NULL)
-            ? $attribute['default_value']
-            : NULL,
+          'datatype_description' => is_string($help) ? trim(mb_substr($help, 0, 500)) : NULL,
+          'default_value' => is_scalar($default) ? $default : NULL,
           'validation' => is_array($attribute['validation'] ?? NULL)
             ? $attribute['validation']
             : [],
@@ -1079,6 +1122,16 @@ class EffectiveWorkflowResolver {
 
     usort($normalized, static fn(array $a, array $b): int => ($a['order'] <=> $b['order']) ?: strcmp($a['code'], $b['code']));
     return $normalized;
+  }
+
+  /**
+   * Applies the dialog's integer sort range to a stored attribute order.
+   */
+  private function dialogAttributeOrder(mixed $value): int {
+    $order = is_numeric($value) || is_bool($value) ? (float) $value : 0.0;
+    return is_finite($order) && floor($order) === $order
+      ? (int) max(-10000, min(10000, $order))
+      : 0;
   }
 
   /**
@@ -1134,6 +1187,39 @@ class EffectiveWorkflowResolver {
       }
     }
     return array_values(array_unique($keys));
+  }
+
+  /**
+   * Builds the legacy dialog's display labels for configured list options.
+   *
+   * The dialog attaches these labels to Drupal's existing allowed keys. An
+   * allowed key with no matching display option appears as the key itself.
+   *
+   * @param array<array-key, mixed> $options
+   *   Configured list options.
+   *
+   * @return array<string, string>
+   *   Display names indexed by normalized option code.
+   */
+  private function optionDisplayNames(array $options): array {
+    $names = [];
+    if (!array_is_list($options)) {
+      return $names;
+    }
+    foreach (array_slice($options, 0, 50) as $option) {
+      $raw_key = is_string($option) ? $option : ($option['key'] ?? NULL);
+      if (!is_string($raw_key)) {
+        continue;
+      }
+      $key = mb_strtolower(trim(mb_substr($raw_key, 0, 64)));
+      $key = trim((string) preg_replace('/[^a-z0-9_]+/u', '_', $key), '_');
+      $name = $option['name'] ?? NULL;
+      $name = is_string($option) ? $option : (is_string($name) ? trim(mb_substr($name, 0, 128)) : '');
+      if ($key !== '' && $name !== '') {
+        $names[$key] ??= $name;
+      }
+    }
+    return $names;
   }
 
 }

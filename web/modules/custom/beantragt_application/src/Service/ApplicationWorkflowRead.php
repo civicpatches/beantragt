@@ -10,11 +10,17 @@ use Drupal\beantragt_workflow_status\Entity\WorkflowStatusInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Entity\RevisionableStorageInterface;
 use Drupal\Core\Session\AccountInterface;
+use Drupal\user\UserInterface;
 
 /**
  * Resolves available status changes for the legacy and v1 case reads.
  */
 final class ApplicationWorkflowRead {
+
+  /**
+   * Preview reason when the previous status is outside the governing workflow.
+   */
+  public const ROLLBACK_TARGET_NOT_IN_WORKFLOW_REASON = 'target_not_in_workflow';
 
   public function __construct(
     private readonly EntityTypeManagerInterface $manager,
@@ -51,15 +57,45 @@ final class ApplicationWorkflowRead {
   }
 
   /**
-   * Returns the eligible rollback target for a case the account may update.
+   * Resolves the rollback preview after the caller has checked case access.
+   *
+   * @return array{targetRevision: \Drupal\beantragt_application\Entity\ApplicationInterface, currentStatusRevision: \Drupal\beantragt_application\Entity\ApplicationInterface, targetStatus: \Drupal\beantragt_workflow_status\Entity\WorkflowStatusInterface|null, unavailableReason: string|null}|null
+   *   The previous status and the revision that introduced the current status.
    */
-  public function rollbackTarget(ApplicationInterface $application, AccountInterface $account): ?WorkflowStatusInterface {
+  public function rollbackPreview(ApplicationInterface $application, AccountInterface $account): ?array {
     $context = $this->rollbackContext($application, $account);
     if ($context === NULL) {
       return NULL;
     }
     $target_id = (int) ($context['targetRevision']->get('field_workflow_status')->target_id ?? 0);
-    return $this->eligibleRollbackStatus($application, $target_id);
+    $target = $this->eligibleRollbackStatus($application, $target_id);
+    return $context + [
+      'targetStatus' => $target,
+      'unavailableReason' => $target === NULL ? self::ROLLBACK_TARGET_NOT_IN_WORKFLOW_REASON : NULL,
+    ];
+  }
+
+  /**
+   * Returns the status change time and the author information staff may see.
+   *
+   * @return array{created?: int, authorName?: string, authorSystem?: true}
+   *   Available revision metadata for the rollback preview.
+   */
+  public function statusRevisionDetails(ApplicationInterface $revision, AccountInterface $account): array {
+    $details = [];
+    $created = (int) $revision->getRevisionCreationTime();
+    if ($created > 0) {
+      $details['created'] = $created;
+    }
+
+    $author = $revision->getRevisionUser();
+    if ($author instanceof AccountInterface && $author->isAnonymous()) {
+      $details['authorSystem'] = TRUE;
+    }
+    elseif ($author instanceof UserInterface && $author->access('view label', $account)) {
+      $details['authorName'] = $author->getDisplayName();
+    }
+    return $details;
   }
 
   /**

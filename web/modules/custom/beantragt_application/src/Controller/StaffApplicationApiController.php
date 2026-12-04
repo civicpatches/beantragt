@@ -8,6 +8,7 @@ use Drupal\beantragt_application\Access\ApplicationCaseScope;
 use Drupal\beantragt_application\ApplicationConsentProjection;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_application\EntityQuery\ScopedAggregateSelectQuery;
+use Drupal\beantragt_application\PublicSubmissionReceipt;
 use Drupal\beantragt_application\Service\ApplicationDataCorrectionHistory;
 use Drupal\beantragt_application\Service\ApplicationDataEditAccess;
 use Drupal\beantragt_application\Service\ApplicationDataProtectionService;
@@ -21,8 +22,9 @@ use Drupal\beantragt_application\Service\StaffApplicationVersion;
 use Drupal\beantragt_application\Service\TenantScopedEntityQuery;
 use Drupal\beantragt_application\Service\UnreadMessageCursor;
 use Drupal\beantragt_application\StaffApiResponse;
-use Drupal\beantragt_application\WorkflowStatusResolver;
+use Drupal\beantragt_schema\Entity\FormSchemaInterface;
 use Drupal\beantragt_workflow_status\Entity\WorkflowStatusInterface;
+use Drupal\Component\Uuid\Uuid;
 use Drupal\Core\Cache\CacheableMetadata;
 use Drupal\Core\Controller\ControllerBase;
 use Drupal\Core\Database\Connection;
@@ -568,6 +570,14 @@ final class StaffApplicationApiController extends ControllerBase {
     $options = $this->workflowRead->statusOptions($application, $this->account);
     $allowed_next_ids = array_column($this->projectWorkflowStatuses($options['allowedTargets']), 'id');
     $blocked_reason = $this->dataEditAccess->blockedReason($application, $this->account, $this->dataEditAccess->schema($application));
+    // Count only revisions through the one represented by this response.
+    $revision_sequence = $this->manager->getStorage('application')->getQuery()
+      ->accessCheck(FALSE)
+      ->allRevisions()
+      ->condition('id', $application->id())
+      ->condition('revision_id', $application->getRevisionId(), '<=')
+      ->count()
+      ->execute();
     return StaffApiResponse::success(
       $this->normalizeApplication(
         $application,
@@ -578,6 +588,9 @@ final class StaffApplicationApiController extends ControllerBase {
         $assignment_index[$application->uuid()] ?? [],
         $options['reviewCode'],
       ) + [
+        'origin' => $application->getOrigin(),
+        'schemaVersion' => $application->getSchemaVersion() ?: NULL,
+        'revisionSequence' => (int) $revision_sequence,
         'canEditData' => $blocked_reason === NULL,
         'canEditDataReason' => $blocked_reason,
       ],
@@ -588,6 +601,134 @@ final class StaffApplicationApiController extends ControllerBase {
         'events' => $this->eventReadState->detail($application, $this->account),
       ],
     );
+  }
+
+  /**
+   * Returns the form definition used to render the submitted case.
+   *
+   * A title-only form edit currently overwrites the revision in place. The
+   * stored intake title takes precedence when available; the revision's
+   * changed time still reflects its last edit.
+   */
+  public function submittedForm(string $application_uuid, Request $request): JsonResponse {
+    $binding = $this->staffAccess->bindApplication($request, $application_uuid);
+    if ($binding instanceof JsonResponse) {
+      return $binding;
+    }
+    $application = $binding['application'];
+    if (!$this->protectedDataGate->allows($application, $this->account)) {
+      return StaffApiResponse::error('application.forbidden', 'The authenticated staff account cannot access the submitted form of this application.', Response::HTTP_FORBIDDEN);
+    }
+
+    $form = $this->dataEditAccess->schema($application);
+    $schema = json_decode($form?->getSchema() ?? '');
+    $pin = (int) $application->get('field_schema_revision_id')->value;
+    $pinned = $pin > 0 && $schema instanceof \stdClass;
+    if (!$schema instanceof \stdClass) {
+      $current_form = $application->get('field_schema')->entity;
+      $form = $current_form instanceof FormSchemaInterface ? $current_form : NULL;
+      $schema = json_decode($form?->getSchema() ?? '');
+    }
+    if ($form === NULL || !$schema instanceof \stdClass) {
+      return StaffApiResponse::error('form.revision_not_found', 'The submitted form revision could not be resolved.', Response::HTTP_NOT_FOUND);
+    }
+
+    $workflow = $form->getWorkflowDefinition();
+    $workflow = $workflow === NULL ? ($schema->workflow ?? NULL) : json_decode($workflow);
+    $protected_fields = array_fill_keys($this->dataProtection->protectedFieldIds(
+      json_decode((string) $form->getSchema(), TRUE),
+    ), TRUE);
+    return StaffApiResponse::success([
+      'id' => $form->uuid(),
+      'title' => PublicSubmissionReceipt::storedFormTitle($application) ?? (string) $form->label(),
+      'schemaVersion' => $form->getVersion(),
+      'pinned' => $pinned,
+      'fallbackReason' => $pinned ? NULL : ($pin > 0 ? 'revision_missing' : 'no_pin'),
+      'changedAt' => $this->formatUtcTimestamp($form->getChangedTime()),
+      'schema' => ['id' => $form->uuid()] + $this->submittedRenderingSchema($schema, $protected_fields),
+      'workflowDefinition' => $this->submittedWorkflowDefinition($workflow),
+    ], ['resource' => 'staffApplicationSubmittedForm']);
+  }
+
+  /**
+   * Projects the rendering configuration without protected field values.
+   *
+   * @param \stdClass $schema
+   *   Decoded historical form schema.
+   * @param array<string, true> $protected_fields
+   *   Field IDs identified by the case data protection policy.
+   *
+   * @return array<string, mixed>
+   *   The rendering configuration with personal and sensitive defaults removed.
+   */
+  private function submittedRenderingSchema(\stdClass $schema, array $protected_fields): array {
+    $rendering = array_intersect_key((array) $schema, array_flip([
+      'title', 'description', 'i18n', 'version',
+    ]));
+    if (!is_array($schema->sections ?? NULL)) {
+      return $rendering;
+    }
+
+    $section_keys = array_flip([
+      'id', 'title', 'description', 'i18n', 'repeatable', 'maxInstances',
+      'addressGroups', 'fields',
+    ]);
+    $field_keys = array_flip([
+      'id', 'type', 'label', 'description', 'placeholder', 'i18n', 'required',
+      'options', 'format', 'validation', 'widget', 'semantics', 'analysis',
+      'crm_key', 'sensitive', 'privacy', 'conditionalOn', 'computed',
+      'maxFiles', 'maxSizeBytes', 'maxFileSizeBytes', 'defaultValue',
+    ]);
+    $rendering['sections'] = [];
+    foreach ($schema->sections as $section) {
+      if (!$section instanceof \stdClass) {
+        continue;
+      }
+      $projected_section = array_intersect_key((array) $section, $section_keys);
+      $projected_section['fields'] = [];
+      foreach (is_array($section->fields ?? NULL) ? $section->fields : [] as $field) {
+        if (!$field instanceof \stdClass) {
+          continue;
+        }
+        $projection = array_intersect_key((array) $field, $field_keys);
+        $id = $field->id ?? NULL;
+        $privacy_kind = $field->privacy->kind ?? NULL;
+        if (!is_string($id) || $id === '' || isset($protected_fields[$id])
+          || (is_string($privacy_kind) && !in_array(strtolower(trim($privacy_kind)), ['', 'not_personal'], TRUE))) {
+          unset($projection['defaultValue']);
+        }
+        $projected_section['fields'][] = (object) $projection;
+      }
+      $rendering['sections'][] = $projected_section;
+    }
+    return $rendering;
+  }
+
+  /**
+   * Projects the labels of historical status and transition attributes.
+   *
+   * @return array<string, list<array{attributes: list<array{code: string, description: string}>}>>|null
+   *   The label groups in stored order, or NULL if no definition is present.
+   */
+  private function submittedWorkflowDefinition(mixed $workflow): ?array {
+    if (!$workflow instanceof \stdClass) {
+      return NULL;
+    }
+    $definition = ['statuses' => [], 'transitions' => []];
+    foreach (array_keys($definition) as $kind) {
+      foreach (is_array($workflow->{$kind} ?? NULL) ? $workflow->{$kind} : [] as $item) {
+        $labels = [];
+        foreach (is_array($item->attributes ?? NULL) ? $item->attributes : [] as $attribute) {
+          if (is_string($attribute->code ?? NULL) && is_string($attribute->description ?? NULL)) {
+            $labels[] = ['code' => $attribute->code, 'description' => $attribute->description];
+          }
+        }
+        if ($labels !== []) {
+          $definition[$kind][] = ['attributes' => $labels];
+        }
+      }
+    }
+    return $definition;
   }
 
   /**
@@ -611,18 +752,40 @@ final class StaffApplicationApiController extends ControllerBase {
       foreach ($options['allowedTargets'] as $target) {
         $projection = $this->projectWorkflowStatus($target);
         if ($projection !== NULL) {
-          $allowed_targets[] = [
-            'status' => $projection,
-            'attributes' => $this->effectiveWorkflowResolver->transitionAttributeRules($application, $current, $target),
-          ];
+          $allowed_targets[] = ['status' => $projection]
+            + $this->effectiveWorkflowResolver->transitionTargetDetails($application, $current, $target);
         }
       }
     }
-    $rollback = $options['canChangeStatus'] ? $this->workflowRead->rollbackTarget($application, $this->account) : NULL;
+    $rollback = $options['canChangeStatus'] ? $this->workflowRead->rollbackPreview($application, $this->account) : NULL;
+    $rollback_target = NULL;
+    $rollback_preview = NULL;
+    if ($rollback !== NULL) {
+      $target = $this->projectWorkflowStatus($rollback['targetStatus'] ?? $this->workflowStatusEntity($rollback['targetRevision']));
+      if ($target !== NULL) {
+        $reason = $rollback['unavailableReason'];
+        $revision = NULL;
+        if ($reason === NULL) {
+          $rollback_target = $target;
+          $details = $this->workflowRead->statusRevisionDetails($rollback['currentStatusRevision'], $this->account);
+          $revision = [
+            'created' => $details['created'] ?? NULL,
+            'authorName' => $details['authorName'] ?? NULL,
+            'authorSystem' => $details['authorSystem'] ?? FALSE,
+          ];
+        }
+        $rollback_preview = [
+          'unavailableReason' => $reason,
+          'excludedStatus' => $reason === NULL ? NULL : $target,
+          'currentStatusRevision' => $revision,
+        ];
+      }
+    }
     return StaffApiResponse::success([
       'statuses' => $this->projectWorkflowStatuses($statuses),
       'allowedTargets' => $allowed_targets,
-      'rollbackTarget' => $rollback === NULL ? NULL : $this->projectWorkflowStatus($rollback),
+      'rollbackTarget' => $rollback_target,
+      'rollbackPreview' => $rollback_preview,
       'correctionTargets' => $this->projectWorkflowStatuses($options['correctionTargets']),
     ], ['resource' => 'staffApplicationWorkflow']);
   }
@@ -653,18 +816,23 @@ final class StaffApplicationApiController extends ControllerBase {
    * @return array<string, mixed>|null
    *   The external status, or NULL when it is unavailable.
    */
-  private function projectWorkflowStatus(WorkflowStatusInterface $status): ?array {
-    $uuid = $status->uuid();
-    if (!is_string($uuid) || $uuid === '' || !$status->access('view', $this->account)) {
+  private function projectWorkflowStatus(?WorkflowStatusInterface $status): ?array {
+    $uuid = $status?->uuid();
+    if ($status === NULL || !is_string($uuid) || !Uuid::isValid($uuid) || !$status->access('view', $this->account)) {
       return NULL;
     }
     return [
       'id' => $uuid,
       'machineName' => $status->getMachineName(),
       'label' => (string) $status->label(),
+      'citizenLabel' => [
+        'de' => $status->getCitizenLabel('de'),
+        'en' => $status->getCitizenLabel('en'),
+      ],
       'color' => $status->getColor() ?? '',
       'icon' => $status->getIcon() ?? '',
       'weight' => $status->getWeight(),
+      'isTerminal' => $status->isTerminal(),
       'semanticFlags' => $status->getSemanticFlags(),
     ];
   }
@@ -1044,26 +1212,19 @@ final class StaffApplicationApiController extends ControllerBase {
     ?string $review_code = NULL,
   ): array {
     $can_change_status = $this->applicationCaseScope->canChangeStatus($application, $this->account);
-    $status_info = $this->workflowStatusInfo($application, $can_change_status ? $allowed_next_ids : []);
-    $status = [
-      'code' => $status_info['status'],
-      'label' => $status_info['label'],
-      'color' => $status_info['color'],
-      'icon' => $status_info['icon'],
-      'weight' => $status_info['weight'],
-      'semanticFlags' => $status_info['semanticFlags'],
-      'allowedNextIds' => $status_info['allowedNextIds'],
+    $presentation = $this->projectWorkflowStatus($this->workflowStatusEntity($application));
+    $status = ($presentation ?? [
+      'label' => '',
+      'color' => '',
+      'icon' => '',
+      'weight' => 0,
+      'semanticFlags' => [],
+    ]) + [
+      'code' => $presentation['machineName'] ?? 'unknown',
+      'allowedNextIds' => $can_change_status && $presentation !== NULL ? $allowed_next_ids : [],
     ];
-    if ($status_info['id'] !== '') {
-      $status['id'] = $status_info['id'];
-      if (!$include_detail) {
-        $status['isTerminal'] = $status_info['isTerminal'];
-      }
-      // Only for a status the account may see; the status has no outgoing
-      // transition then, so allowedNextIds is empty.
-      if ($review_code !== NULL) {
-        $status['reviewCode'] = $review_code;
-      }
+    if ($presentation !== NULL && $review_code !== NULL) {
+      $status['reviewCode'] = $review_code;
     }
     $identity_linkage_redacted = $this->identityLinkageIsRedacted($application);
     $crm_data = $identity_linkage_redacted ? [] : $this->crmDataProjection($application);
@@ -1098,13 +1259,16 @@ final class StaffApplicationApiController extends ControllerBase {
 
     if ($include_data) {
       $requires_reveal = $this->dataProtection->applicationRequiresProtectedReveal($application);
-      if ($requires_reveal && !$this->canRevealProtectedData($application)) {
+      $can_reveal = !$requires_reveal || ($include_detail
+        ? $this->protectedDataGate->canRevealApplicationData($application, $this->account)
+        : $this->hasScopedRevealPermission($application));
+      if (!$can_reveal) {
         $data['submittedData'] = $this->dataProtection->redactApplicationData($application);
       }
       else {
         $data['submittedData'] = $this->dataProtection->revealDataJson($application->getData());
         if ($requires_reveal) {
-          $this->dataProtection->logProtectedReveal($application, $this->account, 'staff_api');
+          $this->dataProtection->logProtectedReveal($application, $this->account, 'staff_api', deduplicate: !$include_detail);
         }
       }
     }
@@ -1241,13 +1405,13 @@ final class StaffApplicationApiController extends ControllerBase {
    */
   private function submittedDataIsRedacted(ApplicationInterface $application): bool {
     return $this->dataProtection->applicationRequiresProtectedReveal($application)
-      && !$this->canRevealProtectedData($application);
+      && !$this->protectedDataGate->canRevealApplicationData($application, $this->account);
   }
 
   /**
-   * Checks the staff reveal permission and the effective case scope.
+   * Checks the explicit reveal permission and the effective case scope.
    */
-  private function canRevealProtectedData(ApplicationInterface $application): bool {
+  private function hasScopedRevealPermission(ApplicationInterface $application): bool {
     return $this->account->hasPermission('view protected application data')
       && $this->protectedDataGate->allows($application, $this->account);
   }
@@ -1257,7 +1421,7 @@ final class StaffApplicationApiController extends ControllerBase {
    */
   private function identityLinkageIsRedacted(ApplicationInterface $application): bool {
     return $this->dataProtection->applicationHasProtectedIdentityLinkage($application)
-      && !$this->canRevealProtectedData($application);
+      && !$this->hasScopedRevealPermission($application);
   }
 
   /**
@@ -1313,7 +1477,7 @@ final class StaffApplicationApiController extends ControllerBase {
 
     foreach ($applications as $application) {
       $current = $this->workflowStatusEntity($application);
-      if (!$current instanceof WorkflowStatusInterface) {
+      if (!$current instanceof WorkflowStatusInterface || !$current->access('view', $this->account)) {
         continue;
       }
       $current_id = (int) $current->id();
@@ -1365,7 +1529,8 @@ final class StaffApplicationApiController extends ControllerBase {
       foreach ($target_ids_by_application[$application_uuid] ?? [] as $target_id) {
         $target = $statuses_by_internal_id[$target_id] ?? NULL;
         if (!$target instanceof WorkflowStatusInterface
-          || $target->getGroupId() !== $current->getGroupId()) {
+          || $target->getGroupId() !== $current->getGroupId()
+          || !$target->access('view', $this->account)) {
           continue;
         }
         $catalog_status_ids[$target_id] = TRUE;
@@ -1378,7 +1543,7 @@ final class StaffApplicationApiController extends ControllerBase {
           continue;
         }
         $target_uuid = $target->uuid();
-        if (is_string($target_uuid) && $target_uuid !== '') {
+        if (is_string($target_uuid) && Uuid::isValid($target_uuid)) {
           $allowed_uuids[$target_uuid] = $target_uuid;
         }
       }
@@ -1390,7 +1555,7 @@ final class StaffApplicationApiController extends ControllerBase {
       if (!isset($catalog_status_ids[$status_id])) {
         continue;
       }
-      $projection = $this->workflowStatusProjection($status);
+      $projection = $this->projectWorkflowStatus($status);
       if ($projection !== NULL) {
         $statuses[$projection['id']] = $projection;
       }
@@ -1423,28 +1588,6 @@ final class StaffApplicationApiController extends ControllerBase {
       (string) $this->effectiveWorkflowResolver->workflowRevisionId($application),
       (string) $status->id(),
     ]);
-  }
-
-  /**
-   * Projects one status without Drupal-internal numeric IDs.
-   *
-   * @return array<string, mixed>|null
-   *   V1 status projection, or NULL for an invalid status.
-   */
-  private function workflowStatusProjection(WorkflowStatusInterface $status): ?array {
-    $uuid = $status->uuid();
-    if (!is_string($uuid) || $uuid === '') {
-      return NULL;
-    }
-    return [
-      'id' => $uuid,
-      'machineName' => $status->getMachineName(),
-      'label' => (string) ($status->label() ?? ''),
-      'color' => $status->getColor() ?? '',
-      'icon' => $status->getIcon() ?? '',
-      'weight' => $status->getWeight(),
-      'semanticFlags' => $status->getSemanticFlags(),
-    ];
   }
 
   /**
@@ -1527,58 +1670,9 @@ final class StaffApplicationApiController extends ControllerBase {
   }
 
   /**
-   * Builds display metadata for the current workflow status.
-   *
-   * @param \Drupal\Core\Entity\EntityInterface $application
-   *   Application entity or revision.
-   * @param string[] $allowed_next_ids
-   *   Effective quick-transition target UUIDs.
-   *
-   * @return array{status: string, id: string, label: string, color: string, icon: string, weight: int, isTerminal: bool, semanticFlags: string[], allowedNextIds: string[]}
-   *   Render-ready workflow status data.
-   */
-  private function workflowStatusInfo(EntityInterface $application, array $allowed_next_ids = []): array {
-    $status_entity = $this->workflowStatusEntity($application);
-    $info = [
-      'status' => 'unknown',
-      'id' => '',
-      'label' => '',
-      'color' => '',
-      'icon' => '',
-      'weight' => 0,
-      'isTerminal' => FALSE,
-      'semanticFlags' => [],
-      'allowedNextIds' => $allowed_next_ids,
-    ];
-
-    if ($status_entity instanceof WorkflowStatusInterface && !$status_entity->access('view', $this->currentUser())) {
-      $info['allowedNextIds'] = [];
-      return $info;
-    }
-    $status = $status_entity instanceof WorkflowStatusInterface
-      ? $status_entity->getMachineName()
-      : WorkflowStatusResolver::machineName($application, 'unknown');
-    $info['status'] = $status;
-
-    if (!$status_entity instanceof WorkflowStatusInterface) {
-      return $info;
-    }
-
-    $status_uuid = $status_entity->uuid();
-    $info['id'] = is_string($status_uuid) ? $status_uuid : '';
-    $info['label'] = (string) ($status_entity->label() ?? '');
-    $info['color'] = $status_entity->getColor() ?? '';
-    $info['icon'] = $status_entity->getIcon() ?? '';
-    $info['weight'] = $status_entity->getWeight();
-    $info['isTerminal'] = $status_entity->isTerminal();
-    $info['semanticFlags'] = $status_entity->getSemanticFlags();
-    return $info;
-  }
-
-  /**
    * Builds a non-PII workflow timeline from application revisions.
    *
-   * @return array<int, array<string, string>>
+   * @return array<int, array<string, mixed>>
    *   Timeline entries.
    */
   private function buildTimeline(ApplicationInterface $application): array {
@@ -1601,20 +1695,16 @@ final class StaffApplicationApiController extends ControllerBase {
       if (!$revision instanceof EntityInterface || !$revision->access('view', $this->currentUser())) {
         continue;
       }
-      $status_info = $this->workflowStatusInfo($revision);
-      $status = $status_info['status'];
-      if ($previous_status !== NULL && $status === $previous_status) {
+      $presentation = $this->projectWorkflowStatus($this->workflowStatusEntity($revision));
+      $status_id = $presentation['id'] ?? 'unknown';
+      if ($status_id === $previous_status) {
         continue;
       }
-      $entry = [
-        'status' => $status,
+      $timeline[] = [
+        'status' => $presentation['machineName'] ?? 'unknown',
         'timestamp' => $this->revisionTimestamp($revision),
-        'label' => $status_info['label'],
-        'color' => $status_info['color'],
-        'icon' => $status_info['icon'],
-      ];
-      $timeline[] = array_filter($entry, static fn(string $value): bool => $value !== '');
-      $previous_status = $status;
+      ] + ($presentation ?? []);
+      $previous_status = $status_id;
     }
 
     $langcode = NULL;

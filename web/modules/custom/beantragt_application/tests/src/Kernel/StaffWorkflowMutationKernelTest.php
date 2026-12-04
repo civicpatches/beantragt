@@ -176,6 +176,28 @@ final class StaffWorkflowMutationKernelTest extends StaffApiKernelTestBase {
     $this->assertSame('abgelehnt', $rejected->getWorkflowStatus());
     $this->assertSame('Fiktive Begründung für die Entscheidung.', $public_reason);
     $this->assertStringNotContainsString($public_reason, (string) $rejected->getRevisionLogMessage());
+
+    $legacy = $this->request(Request::create('/api/admin/applications/' . $rejected->id() . '/status-rollback-target'), $writer);
+    $workflow = $this->request(Request::create($this->url((string) $rejected->uuid(), 'workflow')), $writer);
+    foreach ([$legacy, $workflow] as $preview_response) {
+      $this->assertSame(200, $preview_response->getStatusCode(), (string) $preview_response->getContent());
+      $this->assertStringNotContainsString($public_reason, (string) $preview_response->getContent());
+      $this->assertStringNotContainsString('Interne Notiz', (string) $preview_response->getContent());
+    }
+    $legacy_data = json_decode((string) $legacy->getContent(), TRUE, flags: JSON_THROW_ON_ERROR);
+    $workflow_data = json_decode((string) $workflow->getContent(), TRUE, flags: JSON_THROW_ON_ERROR)['data'];
+    $this->assertTrue($legacy_data['available']);
+    $this->assertSame($statuses['in_bearbeitung']->uuid(), $legacy_data['targetStatus']['id']);
+    $this->assertSame($legacy_data['targetStatus']['id'], $workflow_data['rollbackTarget']['id']);
+    $this->assertSame([
+      'unavailableReason' => NULL,
+      'excludedStatus' => NULL,
+      'currentStatusRevision' => [
+        'created' => $legacy_data['currentStatusRevision']['created'],
+        'authorName' => $legacy_data['currentStatusRevision']['authorName'],
+        'authorSystem' => FALSE,
+      ],
+    ], $workflow_data['rollbackPreview']);
   }
 
   /**

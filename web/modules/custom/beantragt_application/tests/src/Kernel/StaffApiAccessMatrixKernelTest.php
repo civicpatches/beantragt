@@ -7,11 +7,15 @@ namespace Drupal\Tests\beantragt_application\Kernel;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_application\RevisionLog;
 use Drupal\beantragt_application\Service\ApplicationEventReadState;
+use Drupal\beantragt_application\Service\ApplicationDataProtectionService;
 use Drupal\beantragt_application\Service\ApplicationMessageReadState;
 use Drupal\beantragt_application\Service\ProtectedAccessLog;
 use Drupal\beantragt_notification\Service\NotificationMailer;
+use Drupal\beantragt_schema\Entity\FormSchemaInterface;
+use Drupal\beantragt_workflow\Service\SemanticStatusChanger;
 use Drupal\Core\File\FileSystemInterface;
 use Drupal\file\Entity\File;
+use Drupal\user\Entity\User;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
@@ -40,7 +44,9 @@ final class StaffApiAccessMatrixKernelTest extends StaffApiKernelTestBase {
    */
   public static function accessMatrix(): iterable {
     $detail = '/{application_uuid}';
+    $submitted_form = $detail . '/submitted-form';
     $workflow = $detail . '/workflow';
+    $transition_permissions = ['manage workflow transitions', 'edit any application entities'];
     $seen = $detail . '/events/message/seen';
     $seen_request = 'createSeenRequest';
     $rows = [
@@ -76,6 +82,17 @@ final class StaffApiAccessMatrixKernelTest extends StaffApiKernelTestBase {
       [$detail, 'GET', 'staff_without_case_scope', 200, NULL],
       [$detail, 'GET', 'staff_with_access', 200, NULL],
 
+      [$submitted_form, 'GET', 'anonymous', 401, 'auth.required'],
+      [$submitted_form, 'GET', 'citizen', 403, 'auth.unsupported_profile'],
+      [$submitted_form, 'GET', 'service_account', 403, 'auth.unsupported_profile'],
+      [$submitted_form, 'GET', 'staff_without_permission', 403, 'permission.denied'],
+      [$submitted_form, 'GET', 'staff_in_another_workspace', 403, 'workspace.forbidden'],
+      [$submitted_form, 'GET', 'staff_case_outside_workspace', 404, 'application.not_found'],
+      [$submitted_form, 'GET', 'staff_without_case_scope', 403, 'application.forbidden'],
+      [$submitted_form, 'GET', 'staff_with_access', 200, NULL],
+      [$submitted_form, 'GET', 'staff_with_basic', 401, 'auth.required'],
+      [$submitted_form, 'GET', 'staff_with_mixed_auth', 400, 'auth.ambiguous'],
+
       [$workflow, 'GET', 'anonymous', 401, 'auth.required'],
       [$workflow, 'GET', 'citizen', 403, 'auth.unsupported_profile'],
       [$workflow, 'GET', 'service_account', 403, 'auth.unsupported_profile'],
@@ -83,7 +100,9 @@ final class StaffApiAccessMatrixKernelTest extends StaffApiKernelTestBase {
       [$workflow, 'GET', 'staff_in_another_workspace', 403, 'workspace.forbidden'],
       [$workflow, 'GET', 'staff_case_outside_workspace', 404, 'application.not_found'],
       [$workflow, 'GET', 'staff_without_case_scope', 403, 'application.forbidden'],
-      [$workflow, 'GET', 'staff_with_access', 200, NULL],
+      [$workflow, 'GET', 'staff_with_access', 200, NULL, NULL, $transition_permissions],
+      [$workflow, 'GET', 'staff_without_update_permission', 200, NULL, NULL, $transition_permissions],
+      [$workflow, 'GET', 'staff_without_transition_permission', 200, NULL, NULL, ['edit any application entities']],
       [$workflow, 'GET', 'staff_with_basic', 401, 'auth.required'],
       [$workflow, 'GET', 'staff_with_mixed_auth', 400, 'auth.ambiguous'],
 
@@ -235,6 +254,307 @@ final class StaffApiAccessMatrixKernelTest extends StaffApiKernelTestBase {
   }
 
   /**
+   * Projects the pinned definition without exposing protected case values.
+   */
+  public function testSubmittedFormUsesPinnedRevision(): void {
+    [$application] = $this->createWorkflowCase(
+      attribute_rules: [
+        [
+          'code' => 'reason',
+          'description' => 'Grund bei Antragstellung',
+          'datatype' => 'string',
+          'id' => 42,
+        ],
+      ],
+      message_field: [
+        'sensitive' => TRUE,
+        'description' => 'Hinweis bei Antragstellung',
+        'defaultValue' => 'Fiktiver vertraulicher Vorgabewert',
+        'prefill' => 'Fiktiver vertraulicher Vorbelegungswert',
+      ],
+    );
+    $this->installSchema('beantragt_application', [ProtectedAccessLog::TABLE]);
+    $form = $application->get('field_schema')->entity;
+    $this->assertInstanceOf(FormSchemaInterface::class, $form);
+    $pin = (int) $application->get('field_schema_revision_id')->value;
+    $version = $form->getVersion();
+    $title = $form->label();
+    $changed = $form->getChangedTime();
+    $schema = json_decode((string) $form->getSchema(), TRUE, 512, JSON_THROW_ON_ERROR);
+    $this->assertArrayHasKey('defaultValue', $schema['sections'][0]['fields'][0]);
+    $this->assertArrayHasKey('prefill', $schema['sections'][0]['fields'][0]);
+    unset($schema['sections'][0]['fields'][0]['defaultValue'], $schema['sections'][0]['fields'][0]['prefill']);
+    $answers = '{"message":"Fiktive geschützte Antwort"}';
+    $application->setData($answers)->refreshCrmDataFromSchema($answers, $form)->save();
+
+    $form->set('field_workflow_status', 'draft')->set('status', FALSE)->save();
+    $form->set('label', 'Fiktives neues Ablaufformular');
+    $form->setChangedTime($changed + 60);
+    $form->setWorkflowDefinition(str_replace('Grund bei Antragstellung', 'Neuer Grund', (string) $form->getWorkflowDefinition()));
+    $form->setSchema(str_replace('Hinweis bei Antragstellung', 'Neuer Hinweis', (string) $form->getSchema()));
+    $form->save();
+    $this->assertGreaterThan($pin, (int) $form->getRevisionId());
+    $this->assertGreaterThan($version, $form->getVersion());
+    $this->assertGreaterThan($changed, $form->getChangedTime());
+
+    $staff = $this->createStaffAccount();
+    $path = self::APPLICATIONS . '/' . $application->uuid() . '/submitted-form?jurisdiction=staff-api-city&organisation=staff-api-office';
+    $response = $this->request(Request::create($path), $staff);
+    $this->assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+    $payload = json_decode((string) $response->getContent(), TRUE, 512, JSON_THROW_ON_ERROR);
+    $this->assertSame([
+      'id' => $form->uuid(),
+      'title' => $title,
+      'schemaVersion' => $version,
+      'pinned' => TRUE,
+      'fallbackReason' => NULL,
+      'changedAt' => gmdate('Y-m-d\TH:i:s\Z', $changed),
+      'schema' => ['id' => $form->uuid()] + $schema,
+      'workflowDefinition' => [
+        'statuses' => [],
+        'transitions' => [['attributes' => [['code' => 'reason', 'description' => 'Grund bei Antragstellung']]]],
+      ],
+    ], $payload['data']);
+    $this->assertSame(['apiVersion' => '1.0', 'resource' => 'staffApplicationSubmittedForm'], $payload['meta']);
+    $this->assertStringNotContainsString('Fiktive geschützte Antwort', (string) $response->getContent());
+
+    $legacy = $this->request(Request::create('/api/admin/applications/' . $application->id() . '/data'), $staff);
+    $this->assertSame(200, $legacy->getStatusCode(), (string) $legacy->getContent());
+    $legacy_meta = json_decode((string) $legacy->getContent(), TRUE, 512, JSON_THROW_ON_ERROR)['meta'];
+    $this->assertTrue($legacy_meta['protected_data_redacted']);
+    $this->assertSame($title, $legacy_meta['schema']['attributes']['label']);
+    $this->assertSame('0', (string) $this->container->get('database')->select(ProtectedAccessLog::TABLE)->countQuery()->execute()->fetchField());
+
+    $form_storage = $this->entityTypeManager()->getStorage('form_schema');
+    $form_storage->deleteRevision($pin);
+    $unscoped_staff = $this->createStaffAccount(group_roles: []);
+    $response = $this->request(Request::create($path), $unscoped_staff);
+    $this->assertSame(403, $response->getStatusCode(), (string) $response->getContent());
+    $this->assertSame('application.forbidden', json_decode((string) $response->getContent(), TRUE, 512, JSON_THROW_ON_ERROR)['error']['code']);
+
+    $response = $this->request(Request::create($path), $staff);
+    $this->assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+    $data = json_decode((string) $response->getContent(), TRUE, 512, JSON_THROW_ON_ERROR)['data'];
+    $this->assertSame($form->uuid(), $data['id']);
+    $this->assertFalse($data['pinned']);
+    $this->assertSame('revision_missing', $data['fallbackReason']);
+    $this->assertSame($form->getVersion(), $data['schemaVersion']);
+    $field = $data['schema']['sections'][0]['fields'][0];
+    $this->assertSame('Neuer Hinweis', $field['description']);
+    $this->assertArrayNotHasKey('defaultValue', $field);
+    $this->assertArrayNotHasKey('prefill', $field);
+    $this->assertSame('Neuer Grund', $data['workflowDefinition']['transitions'][0]['attributes'][0]['description']);
+    $this->assertStringNotContainsString('Fiktive geschützte Antwort', (string) $response->getContent());
+    $this->assertSame('0', (string) $this->container->get('database')->select(ProtectedAccessLog::TABLE)->countQuery()->execute()->fetchField());
+
+    // Simulate an orphaned case without bypassing the form deletion guard.
+    $database = $this->container->get('database');
+    foreach (['application', 'application_revision'] as $table) {
+      $database->update($table)->fields(['field_schema' => NULL])
+        ->condition('id', $application->id())->execute();
+    }
+    $this->entityTypeManager()->getStorage('application')->resetCache([$application->id()]);
+    $response = $this->request(Request::create($path), $staff);
+    $this->assertSame(404, $response->getStatusCode(), (string) $response->getContent());
+    $this->assertSame('form.revision_not_found', json_decode((string) $response->getContent(), TRUE, 512, JSON_THROW_ON_ERROR)['error']['code']);
+  }
+
+  /**
+   * Legacy cases resolve the current or newest matching version without a pin.
+   */
+  public function testSubmittedFormUsesFallbackForPinlessCase(): void {
+    [$application] = $this->createWorkflowCase(message_field: ['defaultValue' => 'Öffentliche Vorgabe']);
+    $form = $application->get('field_schema')->entity;
+    $this->assertInstanceOf(FormSchemaInterface::class, $form);
+    $version = $form->getVersion();
+    $database = $this->container->get('database');
+    // Simulate records created before submission revision pins were stored.
+    foreach (['application', 'application_revision'] as $table) {
+      $database->update($table)->fields(['field_schema_revision_id' => NULL])
+        ->condition('id', $application->id())->execute();
+    }
+    $this->entityTypeManager()->getStorage('application')->resetCache([$application->id()]);
+
+    $staff = $this->createStaffAccount();
+    $path = self::APPLICATIONS . '/' . $application->uuid() . '/submitted-form?jurisdiction=staff-api-city&organisation=staff-api-office';
+    foreach ([FALSE, TRUE] as $advance_revision) {
+      if ($advance_revision) {
+        $form->set('field_workflow_status', 'draft')->set('status', FALSE)->save();
+        $form->setSchema(str_replace('Öffentliche Vorgabe', 'Neue öffentliche Vorgabe', (string) $form->getSchema()))->save();
+        $this->assertGreaterThan($version, $form->getVersion());
+      }
+      $response = $this->request(Request::create($path), $staff);
+      $this->assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+      $data = json_decode((string) $response->getContent(), TRUE, 512, JSON_THROW_ON_ERROR)['data'];
+      $this->assertFalse($data['pinned']);
+      $this->assertSame('no_pin', $data['fallbackReason']);
+      $this->assertSame($version, $data['schemaVersion']);
+      $this->assertSame('Öffentliche Vorgabe', $data['schema']['sections'][0]['fields'][0]['defaultValue']);
+    }
+  }
+
+  /**
+   * Detail labels come from the case status even outside the workflow.
+   */
+  public function testDetailLabelsStatusOutsideWorkflow(): void {
+    [$application, $statuses] = $this->createWorkflowCase();
+    $status = $statuses['nachforderung_offen'];
+    $status->set('label', 'Nachforderung offen');
+    $status->set('field_citizen_label_de', 'Unterlagen fehlen');
+    $status->set('field_citizen_label_en', 'Documents missing');
+    $status->save();
+    $this->setWorkflowCaseStatus($application, $status);
+    $this->installEntitySchema('application_comment');
+    $this->installSchema('beantragt_application', [
+      ApplicationMessageReadState::TABLE,
+      ApplicationEventReadState::RECEIPTS_TABLE,
+    ]);
+
+    $staff = $this->createStaffAccount();
+    $path = self::APPLICATIONS . '/' . $application->uuid();
+    $scope = '?jurisdiction=staff-api-city&organisation=staff-api-office';
+    $response = $this->request(Request::create($path . '/workflow' . $scope), $staff);
+    $this->assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+    $workflow = json_decode((string) $response->getContent(), TRUE, 512, JSON_THROW_ON_ERROR)['data'];
+    $this->assertNotContains($status->uuid(), array_column($workflow['statuses'], 'id'));
+
+    $response = $this->request(Request::create($path . $scope), $staff);
+    $this->assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+    $detail = json_decode((string) $response->getContent(), TRUE, 512, JSON_THROW_ON_ERROR)['data']['status'];
+    $this->assertSame($status->uuid(), $detail['id']);
+    $this->assertSame('Nachforderung offen', $detail['label']);
+    $this->assertSame(['de' => 'Unterlagen fehlen', 'en' => 'Documents missing'], $detail['citizenLabel']);
+    $this->assertSame([], $detail['allowedNextIds']);
+  }
+
+  /**
+   * Legacy and v1 reveal the same submitted values and audit authorized reads.
+   */
+  public function testDetailRevealMatchesLegacy(): void {
+    [$application] = $this->createWorkflowCase(message_field: ['sensitive' => TRUE]);
+    $answers = ['message' => 'Fiktive geschützte Antwort'];
+    $json = json_encode($answers, JSON_THROW_ON_ERROR);
+    $application->setData($json)
+      ->refreshCrmDataFromSchema($json, $application->get('field_schema')->entity)
+      ->save();
+    $this->installEntitySchema('application_comment');
+    $this->installSchema('beantragt_application', [
+      ApplicationMessageReadState::TABLE,
+      ApplicationEventReadState::RECEIPTS_TABLE,
+      ProtectedAccessLog::TABLE,
+    ]);
+    $legacy_path = '/api/admin/applications/' . $application->id() . '/data';
+    $v1_path = self::APPLICATIONS . '/' . $application->uuid() . '?jurisdiction=staff-api-city&organisation=staff-api-office';
+    $audit = $this->container->get('database')->select(ProtectedAccessLog::TABLE, 'log')
+      ->fields('log', ['channel'])
+      ->condition('application_uuid', $application->uuid())
+      ->orderBy('id');
+
+    foreach ([[], ['administer application entities'], ['bypass beantragt group scope']] as $permissions) {
+      $staff = $this->createStaffAccount(permissions: ['view published application entities', ...$permissions]);
+      $this->assertFalse($staff->hasPermission('view protected application data'));
+      $redacted = $permissions === [];
+      $expected = $redacted ? ['message' => [ApplicationDataProtectionService::REDACTED_MARKER => TRUE]] : $answers;
+
+      $legacy = $this->request(Request::create($legacy_path), $staff);
+      $this->assertSame(200, $legacy->getStatusCode(), (string) $legacy->getContent());
+      $data = json_decode((string) $legacy->getContent(), TRUE, 512, JSON_THROW_ON_ERROR);
+      $this->assertSame($expected, $data['data']);
+      $this->assertSame($redacted, $data['meta']['protected_data_redacted']);
+
+      for ($read = 0; $read < 2; $read++) {
+        $v1 = $this->request(Request::create($v1_path), $staff);
+        $this->assertSame(200, $v1->getStatusCode(), (string) $v1->getContent());
+        $data = json_decode((string) $v1->getContent(), TRUE, 512, JSON_THROW_ON_ERROR);
+        $this->assertSame($expected, $data['data']['submittedData']);
+        $this->assertSame($redacted, $data['meta']['protectedDataRedacted']);
+      }
+
+      $account_audit = (clone $audit)->condition('uid', $staff->id());
+      $this->assertSame($redacted ? [] : ['admin_data', 'staff_api', 'staff_api'], $account_audit->execute()->fetchCol());
+    }
+  }
+
+  /**
+   * The captured intake title survives a label-only edit to the pinned form.
+   */
+  public function testSubmittedFormPrefersStoredIntakeTitle(): void {
+    $application = $this->createApplication(publication_scope: 'internet');
+    $form = $application->get('field_schema')->entity;
+    $this->assertInstanceOf(FormSchemaInterface::class, $form);
+    $pin = (int) $form->getRevisionId();
+    $title = $form->label();
+    $this->assertSame($title, $application->get('field_receipt_form_title')->value);
+    $form->set('label', 'Fiktiver neuer Formulartitel');
+    $form->setChangedTime($form->getChangedTime() + 60);
+    $form->save();
+    $this->assertSame($pin, (int) $form->getRevisionId());
+
+    $path = self::APPLICATIONS . '/' . $application->uuid() . '/submitted-form?jurisdiction=staff-api-city&organisation=staff-api-office';
+    $response = $this->request(Request::create($path), $this->createStaffAccount());
+    $this->assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+    $data = json_decode((string) $response->getContent(), TRUE, 512, JSON_THROW_ON_ERROR)['data'];
+    $this->assertTrue($data['pinned']);
+    $this->assertSame($title, $data['title']);
+    $this->assertSame(gmdate('Y-m-d\TH:i:s\Z', $form->getChangedTime()), $data['changedAt']);
+  }
+
+  /**
+   * A personal field's default is private even without a sensitivity flag.
+   */
+  public function testSubmittedFormOmitsPersonalFieldDefault(): void {
+    [$application] = $this->createWorkflowCase(message_field: [
+      'privacy' => ['kind' => 'other_personal'],
+      'defaultValue' => 'Fiktive persönliche Vorgabe',
+      'prefillValue' => 'Fiktive persönliche Vorbelegung',
+    ]);
+
+    $path = self::APPLICATIONS . '/' . $application->uuid() . '/submitted-form?jurisdiction=staff-api-city&organisation=staff-api-office';
+    $response = $this->request(Request::create($path), $this->createStaffAccount());
+    $this->assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+    $data = json_decode((string) $response->getContent(), TRUE, 512, JSON_THROW_ON_ERROR)['data'];
+    $field = $data['schema']['sections'][0]['fields'][0];
+    $this->assertSame(['kind' => 'other_personal'], $field['privacy']);
+    $this->assertArrayNotHasKey('defaultValue', $field);
+    $this->assertArrayNotHasKey('prefillValue', $field);
+  }
+
+  /**
+   * Detail reports the intake values and numbers revisions within the case.
+   */
+  public function testDetailCountsOnlyRevisionsOfTheCase(): void {
+    $application = $this->createApplication();
+    $other = $this->entityTypeManager()->getStorage('application')->create([
+      'field_schema' => $application->get('field_schema')->target_id,
+      'field_jurisdiction' => $application->get('field_jurisdiction')->target_id,
+      'field_organisation' => $this->organisation->id(),
+      'field_group' => $this->organisation->id(),
+      'field_data' => '{}',
+      'field_origin' => 'bulk',
+      'field_email_confirmed' => TRUE,
+      'status' => TRUE,
+    ]);
+    $other->save();
+    $this->assertGreaterThan((int) $application->getRevisionId(), (int) $other->getRevisionId());
+
+    $staff = $this->createStaffAccount();
+    $scope = '?jurisdiction=staff-api-city&organisation=staff-api-office';
+    $application->setNewRevision(TRUE);
+    $application->save();
+    $this->assertGreaterThan((int) $other->getRevisionId(), (int) $application->getRevisionId());
+    // Both cases have an intake revision and a generated-label revision.
+    foreach ([[$other, 2, 'bulk'], [$application, 3, 'citizen']] as [$case, $sequence, $origin]) {
+      $response = $this->request(Request::create(self::APPLICATIONS . '/' . $case->uuid() . $scope), $staff);
+      $this->assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+      $data = json_decode((string) $response->getContent(), TRUE, 512, JSON_THROW_ON_ERROR)['data'];
+      $this->assertSame($origin, $data['origin']);
+      $this->assertSame($case->getSchemaVersion(), $data['schemaVersion']);
+      $this->assertSame($sequence, $data['revisionSequence']);
+      $this->assertArrayNotHasKey('revisionId', $data);
+    }
+  }
+
+  /**
    * Exercises actual routing, account authentication and workspace access.
    *
    * A row may name a request factory method. It receives the URI, HTTP method
@@ -254,14 +574,15 @@ final class StaffApiAccessMatrixKernelTest extends StaffApiKernelTestBase {
   ): void {
     $workflow_write = $request_factory === 'createWorkflowWriteRequest';
     $data_route = in_array(basename($suffix), ['data', 'data-corrections'], TRUE);
+    $workflow_read = basename($suffix) === 'workflow';
     if ($data_route) {
       [$application] = $this->createWorkflowCase(message_field: ['sensitive' => TRUE]);
       $this->installSchema('beantragt_application', [ProtectedAccessLog::TABLE]);
     }
-    elseif ($workflow_write) {
+    elseif ($workflow_write || ($workflow_read && $status === 200)) {
       [$application, $statuses] = $this->createWorkflowCase();
       $path = basename($suffix);
-      if ($path === 'status-rollback') {
+      if ($path === 'status-rollback' || ($workflow_read && $account_kind !== 'staff_with_access')) {
         $this->setWorkflowCaseStatus($application, $statuses['in_bearbeitung']);
       }
       elseif ($path === 'status-correction') {
@@ -302,7 +623,8 @@ final class StaffApiAccessMatrixKernelTest extends StaffApiKernelTestBase {
       'staff_without_update_permission' => $this->createStaffAccount(permissions: array_diff($staff_permissions, ['edit any application entities'])),
       'staff_without_protected_data' => $this->createStaffAccount(permissions: array_diff($staff_permissions, ['view protected application data'])),
       'staff_without_case_scope' => $this->createStaffAccount(permissions: $staff_permissions, group_roles: []),
-      'staff_with_access', 'staff_with_basic', 'staff_with_mixed_auth' => $this->createStaffAccount(permissions: $staff_permissions),
+      'staff_with_access', 'staff_with_basic', 'staff_with_mixed_auth',
+      'staff_without_transition_permission' => $this->createStaffAccount(permissions: $staff_permissions),
     };
 
     $download = str_contains($suffix, '{message_uuid}');
@@ -359,6 +681,16 @@ final class StaffApiAccessMatrixKernelTest extends StaffApiKernelTestBase {
         $this->assertSame([$application->uuid()], array_column($payload['data'], 'id'));
         $this->assertMatchesRegularExpression('/^[A-Za-z0-9_-]{43}$/', $payload['data'][0]['version']);
       }
+      if ($workflow_read) {
+        $this->assertNotEmpty($payload['data']['statuses']);
+        $this->assertNull($payload['data']['rollbackPreview']);
+        if ($account_kind === 'staff_with_access') {
+          $this->assertSame([$statuses['in_bearbeitung']->uuid()], array_column(array_column($payload['data']['allowedTargets'], 'status'), 'id'));
+        }
+        else {
+          $this->assertSame([], $payload['data']['allowedTargets']);
+        }
+      }
       if ($workflow_write || in_array($request_factory, ['createDataWriteRequest', 'createAssignmentWriteRequest'], TRUE)) {
         $revision = $this->entityTypeManager()->getStorage('application')->loadUnchanged($application->id());
         $this->assertGreaterThan((int) $application->getRevisionId(), (int) $revision->getRevisionId());
@@ -374,6 +706,133 @@ final class StaffApiAccessMatrixKernelTest extends StaffApiKernelTestBase {
         $this->assertIsArray($payload['data']['notifications']);
       }
     }
+  }
+
+  /**
+   * Renders the same status in list, detail, workflow and revision history.
+   */
+  public function testStatusPresentationAcrossReads(): void {
+    [$application, $statuses] = $this->createWorkflowCase();
+    $this->installEntitySchema('application_comment');
+    $this->installSchema('beantragt_application', [
+      ApplicationMessageReadState::TABLE,
+      ApplicationEventReadState::RECEIPTS_TABLE,
+    ]);
+    $status = $statuses['in_bearbeitung'];
+    $status->set('field_citizen_label_de', 'Wird geprüft');
+    $status->set('field_citizen_label_en', 'Under review')->save();
+    $expected = [
+      'id' => $status->uuid(),
+      'machineName' => 'in_bearbeitung',
+      'label' => 'In Bearbeitung',
+      'citizenLabel' => ['de' => 'Wird geprüft', 'en' => 'Under review'],
+      'color' => '#7c3aed',
+      'icon' => 'i-lucide-pencil',
+      'weight' => 30,
+      'isTerminal' => FALSE,
+      'semanticFlags' => ['documents_received'],
+    ];
+    $staff = $this->createStaffAccount(permissions: [
+      'view published application entities',
+      'manage workflow transitions',
+      'edit any application entities',
+    ]);
+    $scope = '?jurisdiction=staff-api-city&organisation=staff-api-office';
+    $case_path = self::APPLICATIONS . '/' . $application->uuid();
+    $response = $this->request(Request::create($case_path . '/workflow' . $scope), $staff);
+    $this->assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+    $workflow = json_decode((string) $response->getContent(), TRUE, flags: JSON_THROW_ON_ERROR)['data'];
+    $catalogue = array_column($workflow['statuses'], NULL, 'id');
+    $this->assertSame($expected, $catalogue[$status->uuid()]);
+    $this->assertSame([$expected], array_column($workflow['allowedTargets'], 'status'));
+    $this->assertTrue($catalogue[$statuses['abgelehnt']->uuid()]['isTerminal']);
+
+    $this->setCurrentUser($staff);
+    $this->setWorkflowCaseStatus($application, $status);
+    $response = $this->request(Request::create($case_path . $scope), $staff);
+    $this->assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+    $detail = json_decode((string) $response->getContent(), TRUE, flags: JSON_THROW_ON_ERROR)['data'];
+    $this->assertSame($expected, array_diff_key($detail['status'], ['code' => TRUE, 'allowedNextIds' => TRUE]));
+    $this->assertSame('in_bearbeitung', $detail['status']['code']);
+    $this->assertSame([$statuses['eingegangen']->uuid(), $status->uuid()], array_column($detail['timeline'], 'id'));
+    $this->assertSame($expected, array_diff_key($detail['timeline'][1], ['status' => TRUE, 'timestamp' => TRUE]));
+    $this->assertSame('in_bearbeitung', $detail['timeline'][1]['status']);
+
+    $response = $this->request(Request::create(self::APPLICATIONS . $scope), $staff);
+    $this->assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+    $list = json_decode((string) $response->getContent(), TRUE, flags: JSON_THROW_ON_ERROR);
+    $row = $list['data'][0];
+    $this->assertSame($application->uuid(), $row['id']);
+    $this->assertSame($expected, array_diff_key($row['status'], ['code' => TRUE, 'allowedNextIds' => TRUE]));
+    $this->assertSame($expected, array_column($list['meta']['workflowStatuses'], NULL, 'id')[$status->uuid()]);
+
+    $response = $this->request(Request::create($case_path . '/workflow' . $scope), $staff);
+    $this->assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+    $workflow = json_decode((string) $response->getContent(), TRUE, flags: JSON_THROW_ON_ERROR)['data'];
+    $this->assertSame($catalogue[$statuses['eingegangen']->uuid()], $workflow['rollbackTarget']);
+  }
+
+  /**
+   * Provides authors for the latest status change.
+   */
+  public static function rollbackPreviewAuthors(): iterable {
+    yield 'manual change' => [FALSE];
+    yield 'system change' => [TRUE];
+  }
+
+  /**
+   * The workflow read uses the legacy preview's status change and author.
+   */
+  #[DataProvider('rollbackPreviewAuthors')]
+  public function testWorkflowRollbackPreview(bool $system): void {
+    [$application, $statuses] = $this->createWorkflowCase();
+    $writer = $this->createStaffAccount(permissions: [
+      'view published application entities',
+      'manage workflow transitions',
+      'edit any application entities',
+    ]);
+    $this->setCurrentUser($writer);
+    if ($system) {
+      // Kernel setup installs the user schema, without running user_install().
+      User::create(['uid' => 0, 'status' => 0, 'name' => ''])->save();
+      $application->markSystemStatusChange(SemanticStatusChanger::CASE_SYSTEM_ACCEPTED);
+    }
+    $this->setWorkflowCaseStatus($application, $statuses['in_bearbeitung']);
+    $created = (int) $application->getRevisionCreationTime();
+    $status_revision_id = (int) $application->getRevisionId();
+
+    // A later edit must not supply the status change's time or author.
+    $application->setNewRevision(TRUE);
+    $application->setRevisionCreationTime($created + 60);
+    $application->setRevisionUserId($system ? (int) $writer->id() : 0);
+    $application->set('field_due_date', '2026-12-10')->save();
+
+    $legacy = $this->request(Request::create('/api/admin/applications/' . $application->id() . '/status-rollback-target'), $writer);
+    $this->assertSame(200, $legacy->getStatusCode(), (string) $legacy->getContent());
+    $legacy_data = json_decode((string) $legacy->getContent(), TRUE, flags: JSON_THROW_ON_ERROR);
+    $this->assertTrue($legacy_data['available']);
+    $this->assertSame($statuses['eingegangen']->uuid(), $legacy_data['targetStatus']['id']);
+    $this->assertSame([
+      'id' => $status_revision_id,
+      'created' => $created,
+    ] + ($system ? ['authorSystem' => TRUE] : ['authorName' => $writer->getDisplayName()]), $legacy_data['currentStatusRevision']);
+
+    $path = self::APPLICATIONS . '/' . $application->uuid() . '/workflow?jurisdiction=staff-api-city&organisation=staff-api-office';
+    $response = $this->request(Request::create($path), $writer);
+    $this->assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+    $this->assertTrue($response->headers->hasCacheControlDirective('no-store'));
+    $data = json_decode((string) $response->getContent(), TRUE, flags: JSON_THROW_ON_ERROR)['data'];
+    $this->assertSame($legacy_data['targetStatus']['id'], $data['rollbackTarget']['id']);
+    $this->assertSame($legacy_data['targetStatus']['label'], $data['rollbackTarget']['label']);
+    $this->assertSame([
+      'unavailableReason' => NULL,
+      'excludedStatus' => NULL,
+      'currentStatusRevision' => [
+        'created' => $legacy_data['currentStatusRevision']['created'],
+        'authorName' => $legacy_data['currentStatusRevision']['authorName'] ?? NULL,
+        'authorSystem' => $legacy_data['currentStatusRevision']['authorSystem'] ?? FALSE,
+      ],
+    ], $data['rollbackPreview']);
   }
 
   /**
@@ -597,7 +1056,7 @@ final class StaffApiAccessMatrixKernelTest extends StaffApiKernelTestBase {
   /**
    * Creates a confirmed application in the requested organisation.
    */
-  private function createApplication(?string $uuid = NULL): ApplicationInterface {
+  private function createApplication(?string $uuid = NULL, string $publication_scope = 'intranet'): ApplicationInterface {
     $this->installEntitySchema('form_schema');
     $this->installEntitySchema('application_comment');
     $this->setCurrentUser($this->createUser(['bypass beantragt group scope', 'view published form_schema entities']));
@@ -626,7 +1085,7 @@ final class StaffApiAccessMatrixKernelTest extends StaffApiKernelTestBase {
         ],
       ], JSON_THROW_ON_ERROR),
       'field_workflow_status' => 'published',
-      'field_publication_scope' => 'intranet',
+      'field_publication_scope' => $publication_scope,
       'status' => TRUE,
     ]);
     $form->save();

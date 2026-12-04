@@ -272,18 +272,41 @@ final class WorkflowRevisionKernelTest extends GroupKernelTestBase {
    */
   public function testStaffReadWorkflowTargetsAndRollback(): void {
     $flow = $this->baseFlow();
+    $flow['statuses'][1]['description'] = 'Die Unterlagen wurden auf Vollständigkeit geprüft.';
+    $flow['statuses'][1]['attributes'] = [
+      [
+        'code' => 'anzahl',
+        'datatype' => 'number',
+        'description' => 'Anzahl der Belege',
+        'order' => 20,
+        'default_value' => 0,
+      ],
+      ['code' => 'pruefergebnis', 'description' => 'Allgemeines Prüfergebnis'],
+    ];
+    $flow['transitions'][0]['condition'] = 'Wenn alle eingereichten Belege geprüft wurden.';
     $flow['transitions'][0]['attributes'] = [
       [
         'code' => 'pruefergebnis',
         'datatype' => 'singlevaluelist',
         'required' => TRUE,
-        'values' => [['key' => 'vollstaendig', 'label' => 'Vollständig']],
+        'description' => 'Ergebnis der Vollständigkeitsprüfung',
+        'datatype_description' => 'Wählen Sie das Ergebnis der Prüfung.',
+        'order' => 10,
+        'default_value' => 'vollstaendig',
+        'values' => [
+          ['key' => 'vollstaendig', 'name' => 'Vollständig', 'internal_id' => 70],
+          ['key' => 'unvollstaendig', 'name' => 'Unterlagen fehlen'],
+        ],
+        'validation' => ['internal_id' => 71],
       ],
       ['code' => 'festwert', 'datatype' => 'string', 'variable' => FALSE],
     ];
+    $next = $this->catalogueStatus('vollstaendigkeit_geprueft');
+    $next->set('field_citizen_label_de', 'Unterlagen gesichtet');
+    $next->set('field_citizen_label_en', 'Documents reviewed');
+    $next->save();
     $form = $this->createForm($flow);
     $application = $this->createApplication($form);
-    $next = $this->catalogueStatus('vollstaendigkeit_geprueft');
     $start = $this->catalogueStatus('eingegangen');
 
     $this->setCurrentUser($this->staff(['edit any application entities', 'manage workflow transitions']));
@@ -295,16 +318,50 @@ final class WorkflowRevisionKernelTest extends GroupKernelTestBase {
     $this->assertSame(array_column($legacy['allowed_next'], 'uuid'), $detail['data']['status']['allowedNextIds']);
     $this->assertSame([$next->uuid()], $detail['data']['status']['allowedNextIds']);
     $this->assertSame(array_column($flow['statuses'], 'machineName'), array_column($data['statuses'], 'machineName'));
-    $this->assertSame($next->uuid(), $data['allowedTargets'][0]['status']['id']);
+    $this->assertTrue($legacy['override']);
+    $legacy_definition = json_decode($legacy['definition'], TRUE, flags: JSON_THROW_ON_ERROR);
+    $legacy_status = $legacy_definition['statuses'][1];
+    $legacy_transition = $legacy_definition['transitions'][0];
+    $legacy_result = $legacy_transition['attributes'][0];
+    $legacy_count = $legacy_status['attributes'][0];
+    $this->assertCount(1, $data['allowedTargets']);
+    $target = $data['allowedTargets'][0];
+    $this->assertSame($legacy['allowed_next'][0]['uuid'], $target['status']['id']);
+    $this->assertSame($legacy_status['machineName'], $target['status']['machineName']);
+    $citizen_label = [
+      'de' => $next->get('field_citizen_label_de')->value,
+      'en' => $next->get('field_citizen_label_en')->value,
+    ];
+    $this->assertSame($citizen_label, $target['status']['citizenLabel']);
+    $this->assertSame($citizen_label, $data['statuses'][1]['citizenLabel']);
+    $this->assertSame($legacy_status['description'], $target['targetDescription']);
+    $this->assertSame($legacy_transition['condition'], $target['condition']);
     $this->assertSame([
       [
-        'code' => 'pruefergebnis',
-        'datatype' => 'singlevaluelist',
-        'required' => TRUE,
-        'allowedValues' => ['vollstaendig'],
+        'code' => $legacy_result['code'],
+        'datatype' => $legacy_result['datatype'],
+        'required' => $legacy_result['required'],
+        'description' => $legacy_result['description'],
+        'order' => $legacy_result['order'],
+        'datatypeDescription' => $legacy_result['datatype_description'],
+        'defaultValue' => $legacy_result['default_value'],
+        'allowedValues' => array_column($legacy_result['values'], 'key'),
+        'values' => array_map(static fn(array $option): array => [
+          'key' => $option['key'],
+          'name' => $option['name'],
+        ], $legacy_result['values']),
       ],
-    ], $data['allowedTargets'][0]['attributes']);
+      [
+        'code' => $legacy_count['code'],
+        'datatype' => $legacy_count['datatype'],
+        'required' => FALSE,
+        'description' => $legacy_count['description'],
+        'order' => $legacy_count['order'],
+        'defaultValue' => $legacy_count['default_value'],
+      ],
+    ], $target['attributes']);
     $this->assertNull($data['rollbackTarget']);
+    $this->assertNull($data['rollbackPreview']);
     $this->assertSame([], $data['correctionTargets']);
 
     $writer = $this->getCurrentUser();
@@ -312,7 +369,8 @@ final class WorkflowRevisionKernelTest extends GroupKernelTestBase {
     $application = $this->reload($application);
     $legacy_rollback = ApplicationDataController::create($this->container)->statusRollbackTarget($application);
     $this->assertTrue(json_decode((string) $legacy_rollback->getContent(), TRUE)['available']);
-    $this->assertSame($start->uuid(), $this->staffWorkflow($application)['data']['rollbackTarget']['id']);
+    $rollback_target = $this->staffWorkflow($application)['data']['rollbackTarget'];
+    $this->assertSame($start->uuid(), $rollback_target['id']);
 
     foreach ([['edit any application entities'], ['manage workflow transitions']] as $permissions) {
       $this->setCurrentUser($this->staff($permissions));
@@ -320,13 +378,76 @@ final class WorkflowRevisionKernelTest extends GroupKernelTestBase {
       $this->assertSame($data['statuses'], $read_only['statuses']);
       $this->assertSame([], $read_only['allowedTargets']);
       $this->assertNull($read_only['rollbackTarget']);
+      $this->assertNull($read_only['rollbackPreview']);
       $this->assertSame([], $read_only['correctionTargets']);
       $this->assertSame([], $this->staffDetail($application)['data']['status']['allowedNextIds']);
     }
 
     $this->setCurrentUser($writer);
     $this->republish($form, $this->withoutStatus($flow, 'eingegangen'));
-    $this->assertNull($this->staffWorkflow($application)['data']['rollbackTarget']);
+    $legacy_rollback = ApplicationDataController::create($this->container)->statusRollbackTarget($application);
+    $legacy_preview = json_decode((string) $legacy_rollback->getContent(), TRUE, flags: JSON_THROW_ON_ERROR);
+    $this->assertFalse($legacy_preview['available']);
+    $this->assertSame('target_not_in_workflow', $legacy_preview['reason']);
+    $this->assertArrayNotHasKey('currentStatusRevision', $legacy_preview);
+    $workflow = $this->staffWorkflow($application)['data'];
+    $this->assertNull($workflow['rollbackTarget']);
+    $this->assertSame($legacy_preview['targetStatus']['color'], $rollback_target['color']);
+    $this->assertSame($legacy_preview['targetStatus']['icon'], $rollback_target['icon']);
+    $this->assertSame([
+      'unavailableReason' => $legacy_preview['reason'],
+      'excludedStatus' => $rollback_target,
+      'currentStatusRevision' => NULL,
+    ], $workflow['rollbackPreview']);
+  }
+
+  /**
+   * Keeps the dialog display rules for older stored definitions.
+   */
+  public function testStaffWorkflowDisplaysLegacyAttributeShapes(): void {
+    $flow = $this->baseFlow();
+    $flow['statuses'][1]['description'] = str_repeat('Z', 1001);
+    $flow['transitions'][0]['description'] = str_repeat('B', 501);
+    $options = [
+      'offen',
+      ['key' => 'WEITER', 'name' => str_repeat('W', 129)],
+      ['key' => 'weiter', 'name' => 'Zweite Beschriftung'],
+    ];
+    for ($index = 0; $index < 47; $index++) {
+      $options[] = "option_$index";
+    }
+    $options[] = ['key' => 'zuletzt', 'name' => 'Letzte Beschriftung'];
+    $flow['transitions'][0]['attributes'] = [
+      [
+        'code' => 'pruefergebnis',
+        'datatype' => 'singlevaluelist',
+        'label' => str_repeat('L', 256),
+        'datatypeDescription' => str_repeat('H', 501),
+        'defaultValue' => ' offen ',
+        'options' => $options,
+        'order' => 10001,
+      ],
+      ['code' => 'kommentar', 'datatype' => 'string', 'order' => -25.5],
+      ['code' => 'hinweis', 'datatype' => 'string', 'order' => '-10001'],
+    ];
+    $application = $this->createApplication($this->createForm($flow));
+    $this->setCurrentUser($this->staff(['edit any application entities', 'manage workflow transitions']));
+    $target = $this->staffWorkflow($application)['data']['allowedTargets'][0];
+    $this->assertSame(str_repeat('Z', 1000), $target['targetDescription']);
+    $this->assertSame(str_repeat('B', 500), $target['condition']);
+    $this->assertSame(['hinweis', 'kommentar', 'pruefergebnis'], array_column($target['attributes'], 'code'));
+    $this->assertSame([-10000, 0, 10000], array_column($target['attributes'], 'order'));
+    $attribute = $target['attributes'][2];
+    $this->assertSame(str_repeat('L', 255), $attribute['description']);
+    $this->assertSame(str_repeat('H', 500), $attribute['datatypeDescription']);
+    $this->assertSame('offen', $attribute['defaultValue']);
+    $this->assertSame(array_map(static fn(string|array $option): string => is_array($option) ? $option['key'] : $option, $options), $attribute['allowedValues']);
+    $this->assertSame($attribute['allowedValues'], array_column($attribute['values'], 'key'));
+    $names = array_column($attribute['values'], 'name', 'key');
+    $this->assertSame('offen', $names['offen']);
+    $this->assertSame('WEITER', $names['WEITER']);
+    $this->assertSame(str_repeat('W', 128), $names['weiter']);
+    $this->assertSame('zuletzt', $names['zuletzt']);
   }
 
   /**

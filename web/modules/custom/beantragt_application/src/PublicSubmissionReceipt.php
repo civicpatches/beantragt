@@ -21,12 +21,10 @@ final class PublicSubmissionReceipt {
   public static function build(ApplicationInterface $application): ?array {
     $reference = (string) $application->getReferenceNumber();
     $created = $application->getCreatedTime();
-    $title = $application->hasField('field_receipt_form_title')
-      ? trim((string) $application->get('field_receipt_form_title')->value)
-      : '';
+    $title = self::storedFormTitle($application);
     // Older submissions lack the original public title. A label-only edit
     // could have updated the form revision in place since they were submitted.
-    if (trim($reference) === '' || $created <= 0 || $title === '') {
+    if (trim($reference) === '' || $created <= 0 || $title === NULL) {
       return NULL;
     }
 
@@ -49,6 +47,16 @@ final class PublicSubmissionReceipt {
       'jurisdictionName' => $jurisdiction_name !== '' ? $jurisdiction_name : NULL,
       'organisationName' => $organisation_name !== '' ? $organisation_name : NULL,
     ];
+  }
+
+  /**
+   * Returns the public form title captured at intake when available.
+   */
+  public static function storedFormTitle(ApplicationInterface $application): ?string {
+    $title = $application->hasField('field_receipt_form_title')
+      ? trim((string) $application->get('field_receipt_form_title')->value)
+      : '';
+    return $title !== '' ? $title : NULL;
   }
 
   /**

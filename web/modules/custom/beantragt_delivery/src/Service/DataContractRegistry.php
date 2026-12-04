@@ -37,6 +37,11 @@ class DataContractRegistry {
         'sourceUri' => 'urn:beantragt:demo:wohngeld-demo:0.1',
         'sha256' => '285ed8c9e25d105bccfab6d3d9a08e727c8ceab923e0badd7a1e2c02e145a722',
       ],
+      '0.2' => [
+        'directory' => 'fim/wohngeld-demo/0.2',
+        'sourceUri' => 'urn:beantragt:demo:wohngeld-demo:0.2',
+        'sha256' => '0dc9e29abf4724df4df7de3d455f179a5f1dca46e00d07f25de5a8f10a592fcd',
+      ],
     ],
     'fim:vereinszuschuss-demo' => [
       '0.1' => [

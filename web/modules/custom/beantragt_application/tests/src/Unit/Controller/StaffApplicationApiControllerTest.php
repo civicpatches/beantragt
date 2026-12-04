@@ -1253,6 +1253,10 @@ final class StaffApplicationApiControllerTest extends UnitTestCase {
     ?array $expected_sorts = NULL,
   ): QueryInterface {
     $query = $this->createMock(QueryInterface::class);
+    $count_query = $this->createMock(QueryInterface::class);
+    $count_query->method('execute')->willReturn(count($ids));
+    $query->method('allRevisions')->willReturnSelf();
+    $query->method('count')->willReturn($count_query);
     $query->method('accessCheck')->with(FALSE)->willReturnSelf();
     if ($expected_sorts === NULL) {
       $query->method('sort')->willReturnSelf();

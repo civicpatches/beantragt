@@ -29,7 +29,6 @@ use Drupal\Core\Entity\EntityStorageException;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Entity\FieldableEntityInterface;
 use Drupal\Core\Session\AccountInterface;
-use Drupal\user\UserInterface;
 use Symfony\Component\DependencyInjection\ContainerInterface;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
@@ -72,11 +71,6 @@ final class ApplicationDataController extends ControllerBase {
    * Error code of an undo whose target the form's workflow no longer has.
    */
   public const ROLLBACK_TARGET_NOT_IN_WORKFLOW_CODE = ApplicationWorkflowMutation::ROLLBACK_TARGET_NOT_IN_WORKFLOW_CODE;
-
-  /**
-   * Reason of the rollback target endpoint for the same case.
-   */
-  public const ROLLBACK_TARGET_NOT_IN_WORKFLOW_REASON = 'target_not_in_workflow';
 
   /**
    * Constructs an ApplicationDataController.
@@ -425,7 +419,8 @@ final class ApplicationDataController extends ControllerBase {
    */
   public function view(ApplicationInterface $application): JsonResponse {
     $sensitive = $this->dataEditAccess->requiresProtectedReveal($application);
-    $can_reveal = !$sensitive || $this->accountCanRevealProtectedData($application, $this->currentUser);
+    $gate = $this->protectedDataGate ?? new ProtectedDataGate($this->applicationCaseScope);
+    $can_reveal = !$sensitive || $gate->canRevealApplicationData($application, $this->currentUser);
     $data = $can_reveal
       ? $this->revealDataJson($application->getData())
       : $this->redactApplicationData($application);
@@ -566,8 +561,8 @@ final class ApplicationDataController extends ControllerBase {
    * Returns the previous distinct workflow status from revision history.
    */
   public function statusRollbackTarget(ApplicationInterface $application): JsonResponse {
-    $rollback_context = $this->workflowRead->rollbackContext($application, $this->currentUser);
-    if ($rollback_context === NULL) {
+    $preview = $this->workflowRead->rollbackPreview($application, $this->currentUser);
+    if ($preview === NULL) {
       return new JsonResponse(
             [
               'available' => FALSE,
@@ -575,26 +570,26 @@ final class ApplicationDataController extends ControllerBase {
         );
     }
 
-    $previous_revision = $rollback_context['targetRevision'];
-    $target_status_id = (int) ($previous_revision->get('field_workflow_status')->target_id ?? 0);
-    if (!$this->workflowRead->rollbackTargetInWorkflow($application, $target_status_id)) {
+    $previous_revision = $preview['targetRevision'];
+    if ($preview['unavailableReason'] !== NULL) {
       // Said before the click: the page offers the status correction.
       return new JsonResponse([
         'available' => FALSE,
-        'reason' => self::ROLLBACK_TARGET_NOT_IN_WORKFLOW_REASON,
+        'reason' => $preview['unavailableReason'],
         'currentStatus' => $this->statusSummaryFromApplication($application),
         'targetStatus' => $this->statusSummaryFromApplication($previous_revision),
       ]);
     }
 
-    return new JsonResponse(
-          [
-            'available' => TRUE,
-            'currentStatus' => $this->statusSummaryFromApplication($application),
-            'targetStatus' => $this->statusSummaryFromApplication($previous_revision),
-            'currentStatusRevision' => $this->revisionSummary($rollback_context['currentStatusRevision']),
-          ]
-      );
+    $status_revision = $preview['currentStatusRevision'];
+    $revision_summary = ['id' => (int) $status_revision->getRevisionId()]
+      + $this->workflowRead->statusRevisionDetails($status_revision, $this->currentUser);
+    return new JsonResponse([
+      'available' => TRUE,
+      'currentStatus' => $this->statusSummaryFromApplication($application),
+      'targetStatus' => $this->statusSummaryFromApplication($previous_revision),
+      'currentStatusRevision' => $revision_summary,
+    ]);
   }
 
   /**
@@ -719,53 +714,6 @@ final class ApplicationDataController extends ControllerBase {
             ApplicationDataProtectionService::REDACTED_MARKER => TRUE,
           ]
       );
-  }
-
-  /**
-   * Returns TRUE when an account may reveal sensitive application data values.
-   */
-  private function accountCanRevealProtectedData(ApplicationInterface $application, AccountInterface $account): bool {
-    if ($account->hasPermission('administer application entities')
-          || $account->hasPermission('bypass beantragt group scope')
-      ) {
-      return TRUE;
-    }
-    if (!$account->hasPermission('view protected application data')) {
-      return FALSE;
-    }
-    return $this->protectedDataAccess($application, $account)->isAllowed();
-  }
-
-  /**
-   * Builds revision metadata for the admin status history UI.
-   *
-   * @return array<string, mixed>
-   *   Revision id, timestamp and author (or authorSystem for automatic
-   *   changes) for the status history UI.
-   */
-  private function revisionSummary(ApplicationInterface $application): array {
-    $summary = [
-      'id' => (int) $application->getRevisionId(),
-    ];
-
-    $created = (int) $application->getRevisionCreationTime();
-    if ($created > 0) {
-      $summary['created'] = $created;
-    }
-
-    $revision_user = $application->getRevisionUser();
-    if ($revision_user instanceof AccountInterface && $revision_user->isAnonymous()) {
-      // Automatic changes (uid 0) belong to the system, not to "Anonymous".
-      $summary['authorSystem'] = TRUE;
-    }
-    elseif ($revision_user instanceof UserInterface && $revision_user->access('view label', $this->currentUser)) {
-      // Core grants "view label" on every user; the check only honours a
-      // module that forbids it via hook_user_access(). The real boundary is
-      // the staff-only route, the same as for the applicant contact data.
-      $summary['authorName'] = $revision_user->getDisplayName();
-    }
-
-    return $summary;
   }
 
   /**

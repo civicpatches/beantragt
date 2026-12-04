@@ -336,7 +336,7 @@ final class StaffDataCorrectionKernelTest extends StaffApiKernelTestBase {
       $response = $this->request(Request::create($detail_url), $staff);
       $this->assertSame(200, $response->getStatusCode(), (string) $response->getContent());
     }
-    $this->assertSame(['staff_api'], $audit->execute()->fetchCol());
+    $this->assertSame(['staff_api', 'staff_api'], $audit->execute()->fetchCol());
 
     $response = $this->history($case, $staff);
     $this->assertSame(200, $response->getStatusCode(), (string) $response->getContent());
@@ -352,7 +352,7 @@ final class StaffDataCorrectionKernelTest extends StaffApiKernelTestBase {
     $this->assertSame(['id' => $staff->uuid(), 'name' => $staff->getDisplayName()], $entry['author']);
     $this->assertSame('Fiktiver Grund 11', $entry['reason']);
     $this->assertSame([['field' => 'message', 'before' => 'Fiktiver Wert 10', 'after' => 'Fiktiver Wert 11']], $entry['changes']);
-    $this->assertSame(['staff_api', 'admin_data_history'], $audit->execute()->fetchCol());
+    $this->assertSame(['staff_api', 'staff_api', 'admin_data_history'], $audit->execute()->fetchCol());
     $cursor = $first['meta']['nextBefore'];
     $next = '&before=' . rawurlencode($cursor);
     $this->assertError(400, 'request.invalid', $this->history($case, $another_reader, $next));
@@ -363,7 +363,7 @@ final class StaffDataCorrectionKernelTest extends StaffApiKernelTestBase {
     $this->assertNull($second['meta']['nextBefore']);
     $this->assertCount(1, $second['data']);
     $this->assertSame([['field' => 'message', 'before' => NULL, 'after' => 'Fiktiver Wert 1']], $second['data'][0]['changes']);
-    $this->assertSame(['staff_api', 'admin_data_history', 'admin_data_history'], $audit->execute()->fetchCol());
+    $this->assertSame(['staff_api', 'staff_api', 'admin_data_history', 'admin_data_history'], $audit->execute()->fetchCol());
   }
 
   /**

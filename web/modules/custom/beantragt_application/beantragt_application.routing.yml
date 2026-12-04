@@ -373,6 +373,20 @@ beantragt_application.api_v1_staff_application_detail:
       - basic_auth
       - cookie
 
+beantragt_application.api_v1_staff_application_submitted_form:
+  path: '/api/v1/staff/applications/{application_uuid}/submitted-form'
+  defaults:
+    _controller: '\Drupal\beantragt_application\Controller\StaffApplicationApiController::submittedForm'
+    _format: json
+  requirements:
+    _beantragt_staff_api: 'TRUE'
+    _permission: 'administer application entities+bypass beantragt group scope+view published application entities+view unpublished application entities'
+    application_uuid: '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+  methods: [GET]
+  options:
+    no_cache: 'TRUE'
+    _auth: [cookie]
+
 beantragt_application.api_v1_staff_application_workflow:
   path: '/api/v1/staff/applications/{application_uuid}/workflow'
   defaults:

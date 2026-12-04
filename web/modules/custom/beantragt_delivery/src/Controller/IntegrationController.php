@@ -283,7 +283,8 @@ final class IntegrationController extends ControllerBase {
         }
       }
       foreach ($rules->occurrences ?? [] as $occurrence) {
-        if (!$occurrence instanceof \stdClass) {
+        if (!$occurrence instanceof \stdClass || (property_exists($occurrence, 'rows')
+          && (!is_array($occurrence->rows) || array_filter($occurrence->rows, static fn(mixed $row): bool => !$row instanceof \stdClass) !== []))) {
           throw new IntegrationException('integration.rules_invalid');
         }
       }

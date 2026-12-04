@@ -138,7 +138,7 @@ final class ApplicationWorkflowMutation {
     }
     if ($this->workflowManager->isApplicationTransitionAllowed($application, $from, $target)) {
       $this->workflowManager->validateStaffTransitionAttributes($application, $target, $attributes);
-      foreach ($this->workflowResolver()->transitionAttributeRules($application, $from, $target) as $rule) {
+      foreach ($this->workflowResolver()->transitionAttributes($application, $from, $target) as $rule) {
         $value = $attributes[$rule['code']] ?? NULL;
         if ($rule['datatype'] === 'imagelist' && is_array($value)) {
           foreach ($value as $file_uuid) {

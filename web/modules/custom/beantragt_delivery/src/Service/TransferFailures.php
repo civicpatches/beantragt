@@ -85,6 +85,7 @@ final class TransferFailures {
     'integration.mapping_version_immutable',
     'integration.mapping_version_not_found',
     'integration.method_not_allowed',
+    'integration.occurrence_condition_invalid',
     'integration.occurrence_duplicate',
     'integration.occurrence_max_items',
     'integration.occurrence_min_items',

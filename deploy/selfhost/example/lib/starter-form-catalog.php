@@ -943,8 +943,12 @@ function beantragt_starter_form_catalog(bool $external_attachment_analysis = FAL
     $standard['title_en'] = 'Dog registration (dog tax)';
     $standard['description'] = 'Melden Sie Ihren Hund zur Hundesteuer an. Eine Ermäßigung oder Befreiung können Sie bei Bedarf mitbeantragen.';
     $standard['description_en'] = 'Register your dog for dog tax. You can also request a reduction or exemption if needed.';
-    $catalog[0]['description'] = 'FIT-Connect-Demo: Geführte Hundesteueranmeldung mit Ermäßigung oder Befreiung.';
-    $catalog[0]['description_en'] = 'FIT-Connect demo: guided dog tax registration with a reduction or exemption.';
+    // FIM S05000039 1.1 requires the reduction group, so the transferred
+    // form serves dogs with a reduction or exemption only.
+    $catalog[0]['title'] = 'Hund mit Ermäßigung oder Befreiung anmelden';
+    $catalog[0]['title_en'] = 'Register a dog with a tax reduction or exemption';
+    $catalog[0]['description'] = 'FIT-Connect-Demo: Anmeldung eines Hundes, für den Sie eine Ermäßigung oder Befreiung beantragen. Ohne Ermäßigung nutzen Sie „Hund anmelden (Hundesteuer)“.';
+    $catalog[0]['description_en'] = 'FIT-Connect demo: registration of a dog for which you request a reduction or exemption. Without a reduction, use “Dog registration (dog tax)”.';
 
     foreach ($standard['sections'] as $index => $section) {
       if ($section['id'] === 'reduction') {

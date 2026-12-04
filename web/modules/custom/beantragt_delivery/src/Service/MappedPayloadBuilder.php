@@ -36,7 +36,7 @@ final class MappedPayloadBuilder {
   public function build(array $data, array $rules, string $contract_key, string $contract_version, array $form = []): array {
     $rules = $this->rules->normalize($rules);
     $this->rules->validate($rules);
-    $paths = array_column($this->registry->paths($contract_key, $contract_version), NULL, 'pointer');
+    $paths = IntegrationRules::paths($rules, $this->registry->paths($contract_key, $contract_version));
     $mapped = array_column($rules['rules'], NULL, 'target');
     $occurrences = array_column($rules['occurrences'] ?? [], NULL, 'target');
     $values = [];
@@ -49,12 +49,27 @@ final class MappedPayloadBuilder {
         return $this->failure(array_map(fn(array $error): array => $this->error($error['pointer'], 'type', $error['code'], $mapped[$error['pointer']]['source'] ?? NULL), $errors));
       }
     }
+    // Optional rows are enabled only by their boolean form answer. Skip
+    // disabled slots entirely, even if stale values exist for their fields.
+    foreach ($occurrences as $pointer => &$occurrence) {
+      if (isset($occurrence['rows'])) {
+        if ($form === []) {
+          return $this->failure([$this->error($pointer, 'items', 'integration.occurrence_target_invalid')]);
+        }
+        $occurrence['rows'] = array_filter($occurrence['rows'], static fn(object $row): bool => !isset($row->when) || ($data[$row->when] ?? NULL) === TRUE);
+        $present[$pointer] = TRUE;
+      }
+    }
+    unset($occurrence);
     foreach ($mapped as $pointer => $rule) {
       $source = $rule['source'];
       $field = $fields[$source] ?? NULL;
       $multiple = $field !== NULL && $this->rules->isMultiple($field);
       if (!isset($paths[$pointer]) || $paths[$pointer]['type'] === 'object' || ($paths[$pointer]['type'] === 'array' && !$multiple)) {
         $errors[] = $this->error($pointer, 'type', 'integration.target_unsupported', $source);
+        continue;
+      }
+      if (isset($paths[$pointer]['row_array']) && !isset($occurrences[$paths[$pointer]['row_array']]['rows'][$paths[$pointer]['row_index']])) {
         continue;
       }
       if (!array_key_exists($source, $data) || self::isAbsent($data[$source])) {
@@ -119,7 +134,7 @@ final class MappedPayloadBuilder {
       }
       $values[$pointer] = $value;
     }
-    foreach (array_keys($values) as $pointer) {
+    foreach ([...array_keys($values), ...array_keys($present)] as $pointer) {
       do {
         $present[$pointer] = TRUE;
         $pointer = substr($pointer, 0, (int) strrpos($pointer, '/'));
@@ -152,6 +167,15 @@ final class MappedPayloadBuilder {
     }
     foreach ($this->validator->validate($payload, $contract_key, $contract_version) as $error) {
       foreach ($mapped as $pointer => $rule) {
+        $path = $paths[$pointer];
+        if (isset($path['row_array'])) {
+          $rows = array_flip(array_keys($occurrences[$path['row_array']]['rows']));
+          if (!isset($rows[$path['row_index']])) {
+            continue;
+          }
+          $prefix = $path['row_array'] . '/';
+          $pointer = $prefix . $rows[$path['row_index']] . substr($pointer, strlen($prefix . $path['row_index']));
+        }
         if ($this->concrete($pointer) === $error['pointer']) {
           $error['source'] = $rule['source'];
           break;
@@ -169,7 +193,7 @@ final class MappedPayloadBuilder {
   }
 
   /**
-   * Builds a schema node while preserving object and single-array semantics.
+   * Builds a schema node while preserving object and array semantics.
    */
   private function node(string $pointer, bool $required, array $paths, array $children, array $mapped, array $values, array $present, array $occurrences, array &$errors): array {
     if (!$required && !isset($present[$pointer])) {
@@ -205,6 +229,14 @@ final class MappedPayloadBuilder {
       if (!isset($occurrences[$pointer])) {
         $errors[] = $this->error($pointer, 'items', 'integration.repeating_source_unsupported');
         return [FALSE, NULL];
+      }
+      if (isset($occurrences[$pointer]['rows'])) {
+        $items = [];
+        foreach (array_keys($occurrences[$pointer]['rows']) as $index) {
+          [, $item] = $this->node($pointer . '/' . $index, TRUE, $paths, $children, $mapped, $values, $present, $occurrences, $errors);
+          $items[] = $item;
+        }
+        return [TRUE, $items];
       }
       [, $item] = $this->node($pointer . '/*', TRUE, $paths, $children, $mapped, $values, $present, $occurrences, $errors);
       return [TRUE, [$item]];

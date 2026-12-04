@@ -137,9 +137,9 @@ final class ApplicationDataProtectionService {
    * Writes to the beantragt_protected_access_log table (never the values);
    * the logger fallback only exists for hand-built instances in unit tests.
    */
-  public function logProtectedReveal(ApplicationInterface $application, AccountInterface $account, string $channel): void {
+  public function logProtectedReveal(ApplicationInterface $application, AccountInterface $account, string $channel, bool $deduplicate = TRUE): void {
     if ($this->accessLog instanceof ProtectedAccessLog) {
-      $this->accessLog->record($application, $account, $channel);
+      $this->accessLog->record($application, $account, $channel, $deduplicate);
       return;
     }
     $this->logger->notice(

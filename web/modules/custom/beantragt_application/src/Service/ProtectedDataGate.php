@@ -33,6 +33,18 @@ class ProtectedDataGate {
   }
 
   /**
+   * Checks whether a staff case detail may reveal protected application values.
+   */
+  public function canRevealApplicationData(ApplicationInterface $application, AccountInterface $account): bool {
+    if ($account->hasPermission('administer application entities')
+      || $account->hasPermission('bypass beantragt group scope')) {
+      return TRUE;
+    }
+    return $account->hasPermission('view protected application data')
+      && $this->allows($application, $account);
+  }
+
+  /**
    * Checks the permission for staff findings and protected file fields.
    */
   public static function canReadProtectedAttachmentData(AccountInterface $account): bool {

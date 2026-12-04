@@ -2,6 +2,21 @@
 
 Changes of the open edition. Earlier releases were not published.
 
+## 0.12.0 (2026-12-04)
+
+### Features
+
+* **api:** expose the submitted form and case origin to staff
+* **api:** return the rollback preview details to staff
+* **api:** return the status dialog texts in the staff workflow read
+
+### Bug Fixes
+
+* **api:** keep the submitted form honest and free of sensitive defaults
+* **api:** match the legacy case detail for status names, missing form revisions and reveal rights
+* **api:** present every status reference with the same fields
+* **delivery:** classify occurrence_condition_invalid as permanent
+
 ## 0.11.0 (2026-12-01)
 
 ### Features

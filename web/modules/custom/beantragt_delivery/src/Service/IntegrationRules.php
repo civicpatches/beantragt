@@ -55,6 +55,11 @@ final class IntegrationRules {
         $rules['rules'][$index]['valueMap'] = (object) $rule['valueMap'];
       }
     }
+    foreach (is_array($rules['occurrences'] ?? NULL) ? $rules['occurrences'] : [] as $index => $occurrence) {
+      if (is_array($occurrence) && is_array($occurrence['rows'] ?? NULL)) {
+        $rules['occurrences'][$index]['rows'] = array_map(static fn(mixed $row): mixed => is_array($row) ? (object) $row : $row, $occurrence['rows']);
+      }
+    }
     return $rules;
   }
 
@@ -69,6 +74,12 @@ final class IntegrationRules {
     }
     foreach ($object->rules as $rule) {
       if ($rule instanceof \stdClass && property_exists($rule, 'valueMap') && !$rule->valueMap instanceof \stdClass) {
+        throw new IntegrationException('integration.rules_invalid');
+      }
+    }
+    foreach ($object->occurrences ?? [] as $occurrence) {
+      if ($occurrence instanceof \stdClass && property_exists($occurrence, 'rows')
+        && (!is_array($occurrence->rows) || array_filter($occurrence->rows, static fn(mixed $row): bool => !$row instanceof \stdClass) !== [])) {
         throw new IntegrationException('integration.rules_invalid');
       }
     }
@@ -96,7 +107,7 @@ final class IntegrationRules {
     $rules = $this->normalize($rules);
     $this->validate($rules);
     $fields = $this->fields($form);
-    $paths = array_column($this->registry->paths($key, $version), NULL, 'pointer');
+    $paths = self::paths($rules, $this->registry->paths($key, $version));
     $mapped = array_column($rules['rules'], NULL, 'target');
     $occurrences = [];
     $errors = [];
@@ -105,23 +116,34 @@ final class IntegrationRules {
       if (isset($occurrences[$pointer])) {
         $errors[] = ['pointer' => $pointer, 'code' => 'integration.occurrence_duplicate'];
       }
-      $occurrences[$pointer] = TRUE;
+      $occurrences[$pointer] = $occurrence;
+      $rows = $occurrence['rows'] ?? NULL;
+      $minimum = $rows === NULL ? 1 : count(array_filter($rows, static fn(object $row): bool => !isset($row->when)));
       if (($paths[$pointer]['type'] ?? NULL) !== 'array') {
         $errors[] = ['pointer' => $pointer, 'code' => 'integration.occurrence_target_invalid'];
       }
-      elseif (($paths[$pointer]['minItems'] ?? 0) > 1) {
+      elseif ($rows !== NULL && (str_contains($pointer, '/*') || ($paths[$pointer . '/0']['type'] ?? NULL) !== 'object')) {
+        $errors[] = ['pointer' => $pointer, 'code' => 'integration.occurrence_target_invalid'];
+      }
+      elseif (($paths[$pointer]['minItems'] ?? 0) > $minimum) {
         $errors[] = ['pointer' => $pointer, 'code' => 'integration.occurrence_min_items'];
       }
-      elseif (($paths[$pointer]['maxItems'] ?? NULL) === 0) {
+      elseif (($paths[$pointer]['maxItems'] ?? PHP_INT_MAX) < ($rows === NULL ? 1 : count($rows))) {
         $errors[] = ['pointer' => $pointer, 'code' => 'integration.occurrence_max_items'];
       }
+      foreach ($rows ?? [] as $row) {
+        if (isset($row->when) && (($fields[$row->when]['type'] ?? NULL) !== 'checkbox' || $this->isMultiple($fields[$row->when]))) {
+          $errors[] = ['pointer' => $pointer, 'code' => 'integration.occurrence_condition_invalid'];
+        }
+      }
     }
-    // Every target and declaration makes its ancestor objects present. A single
-    // occurrence explicitly creates its one item; it supplies no field values.
+    // Targets and declarations make ancestor objects and declared rows present.
     $present = ['' => TRUE];
     foreach ([...array_keys($mapped), ...array_keys($occurrences)] as $pointer) {
       if (isset($occurrences[$pointer])) {
-        $present[$pointer . '/*'] = TRUE;
+        foreach (array_keys($occurrences[$pointer]['rows'] ?? ['*' => NULL]) as $index) {
+          $present[$pointer . '/' . $index] = TRUE;
+        }
       }
       do {
         $present[$pointer] = TRUE;
@@ -133,7 +155,7 @@ final class IntegrationRules {
     $required_covered = 0;
     foreach ($paths as $pointer => $path) {
       $parent = substr($pointer, 0, (int) strrpos($pointer, '/'));
-      $is_item = str_ends_with($pointer, '/*');
+      $is_item = str_ends_with($pointer, '/*') || isset($path['row']);
       $parent_present = isset($present[$parent]) || (($required_paths[$parent] ?? FALSE) && ($paths[$parent]['type'] ?? NULL) === 'object');
       $required = $pointer === '' || ($is_item
         ? isset($occurrences[$parent])
@@ -179,7 +201,7 @@ final class IntegrationRules {
       elseif ($field === NULL) {
         $code = 'integration.source_missing';
       }
-      elseif (($required_paths[$pointer] ?? FALSE) && (($field['required'] ?? FALSE) !== TRUE || isset($field['conditions']) || isset($field['conditional']) || isset($field['conditionalOn']) || isset($field['_section_condition']))) {
+      elseif (($required_paths[$pointer] ?? FALSE) && !$this->guaranteedSource($field, $path['row_condition'] ?? NULL)) {
         $code = 'integration.required_source_unguaranteed';
       }
       elseif (!$this->compatibleType($field, (array) $path['type'], isset($rule['valueMap'])) || (($path['format'] ?? NULL) === 'date' && $field['type'] !== 'date')) {
@@ -222,6 +244,50 @@ final class IntegrationRules {
   }
 
   /**
+   * Projects array item paths for declared, explicitly mapped form rows.
+   */
+  public static function paths(array $rules, array $contract_paths): array {
+    $paths = [];
+    $occurrences = array_column($rules['occurrences'] ?? [], NULL, 'target');
+    foreach ($contract_paths as $path) {
+      $pointer = $path['pointer'];
+      $wildcard = strpos($pointer, '/*');
+      $array = $wildcard === FALSE ? NULL : substr($pointer, 0, $wildcard);
+      $rows = $array === NULL ? NULL : ($occurrences[$array]['rows'] ?? NULL);
+      if ($rows === NULL) {
+        $paths[$pointer] = $path;
+        continue;
+      }
+      foreach ($rows as $index => $row) {
+        $concrete = $array . '/' . $index . substr($pointer, $wildcard + 2);
+        $paths[$concrete] = [
+          'pointer' => $concrete,
+          'row_array' => $array,
+          'row_index' => $index,
+          'row_condition' => $row->when ?? NULL,
+        ] + $path;
+        if (strlen($pointer) === $wildcard + 2) {
+          $paths[$concrete]['row'] = TRUE;
+        }
+      }
+    }
+    return $paths;
+  }
+
+  /**
+   * Requires a required field visible on every activation of the target row.
+   */
+  private function guaranteedSource(array $field, ?string $when): bool {
+    if (($field['required'] ?? FALSE) !== TRUE || isset($field['conditions'])
+      || isset($field['conditional']) || isset($field['_section_condition'])) {
+      return FALSE;
+    }
+    $condition = $field['conditionalOn'] ?? NULL;
+    return $condition === NULL || ($when !== NULL && is_array($condition) && count($condition) === 2
+      && ($condition['fieldId'] ?? NULL) === $when && ($condition['value'] ?? NULL) === TRUE);
+  }
+
+  /**
    * Collects fields by their immutable machine identifiers.
    */
   public function fields(array $form): array {
@@ -253,10 +319,19 @@ final class IntegrationRules {
    * Describes changes affecting values or their accepted domain.
    */
   public function compatibility(array $rules, array $original, array $candidate): array {
+    $rules = $this->normalize($rules);
     $before = $this->fields($original);
     $after = $this->fields($candidate);
     $errors = [];
-    foreach ($rules['rules'] as $rule) {
+    $sources = $rules['rules'];
+    foreach ($rules['occurrences'] ?? [] as $occurrence) {
+      foreach ($occurrence['rows'] ?? [] as $row) {
+        if (isset($row->when)) {
+          $sources[] = ['target' => $occurrence['target'], 'source' => $row->when];
+        }
+      }
+    }
+    foreach ($sources as $rule) {
       $id = $rule['source'];
       if (!isset($after[$id])) {
         $errors[] = ['pointer' => $rule['target'], 'source' => $id, 'code' => 'integration.source_missing'];

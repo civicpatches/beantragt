@@ -332,6 +332,40 @@ final class FitConnectReplyPollerTest extends KernelTestBase {
   }
 
   /**
+   * A pending Wohngeld decision becomes downloadable after staff releases it.
+   */
+  public function testWohngeldDecisionReachesApplicantPortalAfterRelease(): void {
+    $this->application->method('getDeliveryRoute')->willReturn('portal');
+    $this->replyData = [
+      'title' => 'Wohngeldbescheid (Bewilligung), synthetisch',
+      'externalReference' => 'WoGO-2026-1',
+      'outcome' => 'approved',
+      'releaseStatus' => 'pending',
+    ];
+    $service = $this->service(TRUE, FALSE, 0, persistPdf: TRUE);
+    $result = $this->poller($service)->poll();
+    self::assertSame(1, $result['imported']);
+    self::assertSame(1, $result['accepted']);
+    $applicant = $this->createMock(AccountInterface::class);
+    $applicant->method('id')->willReturn(7);
+    $pending = $service->listForApplication($this->application, TRUE)[0];
+    self::assertSame('pending', $pending['status']);
+    self::assertSame([], $service->listForApplication($this->application, FALSE, $applicant));
+
+    $service->release($this->application, $pending['id']);
+    $visible = $service->listForApplication($this->application, FALSE, $applicant);
+    self::assertCount(1, $visible);
+    self::assertSame('postal', $visible[0]['deliveryRoute']);
+    self::assertSame('postal', $visible[0]['notificationState']);
+    self::assertSame('released', $visible[0]['status']);
+    self::assertSame($this->replyData['title'], $visible[0]['title']);
+    self::assertSame('application/pdf', $visible[0]['documents'][0]['mimeType']);
+    $file = $service->download($this->application, $pending['id'], $visible[0]['documents'][0]['id'], FALSE, $applicant);
+    self::assertSame('bescheid.pdf', $file->getFilename());
+    self::assertSame(hash_file('sha512', $file->getFileUri()), $visible[0]['documents'][0]['sha512']);
+  }
+
+  /**
    * A filing receipt marked as released breaks the contract and is refused.
    */
   public function testReleasedFilingReceiptFailsVerification(): void {
@@ -556,12 +590,15 @@ final class FitConnectReplyPollerTest extends KernelTestBase {
   /**
    * Service.
    */
-  private function service(bool $clean, bool $sent, int $notifications, ?SemanticStatusChanger $changer = NULL, ?ApplicationDataProtectionService $protection = NULL): ExternalResponseService {
+  private function service(bool $clean, bool $sent, int $notifications, ?SemanticStatusChanger $changer = NULL, ?ApplicationDataProtectionService $protection = NULL, bool $persistPdf = FALSE): ExternalResponseService {
+    $pdf_uri = NULL;
     $file = $this->createMock(FileInterface::class);
     $file->method('id')->willReturn(12);
     $file->method('getFilename')->willReturn('bescheid.pdf');
     $file->method('getSize')->willReturn(50);
-    $file->method('getFileUri')->willReturnCallback(fn(): string => 'private://external_responses/' . $this->application->uuid() . '/' . $this->repository->findExternal('fit_connect', self::REPLY)['uuid'] . '/bescheid.pdf');
+    $file->method('getFileUri')->willReturnCallback(function () use (&$pdf_uri): string {
+      return $pdf_uri ?? 'private://external_responses/' . $this->application->uuid() . '/' . $this->repository->findExternal('fit_connect', self::REPLY)['uuid'] . '/bescheid.pdf';
+    });
     $file_storage = $this->createMock(EntityStorageInterface::class);
     $file_storage->method('load')->with(12)->willReturn($file);
     $app_storage = $this->createMock(EntityStorageInterface::class);
@@ -570,7 +607,14 @@ final class FitConnectReplyPollerTest extends KernelTestBase {
     $this->manager = $manager;
     $manager->method('getStorage')->willReturnMap([['application', $app_storage], ['file', $file_storage]]);
     $file_repository = $this->createMock(FileRepositoryInterface::class);
-    $file_repository->method('writeData')->willReturn($file);
+    $file_repository->method('writeData')->willReturnCallback(static function (string $bytes, string $uri) use ($file, $persistPdf, &$pdf_uri): FileInterface {
+      if ($persistPdf) {
+        mkdir(dirname($uri), 0770, TRUE);
+        file_put_contents($uri, $bytes);
+        $pdf_uri = $uri;
+      }
+      return $file;
+    });
     if (!$clean) {
       $file_repository->expects(self::never())->method('writeData');
     }

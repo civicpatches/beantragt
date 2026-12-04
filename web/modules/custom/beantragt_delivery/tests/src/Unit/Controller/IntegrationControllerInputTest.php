@@ -43,6 +43,14 @@ final class IntegrationControllerInputTest extends UnitTestCase {
       ['{"data":{"compatible_revisions":{"0":1}}}', 'integration.input_invalid'],
       ['{"data":{"rules":{"version":1,"rules":{"0":{"source":"a","target":"/a"}}}}}', 'integration.rules_invalid'],
       ['{"data":{"rules":{"version":1,"rules":[],"occurrences":{}}}}', 'integration.rules_invalid'],
+      [
+        '{"data":{"rules":{"version":1,"rules":[],"occurrences":[{"mode":"rows","target":"/rows","rows":{"0":{}}}]}}}',
+        'integration.rules_invalid',
+      ],
+      [
+        '{"data":{"rules":{"version":1,"rules":[],"occurrences":[{"mode":"rows","target":"/rows","rows":[[]]}]}}}',
+        'integration.rules_invalid',
+      ],
       [str_repeat(' ', 131073), 'integration.input_too_large'],
     ] as [$input, $code]) {
       try {

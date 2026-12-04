@@ -15,6 +15,7 @@ use Drupal\beantragt_application\Service\ApplicationCorrectionTransferLock;
 use Drupal\beantragt_application\Service\ApplicationDataProtectionService;
 use Drupal\beantragt_application\Service\ApplicationDependentMutationLock;
 use Drupal\beantragt_application\Service\ApplicantScopeMutationLock;
+use Drupal\beantragt_application\Service\ApplicationWorkflowRead;
 use Drupal\beantragt_schema\Entity\FormSchemaInterface;
 use Drupal\beantragt_application\Service\EffectiveWorkflowResolver;
 use Drupal\beantragt_workflow_status\Entity\WorkflowStatusInterface;
@@ -153,30 +154,23 @@ final class ApplicationDataControllerTest extends UnitTestCase {
    */
   public function testRevisionSummaryNamesSystemInsteadOfAnonymous(): void {
     $manager = $this->createMock(EntityTypeManagerInterface::class);
-    $controller = new ApplicationDataController(
-          $this->createMock(AccountInterface::class),
-          $this->createMock(TimeInterface::class),
-          $manager,
-          new ApplicationCaseScope($manager),
-      );
-    $summary = new \ReflectionMethod($controller, 'revisionSummary');
+    $reader = new ApplicationWorkflowRead($manager, new ApplicationCaseScope($manager), NULL);
+    $viewer = $this->createMock(AccountInterface::class);
 
     $anonymous = $this->createMock(UserInterface::class);
     $anonymous->method('isAnonymous')->willReturn(TRUE);
     $anonymous->method('getDisplayName')->willReturn('Anonymous');
     $system = $this->createMock(ApplicationInterface::class);
-    $system->method('getRevisionId')->willReturn(7);
     $system->method('getRevisionUser')->willReturn($anonymous);
-    $this->assertSame(['id' => 7, 'authorSystem' => TRUE], $summary->invoke($controller, $system));
+    $this->assertSame(['authorSystem' => TRUE], $reader->statusRevisionDetails($system, $viewer));
 
     $person = $this->createMock(UserInterface::class);
     $person->method('isAnonymous')->willReturn(FALSE);
     $person->method('getDisplayName')->willReturn('Sachbearbeitung');
     $person->method('access')->willReturn(TRUE);
     $released = $this->createMock(ApplicationInterface::class);
-    $released->method('getRevisionId')->willReturn(8);
     $released->method('getRevisionUser')->willReturn($person);
-    $this->assertSame(['id' => 8, 'authorName' => 'Sachbearbeitung'], $summary->invoke($controller, $released));
+    $this->assertSame(['authorName' => 'Sachbearbeitung'], $reader->statusRevisionDetails($released, $viewer));
   }
 
   /**
@@ -1810,12 +1804,10 @@ final class ApplicationDataControllerTest extends UnitTestCase {
     $author->method('access')->with('view label', $viewer)->willReturn(FALSE);
     $author->expects($this->never())->method('getDisplayName');
     $application = $this->createMock(ApplicationInterface::class);
-    $application->method('getRevisionId')->willReturn(20);
     $application->method('getRevisionUser')->willReturn($author);
     $manager = $this->createMock(EntityTypeManagerInterface::class);
-    $controller = new ApplicationDataController($viewer, $this->createMock(TimeInterface::class), $manager, new ApplicationCaseScope($manager));
-    $summary = (new \ReflectionMethod($controller, 'revisionSummary'))->invoke($controller, $application);
-    $this->assertSame(['id' => 20], $summary);
+    $reader = new ApplicationWorkflowRead($manager, new ApplicationCaseScope($manager), NULL);
+    $this->assertSame([], $reader->statusRevisionDetails($application, $viewer));
   }
 
   /**
