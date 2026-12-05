@@ -14,10 +14,12 @@ use Symfony\Component\HttpFoundation\File\UploadedFile;
  */
 trait StaffMessageFilesTrait {
 
+  use NativePrivateFilesTrait;
+
   private const MESSAGE_PDF = "%PDF-1.4\n%%EOF\n";
 
   /**
-   * An isolated real directory for UploadedFile and BinaryFileResponse.
+   * An isolated real directory for uploaded file fixtures.
    */
   private ?string $messageFileDirectory = NULL;
 
@@ -40,7 +42,7 @@ trait StaffMessageFilesTrait {
     $directory = sys_get_temp_dir() . '/staff-message-files-' . $this->getDatabasePrefix();
     $this->assertTrue(mkdir($directory, 0700));
     $this->messageFileDirectory = $directory;
-    $this->setSetting('file_private_path', $directory . '/private');
+    $this->prepareNativePrivateFiles();
     $this->container->set('beantragt_application.attachment_scanner', new AttachmentScanService());
   }
 
@@ -57,6 +59,7 @@ trait StaffMessageFilesTrait {
    * {@inheritdoc}
    */
   protected function tearDown(): void {
+    $this->cleanNativePrivateFiles();
     if ($this->messageFileDirectory !== NULL) {
       $this->container->get('file_system')->deleteRecursive($this->messageFileDirectory);
     }

@@ -13,8 +13,8 @@ use Drupal\beantragt_application\Service\AttachmentAnalysisSourcePreparer;
 use Drupal\beantragt_application\Service\DocumentGuardClientInterface;
 use Drupal\beantragt_application\Service\PublicApplicationAttachmentClaimService;
 use Drupal\beantragt_schema\Entity\FormSchemaInterface;
+use Drupal\Core\File\FileExists;
 use Drupal\Core\DependencyInjection\ContainerBuilder;
-use Drupal\Core\File\FileSystemInterface;
 use Drupal\Core\Session\AnonymousUserSession;
 use Drupal\Core\StreamWrapper\PrivateStream;
 use Drupal\group\Entity\GroupInterface;
@@ -31,6 +31,8 @@ use Symfony\Component\HttpFoundation\Request;
 #[Group('beantragt_application')]
 final class AttachmentAnalysisRedactionKernelTest extends GroupKernelTestBase {
 
+  use NativePrivateFilesTrait;
+
   /**
    * {@inheritdoc}
    */
@@ -38,7 +40,7 @@ final class AttachmentAnalysisRedactionKernelTest extends GroupKernelTestBase {
     'basic_auth', 'datetime', 'file', 'jsonapi', 'json_form_widget',
     'serialization', 'beantragt_schema', 'beantragt_workflow',
     'beantragt_workflow_status', 'beantragt_application', 'beantragt_group',
-    'beantragt_roles_api',
+    'beantragt_roles_api', 'beantragt_private_files',
   ];
 
   private const ATTACHMENT_TOKEN = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuv';
@@ -85,7 +87,6 @@ final class AttachmentAnalysisRedactionKernelTest extends GroupKernelTestBase {
    */
   protected function setUp(): void {
     foreach ([
-      'BEANTRAGT_APPLICATION_DATA_ENCRYPTION_KEY' => str_repeat('k', 32),
       'NUXT_DRUPAL_SERVICE_USER' => 'nuxt_service',
       'NUXT_DRUPAL_SERVICE_PASSWORD' => 'test-secret',
     ] as $name => $value) {
@@ -93,7 +94,7 @@ final class AttachmentAnalysisRedactionKernelTest extends GroupKernelTestBase {
       putenv($name . '=' . $value);
     }
     parent::setUp();
-    $this->setSetting('file_private_path', $this->siteDirectory . '/private');
+    $this->prepareNativePrivateFiles();
     $this->container->get('stream_wrapper_manager')->register();
     $this->installConfig(['user', 'beantragt_group', 'beantragt_application']);
     foreach (['file', 'form_schema', 'workflow_status', 'application', 'application_attachment'] as $type) {
@@ -164,6 +165,7 @@ final class AttachmentAnalysisRedactionKernelTest extends GroupKernelTestBase {
    * {@inheritdoc}
    */
   protected function tearDown(): void {
+    $this->cleanNativePrivateFiles();
     foreach ($this->originalEnv as $name => $value) {
       putenv($value === FALSE ? $name : $name . '=' . $value);
     }
@@ -240,7 +242,8 @@ final class AttachmentAnalysisRedactionKernelTest extends GroupKernelTestBase {
     $this->assertTrue($claimed->get('field_claim_token_hash')->isEmpty());
     $file = $claimed->get('field_file')->entity;
     $this->assertTrue($file->isPermanent());
-    $this->assertSame($contents, file_get_contents($file->getFileUri()));
+    $this->assertSame($contents, $this->container->get('beantragt_private_files.store')->read($file, strlen($contents)));
+    $this->assertStringStartsWith("BTF\x01\x01", (string) file_get_contents($file->getFileUri()));
   }
 
   /**
@@ -331,15 +334,10 @@ final class AttachmentAnalysisRedactionKernelTest extends GroupKernelTestBase {
    */
   private function attachment(string $filename, string $mime_type, string $contents): ApplicationAttachmentInterface {
     $directory = 'private://application_attachments';
-    $this->assertTrue($this->container->get('file_system')->prepareDirectory($directory, FileSystemInterface::CREATE_DIRECTORY));
     $uri = $directory . '/' . $filename;
-    $this->assertSame(strlen($contents), file_put_contents($uri, $contents));
-    $file = $this->entityTypeManager()->getStorage('file')->create([
-      'filename' => $filename,
-      'uri' => $uri,
-      'filemime' => $mime_type,
-      'status' => 0,
-    ]);
+    $file = $this->container->get('beantragt_private_files.store')->write($contents, $uri, FileExists::Error);
+    $file->setMimeType($mime_type);
+    $file->setTemporary();
     $file->save();
     $metadata = [
       'version' => 2,

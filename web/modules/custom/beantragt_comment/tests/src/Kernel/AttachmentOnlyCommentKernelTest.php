@@ -8,9 +8,9 @@ use Drupal\beantragt_application\Service\AttachmentScanService;
 use Drupal\beantragt_comment\Controller\CommentApiController;
 use Drupal\beantragt_comment\Entity\ApplicationComment;
 use Drupal\Core\DependencyInjection\ContainerBuilder;
-use Drupal\Core\File\FileSystemInterface;
+use Drupal\Core\File\FileExists;
 use Drupal\Core\StreamWrapper\PrivateStream;
-use Drupal\file\Entity\File;
+use Drupal\Tests\beantragt_application\Kernel\NativePrivateFilesTrait;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use Drupal\user\Entity\User;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -26,6 +26,8 @@ use Symfony\Component\HttpFoundation\Response;
 #[CoversClass(CommentApiController::class)]
 #[Group('beantragt_comment')]
 final class AttachmentOnlyCommentKernelTest extends GroupKernelTestBase {
+
+  use NativePrivateFilesTrait;
 
   private const APPLICATION_UUID = '90000000-0000-4000-8000-000000000001';
 
@@ -43,6 +45,7 @@ final class AttachmentOnlyCommentKernelTest extends GroupKernelTestBase {
     'beantragt_schema',
     'beantragt_workflow_status',
     'beantragt_application',
+    'beantragt_private_files',
     'beantragt_group',
     'beantragt_roles_api',
     'beantragt_workflow',
@@ -57,6 +60,14 @@ final class AttachmentOnlyCommentKernelTest extends GroupKernelTestBase {
     parent::register($container);
     $container->register('stream_wrapper.private', PrivateStream::class)
       ->addTag('stream_wrapper', ['scheme' => 'private']);
+  }
+
+  /**
+   * {@inheritdoc}
+   */
+  protected function tearDown(): void {
+    $this->cleanNativePrivateFiles();
+    parent::tearDown();
   }
 
   /**
@@ -84,7 +95,7 @@ final class AttachmentOnlyCommentKernelTest extends GroupKernelTestBase {
    */
   #[DataProvider('replyRoles')]
   public function testCanRetryWithSameUploadAfterSaveFailure(string $author_role): void {
-    $this->setSetting('file_private_path', $this->siteDirectory . '/private');
+    $this->prepareNativePrivateFiles();
     foreach (['application', 'application_comment', 'application_attachment', 'file'] as $type) {
       $this->installEntitySchema($type);
     }
@@ -95,11 +106,10 @@ final class AttachmentOnlyCommentKernelTest extends GroupKernelTestBase {
     }
     $uid = (int) $this->getCurrentUser()->id();
 
-    $directory = 'private://application_comments/1';
-    $this->assertTrue($this->container->get('file_system')->prepareDirectory($directory, FileSystemInterface::CREATE_DIRECTORY));
-    $uri = $directory . '/reply.pdf';
-    $this->assertNotFalse(file_put_contents($uri, "%PDF-1.4\n%%EOF\n"));
-    $file = File::create(['uri' => $uri, 'uid' => $uid]);
+    $file = $this->container->get('beantragt_private_files.store')
+      ->write("%PDF-1.4\n%%EOF\n", 'private://application_comments/1/reply.pdf', FileExists::Error);
+    $file->setOwnerId($uid);
+    $file->setTemporary();
     $file->save();
 
     $manager = $this->container->get('entity_type.manager');

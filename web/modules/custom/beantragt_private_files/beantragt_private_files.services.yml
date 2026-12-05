@@ -1,0 +1,14 @@
+services:
+  beantragt_private_files.store:
+    class: Drupal\beantragt_private_files\PrivateFileStore
+    arguments: ['@entity_type.manager', '@current_user', '@database', '@state', '@logger.channel.beantragt_private_files']
+  beantragt_private_files.migration:
+    class: Drupal\beantragt_private_files\Migration
+    arguments: ['@beantragt_private_files.store', '@entity_type.manager', '@database', '@state', '@datetime.time', '@lock']
+  logger.channel.beantragt_private_files:
+    parent: logger.channel_base
+    arguments: ['beantragt_private_files']
+  beantragt_private_files.jsonapi:
+    class: Drupal\beantragt_private_files\EventSubscriber\JsonApiWriteSubscriber
+    tags:
+      - { name: event_subscriber }

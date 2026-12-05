@@ -8,6 +8,7 @@ dependencies:
   - drupal:datetime
   - group:group
   - beantragt_compute_api:beantragt_compute_api
+  - beantragt_private_files:beantragt_private_files
   - beantragt_roles_api:beantragt_roles_api
   - beantragt_schema:beantragt_schema
   - beantragt_workflow_status:beantragt_workflow_status

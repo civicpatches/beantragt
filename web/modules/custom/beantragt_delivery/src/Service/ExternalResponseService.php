@@ -14,6 +14,8 @@ use Drupal\beantragt_application\Service\AttachmentScanServiceInterface;
 use Drupal\beantragt_delivery\Exception\DeliveryRouteException;
 use Drupal\beantragt_delivery\Service\Postbox\PostboxTransportInterface;
 use Drupal\beantragt_notification\Service\NotificationMailer;
+use Drupal\beantragt_private_files\PrivateFileException;
+use Drupal\beantragt_private_files\PrivateFileStore;
 use Drupal\beantragt_roles_api\BeantragtRoles;
 use Drupal\beantragt_workflow\Service\SemanticStatusChanger;
 use Drupal\Component\Datetime\TimeInterface;
@@ -23,7 +25,6 @@ use Drupal\Core\File\FileExists;
 use Drupal\Core\File\FileSystemInterface;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\file\FileInterface;
-use Drupal\file\FileRepositoryInterface;
 use Drupal\group\Entity\GroupInterface;
 
 /**
@@ -55,7 +56,7 @@ final class ExternalResponseService {
     private readonly ExternalResponseRepository $repository,
     private readonly EntityTypeManagerInterface $entityTypeManager,
     private readonly FileSystemInterface $fileSystem,
-    private readonly FileRepositoryInterface $fileRepository,
+    private readonly ?PrivateFileStore $privateFiles,
     private readonly AttachmentScanServiceInterface $scanner,
     private readonly ApplicationDependentMutationLock $mutationLock,
     private readonly UuidInterface $uuid,
@@ -165,6 +166,8 @@ final class ExternalResponseService {
     }
     $this->lock($application);
     $files = [];
+    $publications = [];
+    $committing = FALSE;
     $transaction = $this->repository->startTransaction();
     try {
       // The retention run anonymizes under the same lock: an application
@@ -179,6 +182,7 @@ final class ExternalResponseService {
         if ((int) $existing['application_id'] !== (int) $application->id()) {
           throw new \UnexpectedValueException('External response is assigned to another application.');
         }
+        $this->verifyResponseDocuments($application, $existing);
         return [$this->serialize($application, $existing), FALSE];
       }
       $this->validateDocuments($documents);
@@ -190,14 +194,12 @@ final class ExternalResponseService {
       }
       $uuid = $this->uuid->generate();
       $directory = 'private://external_responses/' . $application->uuid() . '/' . $uuid;
-      if (!$this->fileSystem->prepareDirectory($directory, FileSystemInterface::CREATE_DIRECTORY | FileSystemInterface::MODIFY_PERMISSIONS)) {
-        throw new \RuntimeException('External response storage is unavailable.');
-      }
       $rows = [];
       foreach ($documents as $document) {
         $document_uuid = $this->uuid->generate();
-        $file = $this->fileRepository->writeData($document['bytes'], $directory . '/' . $document_uuid . '.pdf', FileExists::Error);
+        [$file, $publication] = $this->privateFiles()->writeWithReceipt($document['bytes'], $directory . '/' . $document_uuid . '.pdf', FileExists::Error);
         $files[] = $file;
+        $publications[] = $publication;
         $file->setFilename($document['filename']);
         $file->setOwnerId((int) $application->getOwnerId());
         $file->save();
@@ -240,17 +242,23 @@ final class ExternalResponseService {
         $file->setPermanent();
         $file->save();
       }
-      // Application deletion owns cleanup after successful persistence.
-      $files = [];
+      $response = $this->serialize($application, $row);
+      foreach ($publications as $publication) {
+        $this->privateFiles()->finish($publication);
+      }
       if ($released) {
         $this->notify($application, $uuid);
       }
-      return [$this->serialize($application, $row), TRUE];
+      $committing = TRUE;
+      $transaction->commitOrRelease();
+      return [$response, TRUE];
     }
     catch (\Throwable $exception) {
-      $transaction->rollBack();
-      foreach ($files as $file) {
-        $file->delete();
+      if (!$committing) {
+        $transaction->rollBack();
+        foreach (array_reverse($publications) as $publication) {
+          $publication->rollback();
+        }
       }
       throw $exception;
     }
@@ -271,6 +279,17 @@ final class ExternalResponseService {
       return NULL;
     }
     return $this->serialize($application, $row);
+  }
+
+  /**
+   * Requires a durable and readable import before acknowledging a reply.
+   */
+  public function verifyImport(ApplicationInterface $application, string $source, string $external_id): void {
+    $row = $this->repository->findExternal($source, $external_id);
+    if ($row === NULL || (int) $row['application_id'] !== (int) $application->id()) {
+      throw new \OutOfBoundsException('External response not found.');
+    }
+    $this->verifyResponseDocuments($application, $row);
   }
 
   /**
@@ -310,6 +329,7 @@ final class ExternalResponseService {
       if (($row['kind'] ?? self::KIND_DECISION) === self::KIND_FILING_RECEIPT) {
         throw new \DomainException('A filing receipt is never released to the applicant.');
       }
+      $this->verifyResponseDocuments($application, $row);
       // Provision at release time from the stored route; a second
       // release changes nothing and announces nothing.
       $now = $this->time->getCurrentTime();
@@ -350,6 +370,13 @@ final class ExternalResponseService {
   }
 
   /**
+   * Returns the managed PDF after checking download access and integrity.
+   */
+  public function download(ApplicationInterface $application, string $response_uuid, string $file_uuid, bool $staff, ?AccountInterface $reader = NULL): FileInterface {
+    return $this->downloadContents($application, $response_uuid, $file_uuid, $staff, $reader)['file'];
+  }
+
+  /**
    * Returns an application-bound document, with pending files for staff only.
    *
    * A response marked as containing protected data is served to staff only
@@ -360,8 +387,11 @@ final class ExternalResponseService {
    * positively: the owner of the application, or an account whose email
    * matches the applicant email of the application (public submission).
    * Every other reader counts as staff.
+   *
+   * @return array{file: \Drupal\file\FileInterface, bytes: string}
+   *   The managed file and its verified plaintext.
    */
-  public function download(ApplicationInterface $application, string $response_uuid, string $file_uuid, bool $staff, ?AccountInterface $reader = NULL): FileInterface {
+  public function downloadContents(ApplicationInterface $application, string $response_uuid, string $file_uuid, bool $staff, ?AccountInterface $reader = NULL): array {
     $row = $this->requireResponse($application, $response_uuid);
     if (!$staff && $row['released'] === NULL) {
       throw new \OutOfBoundsException('External response not found.');
@@ -374,14 +404,11 @@ final class ExternalResponseService {
       if ($document['uuid'] !== $file_uuid) {
         continue;
       }
-      $file = $this->entityTypeManager->getStorage('file')->load($document['file_id']);
-      $prefix = 'private://external_responses/' . $application->uuid() . '/' . $response_uuid . '/';
-      if (!$file instanceof FileInterface || !str_starts_with($file->getFileUri(), $prefix) || !is_file($file->getFileUri())) {
-        break;
-      }
+      $file = $this->loadDocument($application, $response_uuid, $document);
       if ($protected) {
         $this->dataProtection->logProtectedReveal($application, $reader, 'external_response_download');
       }
+      $bytes = $this->readDocument($file, $document, $row['source']);
       // Retrieval evidence: only the positively identified applicant of a
       // released response (pending ones are refused above for non-staff),
       // never staff, the service account or a bulk case.
@@ -389,9 +416,52 @@ final class ExternalResponseService {
         $this->confirmedMailbox?->auditRead($application, $reader);
         $this->repository->retrieved($response_uuid, $this->time->getCurrentTime());
       }
-      return $file;
+      return ['file' => $file, 'bytes' => $bytes];
     }
     throw new \OutOfBoundsException('External response document not found.');
+  }
+
+  /**
+   * Resolves a managed file within this response's directory.
+   */
+  private function loadDocument(ApplicationInterface $application, string $response_uuid, array $document): FileInterface {
+    $file = $this->entityTypeManager->getStorage('file')->load($document['file_id']);
+    $prefix = 'private://external_responses/' . $application->uuid() . '/' . $response_uuid . '/';
+    if (!$file instanceof FileInterface || !str_starts_with($file->getFileUri(), $prefix) || !$this->privateFiles()->exists($file)) {
+      throw new \OutOfBoundsException('External response document not found.');
+    }
+    return $file;
+  }
+
+  /**
+   * Authenticates stored bytes and checks the original protocol digest.
+   */
+  private function readDocument(FileInterface $file, array $document, string $source): string {
+    $limit = $source === 'fit_connect' ? FitConnectReplyVerifier::MAX_DOCUMENT_BYTES : self::MAX_DOCUMENT_BYTES;
+    $bytes = $this->privateFiles()->read($file, $limit);
+    if (!hash_equals((string) $document['sha512'], hash('sha512', $bytes))) {
+      throw new PrivateFileException('External response document integrity check failed.');
+    }
+    return $bytes;
+  }
+
+  /**
+   * Checks all referenced PDFs before confirming a replay or provision.
+   */
+  private function verifyResponseDocuments(ApplicationInterface $application, array $row): void {
+    $documents = $this->repository->documents($row['uuid']);
+    $limit = $row['source'] === 'fit_connect' ? FitConnectReplyVerifier::MAX_TOTAL_DOCUMENT_BYTES : self::MAX_TOTAL_BYTES;
+    if ($documents === [] || count($documents) > 10) {
+      throw new PrivateFileException('External response document set is incomplete.');
+    }
+    $total = 0;
+    foreach ($documents as $document) {
+      $file = $this->loadDocument($application, $row['uuid'], $document);
+      $total += strlen($this->readDocument($file, $document, $row['source']));
+      if ($total > $limit) {
+        throw new PrivateFileException('External response document set exceeds its size limit.');
+      }
+    }
   }
 
   /**
@@ -674,7 +744,7 @@ final class ExternalResponseService {
         'id' => $document['uuid'],
         'filename' => $file->getFilename(),
         'mimeType' => 'application/pdf',
-        'size' => (int) $file->getSize(),
+        'size' => $this->privateFiles()->plaintextSize($file),
         'sha512' => $document['sha512'],
         'downloadUrl' => '/api/applications/' . $application->id() . '/responses/' . $row['uuid'] . '/documents/' . $document['uuid'] . '/download',
       ];
@@ -700,6 +770,13 @@ final class ExternalResponseService {
       $output[$field . 'At'] = $row[$field] === NULL ? NULL : (int) $row[$field];
     }
     return $output;
+  }
+
+  /**
+   * Requires the private store after the module activation update.
+   */
+  private function privateFiles(): PrivateFileStore {
+    return $this->privateFiles ?? throw new PrivateFileException('Private file storage is unavailable.');
   }
 
 }

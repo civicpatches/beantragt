@@ -107,17 +107,71 @@ Der Dokumentendienst erwartet im Gesundheitscheck `status: ok` und erreichbare I
 
 ## Aktualisieren
 
+Beim ersten Upgrade auf ein Release mit verschlüsselten Anlagen gilt das Verfahren im geschlossenen Wartungsfenster weiter unten.
+
 Ein Update verwendet den Quellbaum des neuen Releases. Der Projektname `beantragt-selfhost` steht in `compose.yaml`, deshalb übernimmt der neue Quellbaum Datenbank, Dateien und Geheimnisse aus den bestehenden Volumes. `.env` und eine vorhandene `compose.override.yaml` werden aus dem bisherigen Verzeichnis übernommen, `BEANTRAGT_VERSION` wird auf den neuen Release-Tag gesetzt. Eine Sicherung der Volumes vor dem Update erlaubt die Rückkehr zur vorherigen Version.
 
 ```sh
 cd deploy/selfhost
 docker compose pull
+docker compose up -d --wait db
+docker compose run --rm --no-deps -T --entrypoint /bin/sh drupal \
+  /opt/selfhost/start-drupal.sh drush updatedb --yes
 docker compose up -d --wait --wait-timeout 300
-docker compose exec drupal sh /opt/selfhost/start-drupal.sh \
-  drush updatedb --yes
 ```
 
-`drush updatedb` führt die Datenbank-Updates der Module aus und leert danach die Caches. Der Aufruf über `start-drupal.sh` lädt die Geheimnisse des Containers. Ein direkt mit `docker compose exec drupal drush` gestarteter Prozess erhält sie nicht. Beim Build aus den Quellen gelten für alle drei Befehle dieselben `-f`-Angaben wie beim Start. Hinweise zu einzelnen Releases stehen in der Betriebsanleitung des jeweiligen Tags.
+`drush updatedb` führt die Datenbank-Updates der Module aus und leert danach die Caches. Der Aufruf über `start-drupal.sh` lädt die Geheimnisse des Containers. Ein direkt mit `docker compose exec drupal drush` gestarteter Prozess erhält sie nicht. Beim Build aus den Quellen gelten für jeden Befehl dieselben `-f`-Angaben wie bei der ursprünglichen Installation. Hinweise zu einzelnen Releases stehen in der Betriebsanleitung des jeweiligen Tags.
+
+### Erstes Upgrade auf verschlüsselte Anlagen
+
+Schließe den externen Zugang, pausiere Hintergrundprozesse und stoppe die alte UI sowie nginx und Drupal. Die Datenbank bleibt aktiv. Verwende durchgehend das bestehende Compose-Projekt mit seinen bisherigen Overrides. Gleiche den privaten Mount vor dem Stoppen mit der Konfiguration der laufenden Altinstallation ab. Prüfe die Wiederherstellung einer zusammengehörigen Sicherung aus Datenbank, privatem Volume und Anwendungsschlüssel mit dem alten Image. Verwahre den Anwendungsschlüssel separat. Das Update prüft damit einen bestehenden verschlüsselten Antragsdatensatz. Fehlt der Datensatz oder der passende Schlüssel, stoppt das Upgrade bis zur Wiederherstellung aus dem gesicherten Bestand.
+
+Erfasse die Volume-ID einmalig **im Verzeichnis des alten Releases**, im geschlossenen Wartungsfenster mit dem verifizierten Altvolume. Die ID ist unabhängig vom Anwendungsschlüssel. Gibt es bereits eine Markierung oder ID in der Datenbank, prüfe die Zuordnung anhand der dokumentierten Altinstallation, bevor du fortfährst.
+
+```sh
+docker compose stop ui nginx drupal
+docker compose run --rm --no-deps -T --entrypoint /bin/sh drupal \
+  /opt/selfhost/start-drupal.sh drush php:eval '
+    $path = \Drupal\Core\StreamWrapper\PrivateStream::basePath();
+    if (!is_string($path) || $path === "") {
+      throw new \RuntimeException("The private path is missing.");
+    }
+    $root = realpath(str_starts_with($path, "/") ? $path : DRUPAL_ROOT . "/" . $path);
+    $state = \Drupal::state();
+    $name = "beantragt_private_files.volume_identity";
+    if (!$root || !is_dir($root) || $state->get($name) !== NULL) {
+      throw new \RuntimeException("Verify the old private volume and pairing before continuing.");
+    }
+    $id = bin2hex(random_bytes(32));
+    $marker = fopen($root . "/.beantragt-private-files-volume", "xb");
+    if (!$marker || fwrite($marker, $id) !== strlen($id) || !fflush($marker)
+        || !fsync($marker) || !fclose($marker)) {
+      throw new \RuntimeException("Could not record the established private volume identity.");
+    }
+    $state->set($name, $id);
+    $state->set("system.maintenance_mode", TRUE);
+  '
+```
+
+Nimm die Volume-ID in die zusammengehörige Sicherung für dieses Upgrade auf. Übernimm die bestehende Konfiguration in das neue Release-Verzeichnis. Führe die folgenden Befehle **im Verzeichnis des neuen Releases** mit demselben Compose-Projekt, denselben Overrides, Volumes und Secrets aus. Compose startet die Drupal-Servicekonfiguration einmalig mit den üblichen RAM-Mounts. Verwende `--backup-verified` erst nach erfolgreicher Wiederherstellungsprobe. Stoppe bei jedem Fehler und halte den externen Zugang geschlossen. Öffne ihn erst nach grünem Abschlusscheck, gesundem Webstart und Funktionsprüfung.
+
+```sh
+(
+  set -e
+  docker compose pull
+  docker compose up -d --wait db
+  docker compose run --rm --no-deps -T --entrypoint /bin/sh drupal \
+    /opt/selfhost/start-drupal.sh sh -ec '
+      drush updatedb --yes
+      drush beantragt:private-files-encrypt --dry-run
+      drush beantragt:private-files-encrypt --backup-verified
+      drush beantragt:private-files-encrypt --check
+    '
+  docker compose up -d --wait --wait-timeout 300
+  docker compose exec drupal sh /opt/selfhost/start-drupal.sh \
+    drush php:eval '\Drupal::state()->set("system.maintenance_mode", FALSE);'
+)
+```
 
 ## FIM-Verträge für Fachverfahren
 

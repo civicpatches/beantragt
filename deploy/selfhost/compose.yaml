@@ -11,6 +11,18 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      - type: volume
+        source: database
+        target: /established-database
+        read_only: true
+        volume:
+          nocopy: true
+      - type: volume
+        source: private-files
+        target: /established-private
+        read_only: true
+        volume:
+          nocopy: true
       - db-root:/generated/db-root
       - db-client:/generated/db-client
       - drupal-secrets:/generated/drupal
@@ -41,6 +53,7 @@ services:
       retries: 24
 
   clamav:
+    tmpfs: ["/tmp:size=128m,mode=1777"]
     image: clamav/clamav-debian:1.5.5@sha256:5d5e5c417136d53eb326985c8cb7b39427e8cd70f1d8d1ab039622d80322e7cf
     volumes:
       - clamav-signatures:/var/lib/clamav
@@ -52,6 +65,7 @@ services:
       - "127.0.0.1:${MAIL_PORT:-18025}:8025"
 
   drupal:
+    tmpfs: ["/tmp:size=256m,mode=1777"]
     image: "ghcr.io/civicpatches/beantragt:${BEANTRAGT_VERSION:?set BEANTRAGT_VERSION in .env}"
     extends:
       file: compose.mail.yaml
@@ -112,6 +126,7 @@ services:
       retries: 24
 
   nginx:
+    tmpfs: ["/tmp:size=256m,mode=1777"]
     image: "ghcr.io/civicpatches/beantragt-nginx:${BEANTRAGT_VERSION:?set BEANTRAGT_VERSION in .env}"
     depends_on:
       drupal:
@@ -122,6 +137,7 @@ services:
       - public-files:/app/data/web/sites/default/files:ro
 
   ui:
+    tmpfs: ["/tmp:size=128m,mode=1777"]
     image: "ghcr.io/civicpatches/beantragt-ui-base:${BEANTRAGT_VERSION:?set BEANTRAGT_VERSION in .env}"
     entrypoint: [/bin/sh, -ec]
     command:

@@ -52,6 +52,7 @@ load_secret_environment
 # image layer. Recreate Drupal's configured temporary directory on every start.
 mkdir -p /tmp/drupal
 chmod 700 /tmp/drupal
+export TMPDIR=/tmp/drupal
 
 if [ -n "$COOKIE_DOMAIN" ]; then
   if ! echo "$COOKIE_DOMAIN" | grep -qE '^\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)*$'; then

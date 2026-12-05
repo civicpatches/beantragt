@@ -9,17 +9,17 @@ use Drupal\beantragt_application\Entity\ApplicationAttachmentInterface;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_application\Exception\AttachmentAnalysisMetadataLockedException;
 use Drupal\beantragt_application\Exception\AttachmentAnalysisSourceException;
+use Drupal\beantragt_private_files\Paths;
+use Drupal\beantragt_private_files\PrivateFileStore;
 use Drupal\beantragt_schema\Entity\FormSchemaInterface;
 use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Core\Database\Connection;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\File\FileExists;
-use Drupal\Core\File\FileSystemInterface;
 use Drupal\Core\Lock\LockBackendInterface;
 use Drupal\Core\Queue\DatabaseQueue;
 use Drupal\Core\Queue\QueueFactory;
 use Drupal\file\FileInterface;
-use Drupal\file\FileRepositoryInterface;
 use Drupal\group\Entity\GroupInterface;
 use GuzzleHttp\ClientInterface;
 use GuzzleHttp\Exception\ConnectException;
@@ -53,11 +53,11 @@ final class AttachmentAnalysisDispatcher {
     private readonly ?LockBackendInterface $lock = NULL,
     private readonly ?TimeInterface $time = NULL,
     private readonly ?DocumentGuardClientInterface $documentGuardClient = NULL,
-    private readonly ?FileSystemInterface $fileSystem = NULL,
-    private readonly ?FileRepositoryInterface $fileRepository = NULL,
+    private readonly ?PrivateFileStore $privateFiles = NULL,
     private readonly ?AttachmentStorageQuota $attachmentStorageQuota = NULL,
     private readonly ?AttachmentAnalysisMetadataWriter $metadataWriter = NULL,
     private readonly ?AttachmentAnalysisSourcePreparer $sourcePreparer = NULL,
+    private readonly ?Connection $database = NULL,
   ) {}
 
   /**
@@ -444,7 +444,7 @@ final class AttachmentAnalysisDispatcher {
     if (!$file instanceof FileInterface) {
       throw new \RuntimeException('Attachment analysis source file is missing.');
     }
-    $data = $this->readFileBytes($file);
+    $data = $this->readOriginal($attachment, $file);
     $media_type = $this->attachmentMimeType($attachment, $file);
     if (!AttachmentAnalysisSourcePreparer::handlesProfile($analysis_profile)) {
       return [
@@ -469,11 +469,26 @@ final class AttachmentAnalysisDispatcher {
    * Reads the bytes of one file entity.
    */
   private function readFileBytes(FileInterface $file): string {
-    $uri = (string) $file->getFileUri();
-    if ($uri === '' || !is_file($uri)) {
+    if (!Paths::protected((string) $file->getFileUri())) {
+      throw new \RuntimeException('Attachment file is outside protected storage.');
+    }
+    $store = $this->privateFiles ?? throw new \RuntimeException('Attachment file storage is unavailable.');
+    $bytes = $store->read($file, self::MAX_ATTACHMENT_BYTES);
+    if ($bytes === '') {
       throw new \RuntimeException('Attachment file bytes are unavailable.');
     }
-    return $this->readBoundedFile($uri);
+    return $bytes;
+  }
+
+  /**
+   * Reads authenticated source bytes and checks the recorded scan metadata.
+   */
+  private function readOriginal(ApplicationAttachmentInterface $attachment, FileInterface $file): string {
+    $bytes = $this->readFileBytes($file);
+    if (!AttachmentFileIntegrity::matchesOriginal($attachment, $bytes)) {
+      throw new \RuntimeException('Attachment file does not match the recorded upload.');
+    }
+    return $bytes;
   }
 
   /**
@@ -866,22 +881,7 @@ final class AttachmentAnalysisDispatcher {
    * Verifies persisted derivative bytes against the immutable guard report.
    */
   private function validateGuardDerivativeBytes(ApplicationAttachmentInterface $attachment, string $derivative): void {
-    $report_json = trim((string) ($attachment->get('field_guard_report')->value ?? ''));
-    try {
-      $report = json_decode($report_json, TRUE, 64, JSON_THROW_ON_ERROR);
-    }
-    catch (\JsonException $exception) {
-      throw new \RuntimeException('Document guard report is invalid.', 0, $exception);
-    }
-    $metadata = is_array($report) ? ($report['derivative'] ?? NULL) : NULL;
-    if (!is_array($metadata)
-      || !in_array($report['status'] ?? NULL, ['clean', 'redacted'], TRUE)
-      || ($metadata['mediaType'] ?? NULL) !== 'application/pdf'
-      || ($metadata['size'] ?? NULL) !== strlen($derivative)
-      || !is_string($metadata['sha256'] ?? NULL)
-      || preg_match('/^[a-f0-9]{64}$/', $metadata['sha256']) !== 1
-      || !hash_equals($metadata['sha256'], hash('sha256', $derivative))
-      || !str_starts_with($derivative, '%PDF-')) {
+    if (!AttachmentFileIntegrity::matchesDerivative($attachment, $derivative)) {
       throw new \RuntimeException('Document guard derivative does not match its report.');
     }
   }
@@ -903,42 +903,25 @@ final class AttachmentAnalysisDispatcher {
     if (in_array($guard_status, ['needs_review', 'rejected'], TRUE)) {
       return FALSE;
     }
+    $existing_derivative = NULL;
     if (in_array($guard_status, ['clean', 'redacted'], TRUE)) {
       $existing_derivative = $this->guardDerivativeFile($attachment);
       if ($existing_derivative instanceof FileInterface) {
-        $existing_uri = (string) $existing_derivative->getFileUri();
-        $existing_bytes = NULL;
-        if ($existing_uri !== '' && is_file($existing_uri)) {
-          try {
-            $existing_bytes = $this->readBoundedFile($existing_uri);
-            $this->validateGuardDerivativeBytes($attachment, $existing_bytes);
-            return TRUE;
-          }
-          catch (\RuntimeException) {
-            // Regenerate an invalid or stale derivative below.
-          }
+        try {
+          $this->validateGuardDerivativeBytes($attachment, $this->readFileBytes($existing_derivative));
+          return TRUE;
+        }
+        catch (\RuntimeException) {
+          // Regenerate from the verified original, preserving the old file
+          // and reference until a replacement is ready to publish.
         }
       }
-
-      // Die Datei faellt VOR dem Kappen der Referenz: ein Crash dazwischen
-      // hinterlaesst so eine tote Referenz, die der naechste Lauf ueber die
-      // Regenerierung selbst heilt, statt einer unreferenzierten Datei, die
-      // kein Retention-Pfad je wieder erfasst.
-      if ($existing_derivative instanceof FileInterface) {
-        $existing_derivative->delete();
-      }
-      $attachment->set('field_guard_status', 'pending');
-      $attachment->set('field_guard_report', NULL);
-      $attachment->set('field_guard_derivative', NULL);
-      $attachment->save();
       $guard_status = 'pending';
     }
     if (!in_array($guard_status, ['', 'pending', 'failed'], TRUE)) {
       throw new \RuntimeException('Document guard status is invalid.');
     }
-    if (!$this->documentGuardClient instanceof DocumentGuardClientInterface
-      || !$this->fileSystem instanceof FileSystemInterface
-      || !$this->fileRepository instanceof FileRepositoryInterface) {
+    if (!$this->documentGuardClient instanceof DocumentGuardClientInterface || $this->privateFiles === NULL) {
       throw new \RuntimeException('Document guard is not configured.');
     }
 
@@ -946,11 +929,7 @@ final class AttachmentAnalysisDispatcher {
     if (!$original_file instanceof FileInterface) {
       throw new \RuntimeException('Attachment file is missing for document guard.');
     }
-    $uri = (string) $original_file->getFileUri();
-    if ($uri === '' || !is_file($uri)) {
-      throw new \RuntimeException('Attachment file bytes are unavailable for document guard.');
-    }
-    $document = $this->readBoundedFile($uri);
+    $document = $this->readOriginal($attachment, $original_file);
 
     $result = $this->documentGuardClient->createDerivative(
       $document,
@@ -1001,36 +980,51 @@ final class AttachmentAnalysisDispatcher {
       $form_uuid,
       $field_id,
     );
-    if (!$this->fileSystem->prepareDirectory(
-      $directory,
-      FileSystemInterface::CREATE_DIRECTORY | FileSystemInterface::MODIFY_PERMISSIONS,
-    )) {
-      throw new \RuntimeException('Document guard derivative directory is unavailable.');
+    $uri = $directory . '/' . $attachment->uuid() . '.pdf';
+    // Reuse a previous month's derivative for this attachment, so repair
+    // preserves the File identity. Match the complete store-generated path.
+    $previous_uri = $existing_derivative?->getFileUri();
+    if (is_string($previous_uri) && preg_match(
+      '~^private://application_attachments/derivatives/[0-9]{4}-[0-9]{2}/' . preg_quote($form_uuid . '/' . $field_id . '/' . $attachment->uuid(), '~') . '\.pdf$~D',
+      $previous_uri,
+    ) === 1) {
+      $uri = $previous_uri;
     }
-
-    $quota_lock_name = $this->acquireDerivativeQuotaLock($form, strlen($derivative));
+    $quota_lock_name = $this->acquireDerivativeQuotaLock($form, strlen($derivative), $uri);
+    $previous_guard_fields = [
+      'field_guard_status' => $attachment->get('field_guard_status')->value,
+      'field_guard_report' => $attachment->get('field_guard_report')->value,
+      'field_guard_derivative' => $attachment->get('field_guard_derivative')->target_id,
+    ];
+    $updating_guard_fields = FALSE;
+    $transaction = NULL;
+    $committing = FALSE;
     try {
-      $derivative_file = $this->fileRepository->writeData(
-        $derivative,
-        $directory . '/' . $attachment->uuid() . '.pdf',
-        FileExists::Replace,
-      );
-      try {
-        $derivative_file->setPermanent();
-        $derivative_file->setOwnerId((int) $attachment->getOwnerId());
-        $derivative_file->save();
-        $attachment->set('field_guard_status', $status);
-        $attachment->set('field_guard_report', $report_json);
-        $attachment->set('field_guard_derivative', ['target_id' => (int) $derivative_file->id()]);
-        $attachment->save();
+      $transaction = $this->database?->startTransaction();
+      $derivative_file = $this->privateFiles->write($derivative, $uri, FileExists::Replace);
+      $derivative_file->setPermanent();
+      $derivative_file->setOwnerId((int) $attachment->getOwnerId());
+      $derivative_file->save();
+      $updating_guard_fields = TRUE;
+      $attachment->set('field_guard_status', $status);
+      $attachment->set('field_guard_report', $report_json);
+      $attachment->set('field_guard_derivative', ['target_id' => (int) $derivative_file->id()]);
+      $attachment->save();
+      $committing = TRUE;
+      $transaction?->commitOrRelease();
+    }
+    catch (\Throwable $exception) {
+      if (!$committing) {
+        $transaction?->rollBack();
       }
-      catch (\Throwable $exception) {
-        $derivative_file->delete();
-        $attachment->set('field_guard_status', 'pending');
-        $attachment->set('field_guard_report', NULL);
-        $attachment->set('field_guard_derivative', NULL);
-        throw $exception;
+      // Further job status writes must not commit an unsuccessful derivative
+      // reference or report from this cached entity.
+      if ($updating_guard_fields) {
+        foreach ($previous_guard_fields as $name => $value) {
+          $attachment->set($name, $value);
+        }
       }
+      throw $exception;
     }
     finally {
       if (is_string($quota_lock_name)) {
@@ -1044,7 +1038,7 @@ final class AttachmentAnalysisDispatcher {
   /**
    * Acquires and checks the tenant quota before storing a derivative.
    */
-  private function acquireDerivativeQuotaLock(FormSchemaInterface $form, int $derivative_size): ?string {
+  private function acquireDerivativeQuotaLock(FormSchemaInterface $form, int $derivative_size, string $uri): ?string {
     if (!$this->attachmentStorageQuota instanceof AttachmentStorageQuota) {
       return NULL;
     }
@@ -1061,7 +1055,8 @@ final class AttachmentAnalysisDispatcher {
       throw new \RuntimeException('Tenant attachment storage quota is currently being checked.');
     }
     try {
-      if ($this->attachmentStorageQuota->violationForJurisdiction($jurisdiction, $derivative_size) !== NULL) {
+      $stored_size = $derivative_size + PrivateFileStore::OVERHEAD;
+      if ($this->attachmentStorageQuota->violationForJurisdiction($jurisdiction, $stored_size, $uri) !== NULL) {
         throw new \RuntimeException('Tenant attachment storage quota would be exceeded.');
       }
     }
@@ -1071,38 +1066,6 @@ final class AttachmentAnalysisDispatcher {
     }
 
     return $lock_name;
-  }
-
-  /**
-   * Reads an attachment without ever buffering more than the payload limit.
-   */
-  private function readBoundedFile(string $uri): string {
-    $handle = fopen($uri, 'rb');
-    if ($handle === FALSE) {
-      throw new \RuntimeException('Attachment file could not be read.');
-    }
-
-    $data = '';
-    try {
-      while (!feof($handle) && strlen($data) <= self::MAX_ATTACHMENT_BYTES) {
-        $chunk = fread($handle, min(8192, self::MAX_ATTACHMENT_BYTES + 1 - strlen($data)));
-        if ($chunk === FALSE) {
-          throw new \RuntimeException('Attachment file could not be read.');
-        }
-        $data .= $chunk;
-      }
-    }
-    finally {
-      fclose($handle);
-    }
-
-    if ($data === '') {
-      throw new \RuntimeException('Attachment file could not be read.');
-    }
-    if (strlen($data) > self::MAX_ATTACHMENT_BYTES) {
-      throw new \RuntimeException('Attachment file exceeds the analysis payload limit.');
-    }
-    return $data;
   }
 
   /**

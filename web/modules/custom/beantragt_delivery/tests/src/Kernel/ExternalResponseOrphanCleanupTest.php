@@ -75,7 +75,7 @@ final class ExternalResponseOrphanCleanupTest extends KernelTestBase {
     $this->application->method('uuid')->willReturn('11111111-1111-4111-8111-111111111111');
     $manager = $this->container->get('entity_type.manager');
     $this->responses = new ExternalResponseService(
-      $this->repository, $manager, $this->container->get('file_system'), $this->container->get('file.repository'),
+      $this->repository, $manager, $this->container->get('file_system'), NULL,
       $this->createMock(AttachmentScanServiceInterface::class),
       new ApplicationDependentMutationLock($manager, $this->container->get('lock')),
       $this->container->get('uuid'), $this->container->get('datetime.time'), $this->createMock(NotificationMailer::class),

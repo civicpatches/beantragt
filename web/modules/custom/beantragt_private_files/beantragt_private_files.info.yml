@@ -1,0 +1,8 @@
+name: 'Beantragt Private Files'
+type: module
+description: 'Authenticated storage for private case payloads.'
+core_version_requirement: ^11
+package: Beantragt
+dependencies:
+  - drupal:file
+  - beantragt_schema:beantragt_schema

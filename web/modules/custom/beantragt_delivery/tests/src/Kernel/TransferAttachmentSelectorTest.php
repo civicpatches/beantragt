@@ -14,7 +14,7 @@ use Drupal\beantragt_delivery\Value\DeliveryEnvelope;
 use Drupal\beantragt_delivery\Value\FitConnectSettings;
 use Drupal\beantragt_schema\Entity\FormSchemaInterface;
 use Drupal\Core\DependencyInjection\ContainerBuilder;
-use Drupal\Core\File\FileSystemInterface;
+use Drupal\Core\File\FileExists;
 use Drupal\Core\StreamWrapper\PrivateStream;
 use Drupal\Tests\beantragt_delivery\SyntheticDataContractRegistry;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
@@ -31,10 +31,15 @@ use Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage;
 final class TransferAttachmentSelectorTest extends GroupKernelTestBase {
 
   /**
+   * Native temporary directory used for encrypted files.
+   */
+  private string $privateDirectory;
+
+  /**
    * {@inheritdoc}
    */
   protected static $modules = [
-    'basic_auth', 'datetime', 'file', 'jsonapi', 'json_form_widget', 'serialization', 'language',
+    'basic_auth', 'datetime', 'file', 'beantragt_private_files', 'jsonapi', 'json_form_widget', 'serialization', 'language',
     'beantragt_schema', 'beantragt_workflow_status', 'beantragt_application',
     'beantragt_group', 'beantragt_roles_api', 'beantragt_notification',
     'beantragt_comment', 'beantragt_delivery',
@@ -66,8 +71,11 @@ final class TransferAttachmentSelectorTest extends GroupKernelTestBase {
     $this->originalKey = getenv('BEANTRAGT_APPLICATION_DATA_ENCRYPTION_KEY');
     putenv('BEANTRAGT_APPLICATION_DATA_ENCRYPTION_KEY=' . str_repeat('a', 32));
     parent::setUp();
+    $this->container->get('keyvalue.database')->get('beantragt_private_files.test')->set('fixture', TRUE);
     $this->setSetting('beantragt_fim_contract_directory', dirname(__DIR__, 2) . '/fixtures/synthetic-contracts');
-    $this->setSetting('file_private_path', $this->siteDirectory . '/private');
+    $this->privateDirectory = realpath(sys_get_temp_dir()) . '/beantragt-private-' . bin2hex(random_bytes(12));
+    mkdir($this->privateDirectory, 0700);
+    $this->setSetting('file_private_path', $this->privateDirectory);
     $this->container->get('stream_wrapper_manager')->register();
     $this->installConfig(['user', 'system', 'file', 'beantragt_group', 'beantragt_application', 'beantragt_delivery']);
     foreach (['form_schema', 'workflow_status', 'application', 'application_attachment', 'application_comment', 'file'] as $type) {
@@ -89,7 +97,7 @@ final class TransferAttachmentSelectorTest extends GroupKernelTestBase {
     $request = Request::create('/');
     $request->setSession(new Session(new MockArraySessionStorage()));
     $this->container->get('request_stack')->push($request);
-    $this->selector = new TransferAttachmentSelector($this->entityTypeManager(), $this->container->get('beantragt_application.data_protection'));
+    $this->selector = new TransferAttachmentSelector($this->entityTypeManager(), $this->container->get('beantragt_application.data_protection'), $this->container->get('beantragt_private_files.store'));
   }
 
   /**
@@ -97,6 +105,9 @@ final class TransferAttachmentSelectorTest extends GroupKernelTestBase {
    */
   protected function tearDown(): void {
     putenv($this->originalKey === FALSE ? 'BEANTRAGT_APPLICATION_DATA_ENCRYPTION_KEY' : 'BEANTRAGT_APPLICATION_DATA_ENCRYPTION_KEY=' . $this->originalKey);
+    if (isset($this->privateDirectory)) {
+      $this->container->get('file_system')->deleteRecursive($this->privateDirectory);
+    }
     parent::tearDown();
   }
 
@@ -287,7 +298,9 @@ final class TransferAttachmentSelectorTest extends GroupKernelTestBase {
     $this->assertTrue($logs->claimFitConnectProcessing($queued['id'], 1));
     $envelope = DeliveryEnvelope::fromLogRow($logs->load($queued['id']));
     $file = $original->get('field_file')->entity;
-    file_put_contents($file->getFileUri(), $this->pdf() . 'tampered');
+    $ciphertext = file_get_contents($file->getFileUri());
+    $ciphertext[-1] = chr(ord($ciphertext[-1]) ^ 1);
+    file_put_contents($file->getFileUri(), $ciphertext);
     $result = $this->container->get('beantragt_delivery.fit_connect_gateway')->deliver($envelope, $queued['id']);
     $this->assertSame('integration.attachment_changed', $result->errorCode);
     $this->assertArrayNotHasKey('fitConnect', $logs->load($queued['id'])['metadata']);
@@ -325,9 +338,10 @@ final class TransferAttachmentSelectorTest extends GroupKernelTestBase {
     $this->assertSame($this->pdf(), $bytes[0]['bytes']);
     $this->assertCode('integration.attachment_changed', fn() => $this->selector->verified($application, $revision, $manifest, FALSE));
     $file = $attachment->get('field_file')->entity;
-    file_put_contents($file->getFileUri(), $this->pdf() . 'changed');
+    $store = $this->container->get('beantragt_private_files.store');
+    $store->write($this->pdf() . 'changed', $file->getFileUri(), FileExists::Replace);
     $this->assertCode('integration.attachment_changed', fn() => $this->selector->verified($application, $revision, $manifest, TRUE));
-    file_put_contents($file->getFileUri(), $this->pdf());
+    $this->container->get('beantragt_private_files.store')->write($this->pdf(), $file->getFileUri(), FileExists::Replace);
     $attachment->set('field_submission_revision_id', NULL)->save();
     $this->assertSame([], $this->selector->select($application, $revision, TRUE));
     $this->assertCode('integration.attachment_changed', fn() => $this->selector->verified($application, $revision, $manifest, TRUE));
@@ -342,7 +356,7 @@ final class TransferAttachmentSelectorTest extends GroupKernelTestBase {
     $file = $attachment->get('field_file')->entity;
     file_put_contents($file->getFileUri(), str_repeat('x', TransferAttachmentSelector::MAX_FILE_BYTES + 1));
     $this->assertCode('integration.attachment_bounds_exceeded', fn() => $this->selector->select($application, $revision, TRUE));
-    file_put_contents($file->getFileUri(), $this->pdf());
+    $this->container->get('beantragt_private_files.store')->write($this->pdf(), $file->getFileUri(), FileExists::Replace);
     $attachment->set('field_mime_type', 'application/octet-stream')->save();
     $this->assertCode('integration.attachment_invalid', fn() => $this->selector->select($application, $revision, TRUE));
     $attachment->set('field_mime_type', 'application/pdf')->set('field_original_filename', '../synthetic.pdf')->save();
@@ -492,17 +506,9 @@ final class TransferAttachmentSelectorTest extends GroupKernelTestBase {
    * Creates a synthetic upload with an independently verified scanner hash.
    */
   private function attachment(FormSchemaInterface $form, string $field = 'proof', string $path = 'application_attachments'): ApplicationAttachmentInterface {
-    $directory = 'private://' . $path;
-    $this->container->get('file_system')->prepareDirectory($directory, FileSystemInterface::CREATE_DIRECTORY);
-    $uri = $directory . '/' . $this->container->get('uuid')->generate() . '.pdf';
-    file_put_contents($uri, $this->pdf());
-    $file = $this->entityTypeManager()->getStorage('file')->create([
-      'uri' => $uri,
-      'filename' => 'synthetic.pdf',
-      'filemime' => 'application/pdf',
-      'filesize' => strlen($this->pdf()),
-      'uid' => $this->container->get('current_user')->id(),
-    ]);
+    $uri = 'private://' . $path . '/' . $this->container->get('uuid')->generate() . '.pdf';
+    $file = $this->container->get('beantragt_private_files.store')->write($this->pdf(), $uri, FileExists::Error);
+    $file->setFilename('synthetic.pdf');
     $file->save();
     $attachment = $this->entityTypeManager()->getStorage('application_attachment')->create([
       'uid' => $this->container->get('current_user')->id(),

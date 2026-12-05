@@ -17,6 +17,16 @@ generate() {
   fi
 }
 
+# An established database or payload volume must never receive a new master
+# key because its original secret volume was detached or lost.
+if [ -d /established-database/mysql ] \
+  || find /established-private -mindepth 1 -type f -print -quit | grep -q .; then
+  if [ ! -s /generated/drupal/BEANTRAGT_APPLICATION_DATA_ENCRYPTION_KEY ]; then
+    echo 'Restore the established application encryption secret before starting this database or private volume.' >&2
+    exit 1
+  fi
+fi
+
 generate /generated/db-root/password
 generate /generated/db-client/DB_PASSWORD
 generate /generated/drupal/DRUPAL_HASH_SALT

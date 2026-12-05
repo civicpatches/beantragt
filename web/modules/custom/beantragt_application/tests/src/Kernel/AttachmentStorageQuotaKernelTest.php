@@ -6,6 +6,7 @@ namespace Drupal\Tests\beantragt_application\Kernel;
 
 use Drupal\beantragt_application\Service\AttachmentScanResult;
 use Drupal\beantragt_application\Service\AttachmentStorageQuota;
+use Drupal\beantragt_private_files\PrivateFileStore;
 use Drupal\group\Entity\GroupInterface;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -39,6 +40,7 @@ final class AttachmentStorageQuotaKernelTest extends GroupKernelTestBase {
     'beantragt_workflow',
     'beantragt_notification',
     'beantragt_comment',
+    'beantragt_private_files',
   ];
 
   /**
@@ -62,6 +64,51 @@ final class AttachmentStorageQuotaKernelTest extends GroupKernelTestBase {
     $this->installSchema('beantragt_application', ['beantragt_ref_sequence']);
 
     $this->quota = $this->container->get('beantragt_application.attachment_storage_quota');
+  }
+
+  /**
+   * Reserves the stored derivative delta under the same lock as publication.
+   */
+  public function testDerivativeQuotaCountsFrameAndCreditsReplacement(): void {
+    $jurisdiction = $this->createGroup([
+      'type' => 'jur',
+      'label' => 'Derivative quota',
+      'field_jur_config' => json_encode(['uploads' => ['maxStorageBytes' => 289]], JSON_THROW_ON_ERROR),
+    ]);
+    $id = (int) $jurisdiction->id();
+    $this->insertForm(11, $id);
+    $this->insertApplication(101, 11, $id);
+    $this->insertAttachment(1001, 11, 101, 100, 'claimed');
+
+    $form = $this->entityTypeManager()->getStorage('form_schema')->create([
+      'field_jurisdiction' => $id,
+    ]);
+    $dispatcher = $this->container->get('beantragt_application.attachment_analysis_dispatcher');
+    $reserve = new \ReflectionMethod($dispatcher, 'acquireDerivativeQuotaLock');
+    $uri = 'private://application_attachments/derivatives/proof.pdf';
+    $lock = $this->container->get('lock');
+    try {
+      $reserve->invoke($dispatcher, $form, 101, $uri);
+      self::fail('The ciphertext frame must count towards the quota.');
+    }
+    catch (\RuntimeException $exception) {
+      self::assertStringContainsString('quota would be exceeded', $exception->getMessage());
+    }
+    $lock->release($reserve->invoke($dispatcher, $form, 100, $uri));
+
+    $this->insertFile(503, 100 + PrivateFileStore::OVERHEAD);
+    $this->container->get('database')->update('file_managed')->fields(['uri' => $uri])->condition('fid', 503)->execute();
+    $this->container->get('database')->update('application_attachment')
+      ->fields(['field_guard_derivative__target_id' => 503])->condition('id', 1001)->execute();
+    self::assertSame(289, $this->quota->usageForJurisdiction($jurisdiction)['usedStorageBytes']);
+    $lock->release($reserve->invoke($dispatcher, $form, 100, $uri));
+    try {
+      $reserve->invoke($dispatcher, $form, 100, $uri . '.new');
+      self::fail('Only the already counted URI can credit the replacement.');
+    }
+    catch (\RuntimeException $exception) {
+      self::assertStringContainsString('quota would be exceeded', $exception->getMessage());
+    }
   }
 
   /**

@@ -10,6 +10,7 @@ use Drupal\beantragt_application\Entity\ApplicationAttachmentInterface;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_application\Exception\StaffApiException;
 use Drupal\beantragt_application\Service\ApplicationDependentMutationLock;
+use Drupal\beantragt_application\Service\AttachmentFileIntegrity;
 use Drupal\beantragt_application\Service\AttachmentScanResult;
 use Drupal\beantragt_application\Service\AttachmentScanService;
 use Drupal\beantragt_application\Service\AttachmentScanServiceInterface;
@@ -20,6 +21,9 @@ use Drupal\beantragt_application\Service\TenantScopedEntityQuery;
 use Drupal\beantragt_application\StaffApiResponse;
 use Drupal\beantragt_comment\Entity\ApplicationCommentInterface;
 use Drupal\beantragt_roles_api\BeantragtRoles;
+use Drupal\beantragt_private_files\Paths;
+use Drupal\beantragt_private_files\PrivateFileException;
+use Drupal\beantragt_private_files\PrivateFileStore;
 use Drupal\beantragt_workflow\Service\SemanticStatusChanger;
 use Drupal\beantragt_workflow_status\Entity\WorkflowStatusInterface;
 use Drupal\Component\Datetime\TimeInterface;
@@ -28,16 +32,13 @@ use Drupal\Core\Access\CsrfTokenGenerator;
 use Drupal\Core\Database\Connection;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\File\FileExists;
-use Drupal\Core\File\FileSystemInterface;
 use Drupal\Core\Flood\FloodInterface;
 use Drupal\Core\Lock\LockBackendInterface;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\Core\Url;
 use Drupal\file\FileInterface;
-use Drupal\file\FileRepositoryInterface;
 use Drupal\group\Entity\GroupInterface;
 use Psr\Log\LoggerInterface;
-use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
@@ -187,10 +188,8 @@ class ApplicationComments {
    *   The current account.
    * @param \Psr\Log\LoggerInterface $logger
    *   The logger channel.
-   * @param \Drupal\Core\File\FileSystemInterface $fileSystem
-   *   The file system service.
-   * @param \Drupal\file\FileRepositoryInterface $fileRepository
-   *   The file repository service.
+   * @param \Drupal\beantragt_private_files\PrivateFileStore|null $privateFiles
+   *   The private file store.
    * @param \Drupal\beantragt_application\Service\TenantScopedEntityQuery $tenantScopedEntityQuery
    *   The tenant-scoped entity query service.
    * @param \Drupal\Core\Access\CsrfTokenGenerator|null $csrfToken
@@ -218,8 +217,7 @@ class ApplicationComments {
     private readonly EntityTypeManagerInterface $manager,
     private readonly AccountInterface $account,
     protected readonly LoggerInterface $logger,
-    protected readonly FileSystemInterface $fileSystem,
-    protected readonly FileRepositoryInterface $fileRepository,
+    protected readonly ?PrivateFileStore $privateFiles,
     protected readonly TenantScopedEntityQuery $tenantScopedEntityQuery,
     protected readonly ?CsrfTokenGenerator $csrfToken = NULL,
     protected readonly ?LockBackendInterface $lock = NULL,
@@ -265,7 +263,8 @@ class ApplicationComments {
       if (!$comment->get('field_attachments')->isEmpty()) {
         foreach ($comment->get('field_attachments') as $item) {
           $file = $this->manager->getStorage('file')->load($item->getValue()['target_id']);
-          if ($file) {
+          $size = $file instanceof FileInterface ? $this->messageAttachmentSize($file) : NULL;
+          if ($file instanceof FileInterface && $size !== NULL) {
             $attachments[] = [
               'id' => (string) $file->uuid(),
               'filename' => $file->getFilename(),
@@ -273,7 +272,7 @@ class ApplicationComments {
                 'application_id' => $application_id,
                 'file_uuid' => (string) $file->uuid(),
               ])->toString(),
-              'size' => (int) $file->getSize(),
+              'size' => $size,
             ];
           }
         }
@@ -489,10 +488,11 @@ class ApplicationComments {
           || !$this->legacyCommentUploadMatchesApplication($file, $application_entity_id)) {
           return new JsonResponse(['error' => 'Attachment claim is invalid.'], Response::HTTP_UNPROCESSABLE_ENTITY);
         }
-        $scan_error = $this->legacyCommentFileScanError($file);
-        if ($scan_error instanceof JsonResponse) {
-          return $scan_error;
+        $scanned = $this->readAndScanMessageFile($file);
+        if ($scanned instanceof JsonResponse) {
+          return $scanned;
         }
+        unset($scanned);
         $valid_files[$fid] = $file;
       }
     }
@@ -526,10 +526,7 @@ class ApplicationComments {
       }
       $valid_files = $revalidated_claims['files'];
       $legacy_claim_reservations = $revalidated_claims['attachments'];
-      $valid_attachment_bytes = array_sum(array_map(
-        static fn(FileInterface $file): int => max(0, (int) $file->getSize()),
-        $valid_files,
-      ));
+      $valid_attachment_bytes = $revalidated_claims['plaintextBytes'];
       $tenant_quota_lock_name = $this->acquireTenantQuotaLockForApplication($application);
       if ($tenant_quota_lock_name === FALSE) {
         $this->releaseCommentAttachmentLocks($legacy_claim_locks);
@@ -1071,6 +1068,8 @@ class ApplicationComments {
       );
     }
 
+    $transaction = NULL;
+    $committing = FALSE;
     try {
       $tenant_quota_response = $this->tenantStorageQuotaResponse($application, (int) $uploaded_file->getSize());
       if ($tenant_quota_response instanceof JsonResponse) {
@@ -1081,22 +1080,12 @@ class ApplicationComments {
       $actual_mime = $this->detectUploadedMime($uploaded_file) ?: (self::ALLOWED_MIMES[$extension] ?? 'application/octet-stream');
       $safe_name = $this->sanitizeCommentFilename($uploaded_file->getClientOriginalName(), $extension);
       $directory = self::COMMENT_ATTACHMENT_DIRECTORY . (int) $application->id() . '/comment-attachments';
-      if (!$this->fileSystem->prepareDirectory($directory, FileSystemInterface::CREATE_DIRECTORY | FileSystemInterface::MODIFY_PERMISSIONS)) {
-        $this->logger->error('Could not prepare comment attachment upload directory for application @application.', [
-          '@application' => $application->id(),
-        ]);
-        return $this->apiV1Error(
-          'attachment.save_failed',
-          'Attachment could not be saved.',
-          Response::HTTP_INTERNAL_SERVER_ERROR,
-        );
-      }
-
-      $file_data = file_get_contents((string) $uploaded_file->getRealPath());
-      if ($file_data === FALSE) {
+      $file_data = file_get_contents((string) $uploaded_file->getRealPath(), FALSE, NULL, 0, self::MAX_FILE_SIZE + 1);
+      if ($file_data === FALSE || strlen($file_data) > self::MAX_FILE_SIZE) {
         throw new \RuntimeException('Could not read uploaded file.');
       }
-      $file = $this->fileRepository->writeData(
+      $transaction = $this->database?->startTransaction();
+      $file = $this->privateFileStore()->write(
         $file_data,
         $directory . '/' . $safe_name,
         FileExists::Rename,
@@ -1124,10 +1113,12 @@ class ApplicationComments {
           ], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
           'field_original_filename' => $file->getFilename(),
           'field_mime_type' => $actual_mime,
-          'field_size' => (int) $file->getSize(),
+          'field_size' => strlen($file_data),
           'uid' => (int) $this->account->id(),
         ]);
         $attachment->save();
+        $committing = TRUE;
+        $transaction?->commitOrRelease();
 
         return $this->apiV1Error(
           'attachment.quarantined',
@@ -1151,6 +1142,7 @@ class ApplicationComments {
         'field_claim_expires' => $expires_at,
         'field_upload_status' => 'uploaded',
         'field_scan_status' => AttachmentScanResult::STATUS_CLEAN,
+        'field_scan_sha256' => $scan_result->isVerifiedClean() ? hash('sha256', $file_data) : NULL,
         'field_scan_message' => NULL,
         'field_analysis_status' => 'not_requested',
         'field_analysis_metadata' => json_encode([
@@ -1159,13 +1151,18 @@ class ApplicationComments {
         ], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
         'field_original_filename' => $file->getFilename(),
         'field_mime_type' => $actual_mime,
-        'field_size' => (int) $file->getSize(),
+        'field_size' => strlen($file_data),
         'uid' => (int) $this->account->id(),
       ]);
       $attachment->save();
+      $committing = TRUE;
+      $transaction?->commitOrRelease();
     }
     catch (\Throwable $e) {
-      $this->logger->error('Comment attachment upload failed: @message', ['@message' => $e->getMessage()]);
+      if (!$committing) {
+        $transaction?->rollBack();
+      }
+      $this->logger->error('Comment attachment upload failed ({type}).', ['type' => $e::class]);
       return $this->apiV1Error(
         'attachment.save_failed',
         'Attachment could not be saved.',
@@ -1185,7 +1182,7 @@ class ApplicationComments {
         'claimToken' => $claim_token,
         'filename' => $file->getFilename(),
         'mimeType' => $actual_mime,
-        'size' => (int) $file->getSize(),
+        'size' => strlen($file_data),
         'scanStatus' => AttachmentScanResult::STATUS_CLEAN,
         'expiresAt' => gmdate('c', $expires_at),
       ],
@@ -1264,8 +1261,8 @@ class ApplicationComments {
       return $this->messageUploadError($staff_receipt, 'attachment.mime_mismatch', 'File content does not match extension.', 422);
     }
 
-    $file_data = file_get_contents((string) $uploaded_file->getRealPath());
-    if ($file_data === FALSE) {
+    $file_data = file_get_contents((string) $uploaded_file->getRealPath(), FALSE, NULL, 0, self::MAX_FILE_SIZE + 1);
+    if ($file_data === FALSE || strlen($file_data) > self::MAX_FILE_SIZE) {
       return $this->messageUploadError($staff_receipt, 'attachment.save_failed', 'Failed to read uploaded file.', 500);
     }
     $scan_result = $this->scanAttachmentBytes($file_data, $actual_mime, $uploaded_file->getClientOriginalName());
@@ -1285,7 +1282,7 @@ class ApplicationComments {
     }
 
     $transaction = NULL;
-    $file = NULL;
+    $committing = FALSE;
     $receipt = NULL;
     try {
       $tenant_quota_response = $this->tenantStorageQuotaResponse($application, (int) $uploaded_file->getSize());
@@ -1306,10 +1303,8 @@ class ApplicationComments {
 
       $application_entity_id = (int) $application->id();
       $directory = ($staff_receipt ? self::STAFF_RECEIPT_DIRECTORY : self::COMMENT_ATTACHMENT_DIRECTORY) . $application_entity_id;
-      $transaction = $staff_receipt ? $this->database?->startTransaction() : NULL;
-      $this->fileSystem->prepareDirectory($directory, FileSystemInterface::CREATE_DIRECTORY | FileSystemInterface::MODIFY_PERMISSIONS);
-
-      $file = $this->fileRepository->writeData(
+      $transaction = $this->database?->startTransaction();
+      $file = $this->privateFileStore()->write(
         $file_data,
         $directory . '/' . $sanitized_name,
         FileExists::Rename,
@@ -1321,7 +1316,14 @@ class ApplicationComments {
         $file->setTemporary();
         $file->save();
       }
-      $receipt = $this->reserveCommentAttachment($application, $file, $actual_mime, $staff_receipt ? self::STAFF_RECEIPT_CONTEXT : 'legacy_application_comment');
+      $receipt = $this->reserveCommentAttachment(
+        $application,
+        $file,
+        $actual_mime,
+        $staff_receipt ? self::STAFF_RECEIPT_CONTEXT : 'legacy_application_comment',
+        strlen($file_data),
+        $scan_result->isVerifiedClean() ? hash('sha256', $file_data) : NULL,
+      );
       if ($staff_receipt) {
         if ($receipt === NULL) {
           throw new \RuntimeException('The application has no form for the attachment receipt.');
@@ -1331,22 +1333,17 @@ class ApplicationComments {
         $file->setTemporary();
         $file->save();
       }
+      $committing = TRUE;
       $transaction?->commitOrRelease();
     }
-    catch (StaffApiException $exception) {
-      throw $exception;
-    }
     catch (\Throwable $e) {
-      if ($transaction !== NULL) {
-        $transaction->rollBack();
-        if ($file instanceof FileInterface) {
-          $this->manager->getStorage('file')->resetCache([$file->id()]);
-          $this->fileSystem->delete($file->getFileUri());
-        }
+      if (!$committing) {
+        $transaction?->rollBack();
       }
-      $this->logger->error('Failed to save uploaded file: @message', [
-        '@message' => $e->getMessage(),
-      ]);
+      if ($e instanceof StaffApiException) {
+        throw $e;
+      }
+      $this->logger->error('Failed to save uploaded file ({type}).', ['type' => $e::class]);
       return $this->messageUploadError($staff_receipt, 'attachment.save_failed', 'Failed to save file.', 500);
     }
     finally {
@@ -1385,7 +1382,7 @@ class ApplicationComments {
   /**
    * Downloads one comment attachment through the application/comment scope.
    */
-  public function downloadAttachment(string $application_id, string $file_uuid): BinaryFileResponse {
+  public function downloadAttachment(string $application_id, string $file_uuid): Response {
     $application = $this->loadApplication($application_id);
     if (!$application instanceof ApplicationInterface) {
       throw new NotFoundHttpException();
@@ -1400,7 +1397,7 @@ class ApplicationComments {
   /**
    * Serves a visible attachment, optionally bound to a specific message UUID.
    */
-  public function downloadMessageAttachment(ApplicationInterface $application, string $file_uuid, ?string $message_uuid = NULL): BinaryFileResponse {
+  public function downloadMessageAttachment(ApplicationInterface $application, string $file_uuid, ?string $message_uuid = NULL): Response {
     $file = $this->loadFileByUuid($file_uuid);
     if (!$file instanceof FileInterface) {
       throw new NotFoundHttpException();
@@ -1411,32 +1408,38 @@ class ApplicationComments {
       || !$this->commentVisibleToCurrentUser($comment, $this->canReadInternalComment($application))) {
       throw new NotFoundHttpException();
     }
-    if ($this->commentAttachmentFileQuarantined($application, $file)) {
+    $records = $this->commentAttachmentRecords($application, $file);
+    foreach ($records as $record) {
+      if ($this->attachmentScanStatus($record) === AttachmentScanResult::STATUS_QUARANTINED) {
+        throw new NotFoundHttpException();
+      }
+    }
+
+    $contents = $this->readMessageFile($file);
+    if ($contents === NULL) {
+      throw new NotFoundHttpException();
+    }
+    foreach ($records as $record) {
+      if (!AttachmentFileIntegrity::matchesOriginal($record, $contents)) {
+        throw new NotFoundHttpException();
+      }
+    }
+    if ($this->scanAttachmentBytes(
+      $contents,
+      $file->getMimeType() ?: 'application/octet-stream',
+      $file->getFilename() ?: 'attachment',
+    )->isQuarantined()) {
       throw new NotFoundHttpException();
     }
 
-    $uri = (string) $file->getFileUri();
-    $real_path = $uri !== '' ? $this->fileSystem->realpath($uri) : FALSE;
-    if (!is_string($real_path) || $real_path === '' || !is_file($real_path)) {
-      throw new NotFoundHttpException();
-    }
-    $contents = file_get_contents($real_path);
-    if ($contents === FALSE
-      || $this->scanAttachmentBytes(
-        $contents,
-        $file->getMimeType() ?: 'application/octet-stream',
-        $file->getFilename() ?: 'attachment',
-      )->isQuarantined()) {
-      throw new NotFoundHttpException();
-    }
-
-    $response = new BinaryFileResponse($real_path, Response::HTTP_OK, [
+    $response = PrivateFileStore::responseBytes($contents, [
       'Content-Type' => $file->getMimeType() ?: 'application/octet-stream',
       'Cache-Control' => 'private, no-store, max-age=0',
       'Pragma' => 'no-cache',
       'X-Content-Type-Options' => 'nosniff',
-    ], FALSE);
-    $response->setContentDisposition(
+    ]);
+    PrivateFileStore::setDisposition(
+      $response,
       ResponseHeaderBag::DISPOSITION_ATTACHMENT,
       $file->getFilename() ?: 'attachment',
     );
@@ -1746,13 +1749,48 @@ class ApplicationComments {
   }
 
   /**
-   * Re-scans legacy comment files before binding them to a comment.
+   * Returns the file store once the module is active.
    */
-  protected function legacyCommentFileScanError(FileInterface $file): ?JsonResponse {
-    $uri = (string) $file->getFileUri();
-    $path = $uri !== '' ? $this->fileSystem->realpath($uri) : FALSE;
-    $contents = $uri !== '' ? file_get_contents(is_string($path) && $path !== '' ? $path : $uri) : FALSE;
-    if ($contents === FALSE) {
+  private function privateFileStore(): PrivateFileStore {
+    return $this->privateFiles ?? throw new PrivateFileException('Private file storage is unavailable.');
+  }
+
+  /**
+   * Returns plaintext size metadata for a classified message attachment.
+   */
+  public function messageAttachmentSize(FileInterface $file): ?int {
+    if (!Paths::protected((string) $file->getFileUri())) {
+      return NULL;
+    }
+    try {
+      return $this->privateFileStore()->plaintextSize($file);
+    }
+    catch (PrivateFileException) {
+      return NULL;
+    }
+  }
+
+  /**
+   * Reads complete authenticated message attachment bytes.
+   */
+  private function readMessageFile(FileInterface $file): ?string {
+    if (!Paths::protected((string) $file->getFileUri())) {
+      return NULL;
+    }
+    try {
+      return $this->privateFileStore()->read($file, self::MAX_FILE_SIZE);
+    }
+    catch (PrivateFileException) {
+      return NULL;
+    }
+  }
+
+  /**
+   * Re-scans an upload and retains the verified bytes for claim checks.
+   */
+  private function readAndScanMessageFile(FileInterface $file): string|JsonResponse {
+    $contents = $this->readMessageFile($file);
+    if ($contents === NULL) {
       return new JsonResponse(
         ['error' => 'Attachment claim is invalid.'],
         Response::HTTP_UNPROCESSABLE_ENTITY,
@@ -1769,13 +1807,13 @@ class ApplicationComments {
         Response::HTTP_UNPROCESSABLE_ENTITY,
       );
     }
-    return NULL;
+    return $contents;
   }
 
   /**
    * Creates an unclaimed attachment record for a legacy comment upload.
    */
-  protected function reserveCommentAttachment(ApplicationInterface $application, FileInterface $file, string $mime_type, string $context): ?ApplicationAttachmentInterface {
+  protected function reserveCommentAttachment(ApplicationInterface $application, FileInterface $file, string $mime_type, string $context, int $plaintext_size, ?string $sha256): ?ApplicationAttachmentInterface {
     $schema_id = $this->applicationSchemaId($application);
     if ($schema_id === NULL) {
       return NULL;
@@ -1790,6 +1828,7 @@ class ApplicationComments {
       'field_claim_expires' => $this->requestTime() + self::CLAIM_TTL,
       'field_upload_status' => 'uploaded',
       'field_scan_status' => AttachmentScanResult::STATUS_CLEAN,
+      'field_scan_sha256' => $sha256,
       'field_scan_message' => NULL,
       'field_analysis_status' => 'not_requested',
       'field_analysis_metadata' => json_encode([
@@ -1798,7 +1837,7 @@ class ApplicationComments {
       ], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
       'field_original_filename' => $file->getFilename(),
       'field_mime_type' => $mime_type,
-      'field_size' => (int) $file->getSize(),
+      'field_size' => $plaintext_size,
       'uid' => (int) $this->account->id(),
     ]);
     assert($attachment instanceof ApplicationAttachmentInterface);
@@ -1864,7 +1903,7 @@ class ApplicationComments {
    * @param bool $staff_receipt
    *   Whether to require the staff receipt context and file directory.
    *
-   * @return array{files: \Drupal\file\FileInterface[], attachments: \Drupal\beantragt_application\Entity\ApplicationAttachmentInterface[]}|\Symfony\Component\HttpFoundation\JsonResponse
+   * @return array{files: \Drupal\file\FileInterface[], attachments: \Drupal\beantragt_application\Entity\ApplicationAttachmentInterface[], plaintextBytes: int}|\Symfony\Component\HttpFoundation\JsonResponse
    *   Fresh locked claims or a validation error.
    */
   protected function revalidateMessageAttachmentReservations(ApplicationInterface $application, array $files, array $reservations, bool $staff_receipt = FALSE): array|JsonResponse {
@@ -1884,6 +1923,7 @@ class ApplicationComments {
 
     $fresh_files = [];
     $fresh_reservations = [];
+    $plaintext_bytes = 0;
     foreach ($file_ids as $file_id) {
       $file = $file_storage->load($file_id);
       if (!$file instanceof FileInterface
@@ -1893,9 +1933,9 @@ class ApplicationComments {
           : !$this->legacyCommentUploadMatchesApplication($file, (int) $application->id()))) {
         return new JsonResponse(['error' => 'Attachment claim is invalid.'], Response::HTTP_UNPROCESSABLE_ENTITY);
       }
-      $scan_error = $this->legacyCommentFileScanError($file);
-      if ($scan_error instanceof JsonResponse) {
-        return $scan_error;
+      $scanned = $this->readAndScanMessageFile($file);
+      if ($scanned instanceof JsonResponse) {
+        return $scanned;
       }
 
       $matches = $attachment_storage->loadByProperties([
@@ -1920,9 +1960,11 @@ class ApplicationComments {
           break;
         }
       }
-      if (!$matched instanceof ApplicationAttachmentInterface) {
+      if (!$matched instanceof ApplicationAttachmentInterface || !AttachmentFileIntegrity::matchesOriginal($matched, $scanned)) {
         return new JsonResponse(['error' => 'Attachment claim is invalid.'], Response::HTTP_UNPROCESSABLE_ENTITY);
       }
+      $plaintext_bytes += strlen($scanned);
+      unset($scanned);
       $fresh_files[] = $file;
       $fresh_reservations[(int) $matched->id()] = $matched;
     }
@@ -1930,6 +1972,7 @@ class ApplicationComments {
     return [
       'files' => $fresh_files,
       'attachments' => $fresh_reservations,
+      'plaintextBytes' => $plaintext_bytes,
     ];
   }
 
@@ -2245,9 +2288,13 @@ class ApplicationComments {
       if (!$file instanceof FileInterface) {
         continue;
       }
+      $size = $this->messageAttachmentSize($file);
+      if ($size === NULL) {
+        continue;
+      }
       $attachments[] = [
         'filename' => (string) $file->getFilename(),
-        'size' => (int) $file->getSize(),
+        'size' => $size,
       ];
     }
     return $attachments;
@@ -2412,8 +2459,8 @@ class ApplicationComments {
           Response::HTTP_UNPROCESSABLE_ENTITY,
         );
       }
-      $uri = (string) $file->getFileUri();
-      if ($uri === '' || !is_file($uri)) {
+      $bytes = $this->readMessageFile($file);
+      if ($bytes === NULL || !AttachmentFileIntegrity::matchesOriginal($attachment, $bytes)) {
         return $this->apiV1Error(
           'attachment.claim_invalid',
           'Attachment claim is invalid.',
@@ -2551,20 +2598,16 @@ class ApplicationComments {
   }
 
   /**
-   * Checks whether a comment file has a quarantined attachment record.
+   * Loads the integrity and quarantine records for a message file.
+   *
+   * @return array<\Drupal\beantragt_application\Entity\ApplicationAttachmentInterface>
+   *   Attachments for this application and file.
    */
-  protected function commentAttachmentFileQuarantined(ApplicationInterface $application, FileInterface $file): bool {
-    $matches = $this->manager->getStorage('application_attachment')->loadByProperties([
+  private function commentAttachmentRecords(ApplicationInterface $application, FileInterface $file): array {
+    return array_filter($this->manager->getStorage('application_attachment')->loadByProperties([
       'field_application' => (int) $application->id(),
       'field_file' => (int) $file->id(),
-    ]);
-    foreach ($matches as $attachment) {
-      if ($attachment instanceof ApplicationAttachmentInterface
-        && $this->attachmentScanStatus($attachment) === AttachmentScanResult::STATUS_QUARANTINED) {
-        return TRUE;
-      }
-    }
-    return FALSE;
+    ]), static fn(mixed $attachment): bool => $attachment instanceof ApplicationAttachmentInterface);
   }
 
   /**

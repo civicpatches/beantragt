@@ -8,10 +8,10 @@ use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_application\Entity\ApplicationAttachmentInterface;
 use Drupal\Core\Field\FieldItemListInterface;
 use Drupal\file\FileInterface;
-use org\bovigo\vfs\vfsStream;
-use org\bovigo\vfs\vfsStreamWrapper;
 use Drupal\beantragt_application\Service\ApplicationDataProtectionService;
 use Drupal\beantragt_delivery\Gateway\FitConnectDeliveryGateway;
+use Drupal\beantragt_private_files\PrivateFileException;
+use Drupal\beantragt_private_files\PrivateFileStore;
 use Drupal\beantragt_delivery\Service\DeliveryLogRepository;
 use Drupal\beantragt_delivery\Service\FitConnectAccessTokenClient;
 use Drupal\beantragt_delivery\Service\FitConnectJweEncrypter;
@@ -248,46 +248,38 @@ final class FitConnectDeliveryGatewayTest extends UnitTestCase {
    * Claimed clean private attachments are encrypted and announced consistently.
    */
   public function testAttachmentDispatch(): void {
-    $this->assertNotContains('private', stream_get_wrappers());
-    vfsStream::setup('delivery', NULL, ['proof.pdf' => self::ATTACHMENT_BYTES]);
-    $this->assertTrue(stream_wrapper_register('private', FitConnectPrivateTestStream::class));
-    try {
-      $gateway = $this->gateway([
-        ...$this->preparationResponses(), $this->createdResponse(),
-        new Response(204), $this->jsonResponse([]), $this->jsonResponse(['eventLog' => []]),
-      ], attachment: []);
-      $result = $gateway->deliver($this->envelope(TRUE), 8);
-      $this->assertSame('accepted', $result->status, $result->errorCode);
-      $this->assertSame(['', '', '', 'creating', 'created', 'created', 'submitted'], $this->requestPhases);
-      $created = json_decode((string) $this->requests[3]->getBody(), TRUE, flags: JSON_THROW_ON_ERROR);
-      $this->assertSame([self::ATTACHMENT_ID], $created['announcedAttachments']);
-      $upload = $this->requests[4];
-      $this->assertSame('PUT', $upload->getMethod());
-      $this->assertStringEndsWith('/attachments/' . self::ATTACHMENT_ID, $upload->getUri()->getPath());
-      $this->assertSame('application/jose', $upload->getHeaderLine('Content-Type'));
-      $decrypter = new JWEDecrypter(new AlgorithmManager([new RSAOAEP256(), new A256GCM()]));
-      $encrypted = (new CompactSerializer())->unserialize((string) $upload->getBody());
-      $this->assertSame('application/pdf', $encrypted->getSharedProtectedHeaderParameter('cty'));
-      $this->assertFalse($encrypted->hasSharedProtectedHeaderParameter('zip'));
-      $this->assertTrue($decrypter->decryptUsingKey($encrypted, self::$receiverKey, 0));
-      $this->assertSame(self::ATTACHMENT_BYTES, $encrypted->getPayload());
-      $body = json_decode((string) $this->requests[5]->getBody(), TRUE, flags: JSON_THROW_ON_ERROR);
-      $metadata = (new CompactSerializer())->unserialize($body['encryptedMetadata']);
-      $this->assertTrue($decrypter->decryptUsingKey($metadata, self::$receiverKey, 0));
-      $document = json_decode($metadata->getPayload(), TRUE, flags: JSON_THROW_ON_ERROR);
-      $this->assertSame([
-        'attachmentId' => self::ATTACHMENT_ID,
-        'hash' => ['type' => 'sha512', 'content' => hash('sha512', self::ATTACHMENT_BYTES)],
-        'purpose' => 'attachment',
-        'mimeType' => 'application/pdf',
-        'filename' => 'proof.pdf',
-      ], $document['contentStructure']['attachments'][0]);
-      $this->assertSafe($result->metadata);
-      $this->assertSafe(json_decode($this->row['metadata'], TRUE, flags: JSON_THROW_ON_ERROR));
-    }
-    finally {
-      stream_wrapper_unregister('private');
-    }
+    $gateway = $this->gateway([
+      ...$this->preparationResponses(), $this->createdResponse(),
+      new Response(204), $this->jsonResponse([]), $this->jsonResponse(['eventLog' => []]),
+    ], attachment: []);
+    $result = $gateway->deliver($this->envelope(TRUE), 8);
+    $this->assertSame('accepted', $result->status, $result->errorCode);
+    $this->assertSame(['', '', '', 'creating', 'created', 'created', 'submitted'], $this->requestPhases);
+    $created = json_decode((string) $this->requests[3]->getBody(), TRUE, flags: JSON_THROW_ON_ERROR);
+    $this->assertSame([self::ATTACHMENT_ID], $created['announcedAttachments']);
+    $upload = $this->requests[4];
+    $this->assertSame('PUT', $upload->getMethod());
+    $this->assertStringEndsWith('/attachments/' . self::ATTACHMENT_ID, $upload->getUri()->getPath());
+    $this->assertSame('application/jose', $upload->getHeaderLine('Content-Type'));
+    $decrypter = new JWEDecrypter(new AlgorithmManager([new RSAOAEP256(), new A256GCM()]));
+    $encrypted = (new CompactSerializer())->unserialize((string) $upload->getBody());
+    $this->assertSame('application/pdf', $encrypted->getSharedProtectedHeaderParameter('cty'));
+    $this->assertFalse($encrypted->hasSharedProtectedHeaderParameter('zip'));
+    $this->assertTrue($decrypter->decryptUsingKey($encrypted, self::$receiverKey, 0));
+    $this->assertSame(self::ATTACHMENT_BYTES, $encrypted->getPayload());
+    $body = json_decode((string) $this->requests[5]->getBody(), TRUE, flags: JSON_THROW_ON_ERROR);
+    $metadata = (new CompactSerializer())->unserialize($body['encryptedMetadata']);
+    $this->assertTrue($decrypter->decryptUsingKey($metadata, self::$receiverKey, 0));
+    $document = json_decode($metadata->getPayload(), TRUE, flags: JSON_THROW_ON_ERROR);
+    $this->assertSame([
+      'attachmentId' => self::ATTACHMENT_ID,
+      'hash' => ['type' => 'sha512', 'content' => hash('sha512', self::ATTACHMENT_BYTES)],
+      'purpose' => 'attachment',
+      'mimeType' => 'application/pdf',
+      'filename' => 'proof.pdf',
+    ], $document['contentStructure']['attachments'][0]);
+    $this->assertSafe($result->metadata);
+    $this->assertSafe(json_decode($this->row['metadata'], TRUE, flags: JSON_THROW_ON_ERROR));
   }
 
   /**
@@ -300,6 +292,16 @@ final class FitConnectDeliveryGatewayTest extends UnitTestCase {
       $this->assertSame([], $this->requests);
       $this->assertSame('{}', $this->row['metadata']);
     }
+  }
+
+  /**
+   * A failed store authentication prevents any external request.
+   */
+  public function testInvalidAttachmentMacStopsDispatch(): void {
+    $result = $this->gateway([], attachment: ['authenticationFails' => TRUE])->deliver($this->envelope(TRUE), 8);
+    self::assertSame('fit_connect.attachment_changed', $result->errorCode);
+    self::assertSame([], $this->requests);
+    self::assertSame('{}', $this->row['metadata']);
   }
 
   /**
@@ -474,7 +476,7 @@ final class FitConnectDeliveryGatewayTest extends UnitTestCase {
         'field_application' => 10,
       ])->willReturn([$attachment_entity]);
       $file = $this->createMock(FileInterface::class);
-      $file->method('getFileUri')->willReturn('private://delivery/proof.pdf');
+      $file->method('getFileUri')->willReturn('private://application_attachments/proof.pdf');
       $file_storage = $this->createMock(EntityStorageInterface::class);
       $valid = $same_application && ($attachment['scanStatus'] ?? 'clean') === 'clean';
       $file_storage->expects($valid ? $this->once() : $this->never())->method('load')->with(23)->willReturn($file);
@@ -484,7 +486,15 @@ final class FitConnectDeliveryGatewayTest extends UnitTestCase {
       ]);
       $manager->method('hasDefinition')->with('application_attachment')->willReturn(TRUE);
     }
-    return new FitConnectDeliveryGateway($factory, new FitConnectAccessTokenClient($http), new FitConnectSubmissionMetadataBuilder(), new FitConnectSubmissionApiClient($http), new FitConnectMetadataDocumentBuilder(), new FitConnectJweEncrypter(), $manager, $this->repository(), new ApplicationDataProtectionService($manager, $this->createMock(LoggerInterface::class)));
+    $store = $this->createMock(PrivateFileStore::class);
+    $store->method('exists')->willReturn(TRUE);
+    if ($attachment['authenticationFails'] ?? FALSE) {
+      $store->method('read')->willThrowException(new PrivateFileException('Invalid fixture MAC.'));
+    }
+    else {
+      $store->method('read')->with(self::isInstanceOf(FileInterface::class), 10485760)->willReturn(self::ATTACHMENT_BYTES);
+    }
+    return new FitConnectDeliveryGateway($factory, new FitConnectAccessTokenClient($http), new FitConnectSubmissionMetadataBuilder(), new FitConnectSubmissionApiClient($http), new FitConnectMetadataDocumentBuilder(), new FitConnectJweEncrypter(), $manager, $this->repository(), new ApplicationDataProtectionService($manager, $this->createMock(LoggerInterface::class)), $store);
   }
 
   /**
@@ -503,7 +513,7 @@ final class FitConnectDeliveryGatewayTest extends UnitTestCase {
       $logged = [$message, $context];
     });
     $http = new Client(['handler' => HandlerStack::create(new MockHandler([]))]);
-    $gateway = new FitConnectDeliveryGateway($factory, new FitConnectAccessTokenClient($http), new FitConnectSubmissionMetadataBuilder(), new FitConnectSubmissionApiClient($http), new FitConnectMetadataDocumentBuilder(), new FitConnectJweEncrypter(), $manager, $this->repository(), new ApplicationDataProtectionService($manager, $this->createMock(LoggerInterface::class)), logger: $logger);
+    $gateway = new FitConnectDeliveryGateway($factory, new FitConnectAccessTokenClient($http), new FitConnectSubmissionMetadataBuilder(), new FitConnectSubmissionApiClient($http), new FitConnectMetadataDocumentBuilder(), new FitConnectJweEncrypter(), $manager, $this->repository(), new ApplicationDataProtectionService($manager, $this->createMock(LoggerInterface::class)), NULL, logger: $logger);
 
     $result = $gateway->deliver($this->envelope(), 8);
 
@@ -640,29 +650,6 @@ final class FitConnectDeliveryGatewayTest extends UnitTestCase {
       'd5974725-034f-4c53-bc44-058de7e31951', 'Hundesteuer', 1,
       hash('sha256', $this->storedData), 1, $attachment ? 1 : 0, [], $manifest,
     );
-  }
-
-}
-
-/**
- * Maps the private URI scheme to a strictly in-memory filesystem in tests.
- */
-final class FitConnectPrivateTestStream extends vfsStreamWrapper {
-
-  /**
-   * {@inheritdoc}
-   */
-  // phpcs:ignore Drupal.NamingConventions.ValidFunctionName.ScopeNotCamelCaps -- PHP stream wrapper API.
-  public function stream_open($path, $mode, $options, $opened_path) {
-    return parent::stream_open(str_replace('private://', 'vfs://', $path), $mode, $options, $opened_path);
-  }
-
-  /**
-   * {@inheritdoc}
-   */
-  // phpcs:ignore Drupal.NamingConventions.ValidFunctionName.ScopeNotCamelCaps -- PHP stream wrapper API.
-  public function url_stat($path, $flags) {
-    return parent::url_stat(str_replace('private://', 'vfs://', $path), $flags);
   }
 
 }

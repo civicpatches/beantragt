@@ -31,7 +31,7 @@ use Drupal\Core\File\FileSystemInterface;
 use Drupal\Core\Lock\LockBackendInterface;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
-use Drupal\file\FileRepositoryInterface;
+use Drupal\beantragt_private_files\PrivateFileStore;
 use Psr\Log\NullLogger;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
@@ -136,7 +136,7 @@ final class ApplicationEventReadStateKernelTest extends GroupKernelTestBase {
       $this->createMock(DocgenSettingsRepository::class), $this->createMock(RenderDataBuilder::class),
       $this->createMock(DocgenClient::class), $this->createMock(DocgenScopeAccess::class),
       $this->container->get('entity_type.manager'), $this->createMock(FileSystemInterface::class),
-      $this->createMock(FileRepositoryInterface::class), $this->createMock(UuidInterface::class),
+      $this->createMock(PrivateFileStore::class), $this->createMock(UuidInterface::class),
       $time, $this->createMock(LockBackendInterface::class), new NullLogger(), NULL, NULL, $extension,
     );
     $this->events = new class($db, $time, $messages, $this->container->get('state'), $this->createMock(ClassResolverInterface::class),

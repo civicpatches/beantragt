@@ -96,7 +96,7 @@ trait DocgenReleaseTestTrait {
       $scope,
       $manager,
       $this->container->get('file_system'),
-      $this->container->get('file.repository'),
+      $this->container->get('beantragt_private_files.store'),
       $this->container->get('uuid'),
       $this->container->get('datetime.time'),
       $this->container->get('lock'),

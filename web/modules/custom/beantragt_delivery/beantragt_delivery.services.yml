@@ -82,6 +82,7 @@ services:
       - '@entity_type.manager'
       - '@beantragt_delivery.log_repository'
       - '@beantragt_application.data_protection'
+      - '@?beantragt_private_files.store'
       - '@beantragt_delivery.fit_connect_case_repository'
       - '@beantragt_delivery.transfer_planner'
       - '@beantragt_delivery.transfer_attachment_selector'
@@ -111,7 +112,7 @@ services:
 
   beantragt_delivery.external_response_service:
     class: Drupal\beantragt_delivery\Service\ExternalResponseService
-    arguments: ['@beantragt_delivery.external_response_repository', '@entity_type.manager', '@file_system', '@file.repository', '@beantragt_application.attachment_scanner', '@beantragt_application.dependent_mutation_lock', '@uuid', '@datetime.time', '@beantragt_notification.mailer', '@?beantragt_workflow.semantic_status_changer', '@?beantragt_application.data_protection', '@?beantragt_delivery.timeline_labels', '@?beantragt_delivery.postbox_transport', '@beantragt_application.confirmed_mailbox']
+    arguments: ['@beantragt_delivery.external_response_repository', '@entity_type.manager', '@file_system', '@?beantragt_private_files.store', '@beantragt_application.attachment_scanner', '@beantragt_application.dependent_mutation_lock', '@uuid', '@datetime.time', '@beantragt_notification.mailer', '@?beantragt_workflow.semantic_status_changer', '@?beantragt_application.data_protection', '@?beantragt_delivery.timeline_labels', '@?beantragt_delivery.postbox_transport', '@beantragt_application.confirmed_mailbox']
 
   beantragt_delivery.postbox_transport:
     class: Drupal\beantragt_delivery\Service\Postbox\NullPostboxTransport
@@ -199,7 +200,7 @@ services:
 
   beantragt_delivery.transfer_attachment_selector:
     class: Drupal\beantragt_delivery\Service\TransferAttachmentSelector
-    arguments: ['@entity_type.manager', '@beantragt_application.data_protection']
+    arguments: ['@entity_type.manager', '@beantragt_application.data_protection', '@?beantragt_private_files.store']
 
   beantragt_delivery.planning_recovery:
     class: Drupal\beantragt_delivery\Service\TransferPlanningRecovery

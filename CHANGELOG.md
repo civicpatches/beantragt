@@ -2,6 +2,12 @@
 
 Changes of the open edition. Earlier releases were not published.
 
+## 0.13.0 (2026-12-05)
+
+### Features
+
+* **files:** encrypt private case files at rest
+
 ## 0.12.1 (2026-12-05)
 
 ### Bug Fixes

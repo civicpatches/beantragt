@@ -24,7 +24,6 @@ use Drupal\Core\Session\AccountInterface;
 use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\Group;
 use Symfony\Component\DependencyInjection\Reference;
-use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -229,6 +228,12 @@ final class StaffMessagesKernelTest extends StaffApiKernelTestBase {
     $file = $receipt->get('field_file')->entity;
     $this->assertSame($file->getFilename(), $first['filename']);
     $this->assertTrue($file->isTemporary());
+    $this->assertStringStartsWith('private://staff_message_attachments/', $file->getFileUri());
+    $stored = file_get_contents($file->getFileUri());
+    $this->assertStringStartsWith("BTF\x01\x01", $stored);
+    $this->assertStringNotContainsString(self::MESSAGE_PDF, $stored);
+    $this->assertSame(strlen(self::MESSAGE_PDF) + 89, (int) $file->getSize());
+    $this->assertSame(strlen(self::MESSAGE_PDF), (int) $receipt->get('field_size')->value);
     $this->assertSame(0, $this->commentCount());
 
     $body = ['visibility' => 'internal', 'text' => '', 'attachments' => [$first['id']]];
@@ -262,17 +267,30 @@ final class StaffMessagesKernelTest extends StaffApiKernelTestBase {
       'id' => $file->uuid(),
       'filename' => 'nachweis.pdf',
       'mimeType' => 'application/pdf',
-      'size' => (int) $file->getSize(),
+      'size' => strlen(self::MESSAGE_PDF),
     ], $attachment);
     $download = '/messages/' . $note['id'] . '/attachments/' . $attachment['id'] . '/file';
     $response = $this->get($download);
-    $this->assertInstanceOf(BinaryFileResponse::class, $response);
+    $this->assertSame(200, $response->getStatusCode());
     $this->assertSame('application/pdf', $response->headers->get('Content-Type'));
     $this->assertSame('attachment; filename=nachweis.pdf', $response->headers->get('Content-Disposition'));
     $this->assertSame('nosniff', $response->headers->get('X-Content-Type-Options'));
     $this->assertTrue($response->headers->hasCacheControlDirective('private'));
     $this->assertTrue($response->headers->hasCacheControlDirective('no-store'));
-    $this->assertSame(self::MESSAGE_PDF, file_get_contents($response->getFile()->getPathname()));
+    $this->assertSame(self::MESSAGE_PDF, $response->getContent());
+    $this->assertSame((string) strlen(self::MESSAGE_PDF), $response->headers->get('Content-Length'));
+    $download_path = $this->path . $download . self::WORKSPACE;
+    $range = $this->request(Request::create($download_path, server: ['HTTP_RANGE' => 'bytes=0-3']), $this->staff);
+    $this->assertSame(200, $range->getStatusCode());
+    $this->assertFalse($range->headers->has('Content-Range'));
+    $this->assertSame(self::MESSAGE_PDF, $range->getContent());
+    $head_request = Request::create($download_path, 'HEAD');
+    // These kernel fixtures call http_kernel directly. DrupalKernel::handle
+    // prepares the HTTP response after the same kernel returns it.
+    $head = $this->request($head_request, $this->staff)->prepare($head_request);
+    $this->assertSame(200, $head->getStatusCode());
+    $this->assertSame((string) strlen(self::MESSAGE_PDF), $head->headers->get('Content-Length'));
+    $this->assertSame('', $head->getContent());
     $this->assertError(404, 'attachment.not_found', $this->get(str_replace($note['id'], $second['id'], $download)));
     $this->assertError(404, 'attachment.not_found', $this->get(str_replace($attachment['id'], $second['id'], $download)));
 
@@ -294,6 +312,12 @@ final class StaffMessagesKernelTest extends StaffApiKernelTestBase {
     $this->assertSame(404, $this->request($legacy_download, $citizen)->getStatusCode());
     $this->assertError(403, 'auth.unsupported_profile', $this->get($download, $citizen));
     $this->assertSame(403, $this->request(Request::create('/system/files/' . substr($file->getFileUri(), strlen('private://'))), $this->staff)->getStatusCode());
+
+    $stored[-1] = chr(ord($stored[-1]) ^ 1);
+    $this->assertSame(strlen($stored), file_put_contents($file->getFileUri(), $stored));
+    $corrupt = $this->get($download);
+    $this->assertError(404, 'attachment.not_found', $corrupt);
+    $this->assertStringNotContainsString(self::MESSAGE_PDF, (string) $corrupt->getContent());
   }
 
   /**
@@ -419,7 +443,7 @@ final class StaffMessagesKernelTest extends StaffApiKernelTestBase {
       $kernel->boot();
       $this->container = $kernel->getContainer();
       unset($this->entityTypeManager);
-      $this->setSetting('file_private_path', $this->messageFileDirectory . '/private');
+      $this->setSetting('file_private_path', $this->nativePrivateRoot);
       $this->container->set('beantragt_application.attachment_scanner', new AttachmentScanService());
       $this->container->set('lock', new DatabaseLockBackend($this->container->get('database')));
       $response = $this->request($this->messageRequest($body, 'A'), $this->staff, TRUE);

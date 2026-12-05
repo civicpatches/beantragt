@@ -7,13 +7,14 @@ namespace Drupal\beantragt_delivery\Controller;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_delivery\Service\ExternalResponseService;
 use Drupal\beantragt_delivery\Service\ProtectedResponseAccessException;
+use Drupal\beantragt_private_files\PrivateFileException;
+use Drupal\beantragt_private_files\PrivateFileStore;
 use Drupal\beantragt_roles_api\BeantragtRoles;
 use Drupal\Core\Access\AccessResult;
 use Drupal\Core\Access\AccessResultInterface;
 use Drupal\Core\Controller\ControllerBase;
 use Drupal\Core\Session\AccountInterface;
 use Symfony\Component\DependencyInjection\ContainerInterface;
-use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\ResponseHeaderBag;
@@ -112,9 +113,9 @@ final class ExternalResponseController extends ControllerBase {
   public function download(ApplicationInterface $application, string $response_id, string $file_uuid): Response {
     $this->assertView($application);
     try {
-      $file = $this->responses->download($application, $response_id, $file_uuid, $this->isStaff($application, $this->account), $this->account);
+      ['file' => $file, 'bytes' => $bytes] = $this->responses->downloadContents($application, $response_id, $file_uuid, $this->isStaff($application, $this->account), $this->account);
     }
-    catch (\OutOfBoundsException) {
+    catch (\OutOfBoundsException | PrivateFileException) {
       throw new NotFoundHttpException();
     }
     catch (ProtectedResponseAccessException) {
@@ -122,8 +123,8 @@ final class ExternalResponseController extends ControllerBase {
       // protected-data permission (the applicant's own access is unchanged).
       throw new AccessDeniedHttpException();
     }
-    $response = new BinaryFileResponse($file->getFileUri());
-    $response->setContentDisposition(ResponseHeaderBag::DISPOSITION_ATTACHMENT, $file->getFilename(), 'bescheid.pdf');
+    $response = PrivateFileStore::responseBytes($bytes);
+    $response->headers->set('Content-Disposition', $response->headers->makeDisposition(ResponseHeaderBag::DISPOSITION_ATTACHMENT, $file->getFilename(), 'bescheid.pdf'));
     $response->headers->set('Content-Type', 'application/pdf');
     $response->headers->set('Cache-Control', 'private, no-store');
     $response->headers->set('X-Content-Type-Options', 'nosniff');

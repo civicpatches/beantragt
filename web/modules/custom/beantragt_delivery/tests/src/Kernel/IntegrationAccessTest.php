@@ -33,7 +33,7 @@ final class IntegrationAccessTest extends GroupKernelTestBase {
    * {@inheritdoc}
    */
   protected static $modules = [
-    'basic_auth', 'file', 'jsonapi', 'json_form_widget', 'serialization',
+    'basic_auth', 'file', 'beantragt_private_files', 'jsonapi', 'json_form_widget', 'serialization',
     'language', 'datetime', 'beantragt_schema', 'beantragt_workflow_status',
     'beantragt_application', 'beantragt_group', 'beantragt_notification',
     'beantragt_delivery',

@@ -44,7 +44,7 @@ final class DocgenScopeDenialKernelTest extends GroupKernelTestBase {
    */
   protected static $modules = [
     'basic_auth',
-    'file',
+    'file', 'beantragt_private_files',
     'jsonapi',
     'json_form_widget',
     'serialization',

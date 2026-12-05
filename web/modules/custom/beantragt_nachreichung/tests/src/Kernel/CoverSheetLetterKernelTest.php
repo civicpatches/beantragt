@@ -99,7 +99,7 @@ final class CoverSheetLetterKernelTest extends GroupKernelTestBase {
   /**
    * {@inheritdoc}
    */
-  protected static $modules = ['file', 'beantragt_docgen'];
+  protected static $modules = ['file', 'beantragt_docgen', 'beantragt_private_files'];
 
   /**
    * Document repository on the test database.
@@ -182,11 +182,18 @@ final class CoverSheetLetterKernelTest extends GroupKernelTestBase {
   }
 
   /**
+   * Native temporary root for private file publication.
+   */
+  private string $nativePrivatePath;
+
+  /**
    * {@inheritdoc}
    */
   protected function setUpFilesystem(): void {
     parent::setUpFilesystem();
-    $this->setSetting('file_private_path', $this->siteDirectory . '/private');
+    $this->nativePrivatePath = sys_get_temp_dir() . '/pfe-cover-' . bin2hex(random_bytes(8));
+    mkdir($this->nativePrivatePath, 0700);
+    $this->setSetting('file_private_path', $this->nativePrivatePath);
   }
 
   /**
@@ -194,6 +201,7 @@ final class CoverSheetLetterKernelTest extends GroupKernelTestBase {
    */
   protected function setUp(): void {
     parent::setUp();
+    $this->container->get('keyvalue.database')->get('private_file_test')->set('fixture', TRUE);
     $this->previousKey = getenv(self::ENV);
     $this->previousTimezone = date_default_timezone_get();
     putenv(self::ENV . '=' . str_repeat('0123456789abcdef', 4));
@@ -232,6 +240,9 @@ final class CoverSheetLetterKernelTest extends GroupKernelTestBase {
   protected function tearDown(): void {
     date_default_timezone_set($this->previousTimezone);
     putenv($this->previousKey === FALSE ? self::ENV : self::ENV . '=' . $this->previousKey);
+    if (isset($this->nativePrivatePath)) {
+      $this->container->get('file_system')->deleteRecursive($this->nativePrivatePath);
+    }
     parent::tearDown();
   }
 
@@ -249,9 +260,9 @@ final class CoverSheetLetterKernelTest extends GroupKernelTestBase {
     $this->assertSame($row['cover_pdf_sha256'], $document['cover']['sha256']);
     $this->assertStringEndsWith('/docgen/documents/' . $document['id'] . '/cover-pdf', $document['cover']['downloadUrl']);
     // The letter itself is unchanged by the sheet: no section, no image.
-    $this->assertStringStartsWith('LH:template', (string) file_get_contents($this->fileUri((int) $row['docx_file_id'])));
+    $this->assertStringStartsWith('LH:template', $this->container->get('beantragt_private_files.store')->read($this->fileUri((int) $row['docx_file_id']), 5 * 1024 * 1024));
     $cover = $service->coverPdfFile($this->application, $document['id'], $this->getCurrentUser());
-    $this->assertSame($row['cover_pdf_sha256'], hash('sha256', (string) file_get_contents($cover->getFileUri())));
+    $this->assertSame($row['cover_pdf_sha256'], $this->container->get('beantragt_private_files.store')->sha256($cover, 20 * 1024 * 1024));
     $this->assertContains('cover_rendered', array_column($this->repository->events($document['id']), 'event'));
 
     $codes = $this->rows(CoverCodeRepository::TABLE);
@@ -1018,7 +1029,7 @@ final class CoverSheetLetterKernelTest extends GroupKernelTestBase {
    */
   private function view(DocumentService $service, string $uuid, AccountInterface $account): void {
     $file = $service->pdfFile($this->application, $uuid, $account);
-    $service->confirmViewed($this->application, $uuid, hash('sha256', (string) file_get_contents($file->getFileUri())), $account);
+    $service->confirmViewed($this->application, $uuid, $this->container->get('beantragt_private_files.store')->sha256($file, 20 * 1024 * 1024), $account);
   }
 
   /**
@@ -1147,7 +1158,7 @@ final class CoverSheetLetterKernelTest extends GroupKernelTestBase {
       $this->responses,
       $manager,
       $this->container->get('file_system'),
-      $this->container->get('file.repository'),
+      $this->container->get('beantragt_private_files.store'),
       $scanner,
       new ApplicationDependentMutationLock($manager, $lock),
       $this->container->get('uuid'),

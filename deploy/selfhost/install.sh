@@ -6,6 +6,13 @@ cd /app/data
 # independently of Drush's working directory when Drupal writes .htaccess.
 export CONFIG_SYNC_DIR="${CONFIG_SYNC_DIR:-/app/data/config/sync}"
 mkdir -p -- "$CONFIG_SYNC_DIR"
+# A fresh site's stock private root lives beneath the persistent mount.
+site_identifier=${SITE_IDENTIFIER:-beantragt}
+if [[ ! "$site_identifier" =~ ^[a-zA-Z0-9_-]+$ ]]; then
+  echo 'Invalid site identifier.' >&2
+  exit 1
+fi
+
 
 if ! drush status --field=bootstrap | grep -q 'Successful'; then
   # Drush's installer can drop an existing schema. Only initialize an empty DB
@@ -22,6 +29,7 @@ if ! drush status --field=bootstrap | grep -q 'Successful'; then
       exit(1);
     }
   '
+  mkdir -p -- "/app/data/private/$site_identifier"
   # Drush shows a one-time administrator link on success. Keep it out of logs.
   drush site:install standard --yes --quiet --site-name="beantragt.ai" \
     --account-name=admin --account-mail=admin@example.invalid \

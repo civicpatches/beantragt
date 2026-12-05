@@ -452,11 +452,14 @@ final class AdminPublicDocumentController extends ControllerBase {
 
     $file = $this->referencedFile($node);
     $uri = $file instanceof FileInterface ? (string) $file->getFileUri() : '';
-    if (!$file instanceof FileInterface || $uri === '' || !is_file($uri)) {
+    $root = $this->fileSystem->realpath('private://');
+    $path = str_starts_with($uri, self::PUBLIC_DOCUMENT_DIRECTORY . '/') ? $this->fileSystem->realpath($uri) : FALSE;
+    if (!$file instanceof FileInterface || !is_string($root) || !is_string($path)
+      || dirname($path) !== rtrim($root, '/') . '/public_documents' || !is_file($path)) {
       return $this->errorResponse('Document not found.', Response::HTTP_NOT_FOUND);
     }
 
-    $response = new BinaryFileResponse($uri, Response::HTTP_OK, [
+    $response = new BinaryFileResponse($path, Response::HTTP_OK, [
       'Content-Type' => $file->getMimeType() ?: 'application/octet-stream',
       'Cache-Control' => 'private, no-store, max-age=0',
       'Pragma' => 'no-cache',

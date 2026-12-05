@@ -89,12 +89,13 @@ final class StaffApplicationMessageController implements ContainerInjectionInter
       }
       $attachments = [];
       foreach ($comment->get('field_attachments')->referencedEntities() as $file) {
-        if ($file instanceof FileInterface) {
+        $size = $file instanceof FileInterface ? $this->comments->messageAttachmentSize($file) : NULL;
+        if ($file instanceof FileInterface && $size !== NULL) {
           $attachments[] = [
             'id' => $file->uuid(),
             'filename' => $file->getFilename(),
             'mimeType' => $file->getMimeType() ?: 'application/octet-stream',
-            'size' => (int) $file->getSize(),
+            'size' => $size,
           ];
         }
       }

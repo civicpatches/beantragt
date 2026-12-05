@@ -20,10 +20,7 @@ use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Component\Uuid\UuidInterface;
 use Drupal\Core\Entity\EntityStorageInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
-use Drupal\Core\File\FileSystemInterface;
 use Drupal\Core\Lock\LockBackendInterface;
-use Drupal\file\FileInterface;
-use Drupal\file\FileRepositoryInterface;
 use Drupal\KernelTests\KernelTestBase;
 use Drupal\Tests\beantragt_delivery\SyntheticDataContractRegistry;
 use PHPUnit\Framework\Attributes\Group;
@@ -62,9 +59,14 @@ use Psr\Log\NullLogger;
 final class FitConnectReplyPollerTest extends KernelTestBase {
 
   /**
+   * Native temporary directory used for encrypted files.
+   */
+  private string $privateDirectory;
+
+  /**
    * {@inheritdoc}
    */
-  protected static $modules = ['system', 'user', 'file'];
+  protected static $modules = ['system', 'user', 'file', 'beantragt_private_files'];
   private const REPLY = '11111111-1111-4111-8111-111111111111';
   private const CASE_ID = '22222222-2222-4222-8222-222222222222';
   private const ATTACHMENT = '33333333-3333-4333-8333-333333333333';
@@ -125,8 +127,9 @@ final class FitConnectReplyPollerTest extends KernelTestBase {
    */
   protected function setUpFilesystem(): void {
     parent::setUpFilesystem();
-    $this->setSetting('file_private_path', $this->siteDirectory . '/private');
-    mkdir($this->siteDirectory . '/private');
+    $this->privateDirectory = realpath(sys_get_temp_dir()) . '/beantragt-private-' . bin2hex(random_bytes(12));
+    mkdir($this->privateDirectory, 0700);
+    $this->setSetting('file_private_path', $this->privateDirectory);
   }
 
   /**
@@ -134,6 +137,9 @@ final class FitConnectReplyPollerTest extends KernelTestBase {
    */
   protected function setUp(): void {
     parent::setUp();
+    $this->container->get('keyvalue.database')->get('beantragt_private_files.test')->set('fixture', TRUE);
+    $this->installEntitySchema('file');
+    $this->installSchema('file', ['file_usage']);
     $this->originalKey = getenv('BEANTRAGT_APPLICATION_DATA_ENCRYPTION_KEY');
     putenv('BEANTRAGT_APPLICATION_DATA_ENCRYPTION_KEY=base64:' . base64_encode(str_repeat('test-only-key', 4)));
     putenv('US115_TEST_CLIENT_SECRET=synthetic-only');
@@ -187,6 +193,9 @@ final class FitConnectReplyPollerTest extends KernelTestBase {
   protected function tearDown(): void {
     putenv('BEANTRAGT_APPLICATION_DATA_ENCRYPTION_KEY' . ($this->originalKey === FALSE ? '' : '=' . $this->originalKey));
     putenv('US115_TEST_CLIENT_SECRET');
+    if (isset($this->privateDirectory)) {
+      $this->container->get('file_system')->deleteRecursive($this->privateDirectory);
+    }
     parent::tearDown();
   }
 
@@ -211,6 +220,28 @@ final class FitConnectReplyPollerTest extends KernelTestBase {
   }
 
   /**
+   * Requires authenticated stored bytes before recovery accepts a reply.
+   */
+  public function testCorruptedResponseBlocksPendingAcknowledgement(): void {
+    $service = $this->service(TRUE, FALSE, 0);
+    $poller = $this->poller($service, FALSE, TRUE);
+    self::assertSame(1, $poller->poll()['imported']);
+    $response = $this->repository->findExternal('fit_connect', self::REPLY);
+    $document = $this->repository->documents($response['uuid'])[0];
+    $file = $this->container->get('entity_type.manager')->getStorage('file')->load($document['file_id']);
+    $uri = $file->getFileUri();
+    $ciphertext = file_get_contents($uri);
+    $ciphertext[-1] = chr(ord($ciphertext[-1]) ^ 1);
+    file_put_contents($uri, $ciphertext);
+
+    $result = $poller->poll();
+    self::assertSame(0, $result['accepted']);
+    self::assertGreaterThan(0, $result['failed']);
+    self::assertCount(1, $this->cases->pendingAcks());
+    self::assertSame(1, $this->acceptCalls);
+  }
+
+  /**
    * Imported PDFs are protected, denied without permission, and audited.
    */
   public function testImportedPdfRequiresProtectedAccessAndAuditsDownloads(): void {
@@ -222,18 +253,16 @@ final class FitConnectReplyPollerTest extends KernelTestBase {
     $response = $service->listForApplication($this->application, TRUE)[0];
     self::assertSame('1', (string) $this->repository->findExternal('fit_connect', self::REPLY)['contains_protected']);
     $document = $this->repository->documents($response['id'])[0];
-    $directory = 'private://external_responses/' . $this->application->uuid() . '/' . $response['id'];
-    mkdir($directory, 0770, TRUE);
-    file_put_contents($directory . '/bescheid.pdf', '%PDF-1.7 synthetic');
     foreach ([[99, FALSE, []], [99, TRUE, []], [7, FALSE, ['service_account']]] as [$uid, $allowed, $roles]) {
       $reader = $this->createMock(AccountInterface::class);
       $reader->method('id')->willReturn($uid);
       $reader->method('getRoles')->willReturn($roles);
       $reader->method('hasPermission')->with(ExternalResponseService::PROTECTED_PERMISSION)->willReturn($allowed);
       try {
-        $file = $service->download($this->application, $response['id'], $document['uuid'], TRUE, $reader);
+        ['file' => $file, 'bytes' => $bytes] = $service->downloadContents($this->application, $response['id'], $document['uuid'], TRUE, $reader);
         self::assertTrue($allowed, 'Protected PDF was disclosed without permission.');
-        self::assertSame(12, $file->id());
+        self::assertSame((int) $document['file_id'], (int) $file->id());
+        self::assertSame($document['sha512'], hash('sha512', $bytes));
       }
       catch (ProtectedResponseAccessException) {
         self::assertFalse($allowed);
@@ -342,7 +371,7 @@ final class FitConnectReplyPollerTest extends KernelTestBase {
       'outcome' => 'approved',
       'releaseStatus' => 'pending',
     ];
-    $service = $this->service(TRUE, FALSE, 0, persistPdf: TRUE);
+    $service = $this->service(TRUE, FALSE, 0);
     $result = $this->poller($service)->poll();
     self::assertSame(1, $result['imported']);
     self::assertSame(1, $result['accepted']);
@@ -360,9 +389,12 @@ final class FitConnectReplyPollerTest extends KernelTestBase {
     self::assertSame('released', $visible[0]['status']);
     self::assertSame($this->replyData['title'], $visible[0]['title']);
     self::assertSame('application/pdf', $visible[0]['documents'][0]['mimeType']);
-    $file = $service->download($this->application, $pending['id'], $visible[0]['documents'][0]['id'], FALSE, $applicant);
+    ['file' => $file, 'bytes' => $bytes] = $service->downloadContents($this->application, $pending['id'], $visible[0]['documents'][0]['id'], FALSE, $applicant);
     self::assertSame('bescheid.pdf', $file->getFilename());
-    self::assertSame(hash_file('sha512', $file->getFileUri()), $visible[0]['documents'][0]['sha512']);
+    self::assertSame(hash('sha512', $bytes), $visible[0]['documents'][0]['sha512']);
+    self::assertSame(strlen($bytes), $visible[0]['documents'][0]['size']);
+    self::assertSame(strlen($bytes) + 89, (int) $file->getSize());
+    self::assertStringNotContainsString($bytes, file_get_contents($file->getFileUri()));
   }
 
   /**
@@ -590,52 +622,25 @@ final class FitConnectReplyPollerTest extends KernelTestBase {
   /**
    * Service.
    */
-  private function service(bool $clean, bool $sent, int $notifications, ?SemanticStatusChanger $changer = NULL, ?ApplicationDataProtectionService $protection = NULL, bool $persistPdf = FALSE): ExternalResponseService {
-    $pdf_uri = NULL;
-    $file = $this->createMock(FileInterface::class);
-    $file->method('id')->willReturn(12);
-    $file->method('getFilename')->willReturn('bescheid.pdf');
-    $file->method('getSize')->willReturn(50);
-    $file->method('getFileUri')->willReturnCallback(function () use (&$pdf_uri): string {
-      return $pdf_uri ?? 'private://external_responses/' . $this->application->uuid() . '/' . $this->repository->findExternal('fit_connect', self::REPLY)['uuid'] . '/bescheid.pdf';
-    });
-    $file_storage = $this->createMock(EntityStorageInterface::class);
-    $file_storage->method('load')->with(12)->willReturn($file);
+  private function service(bool $clean, bool $sent, int $notifications, ?SemanticStatusChanger $changer = NULL, ?ApplicationDataProtectionService $protection = NULL): ExternalResponseService {
+    $file_storage = $this->container->get('entity_type.manager')->getStorage('file');
     $app_storage = $this->createMock(EntityStorageInterface::class);
     $app_storage->method('load')->with(1)->willReturn($this->application);
     $manager = $this->createMock(EntityTypeManagerInterface::class);
     $this->manager = $manager;
     $manager->method('getStorage')->willReturnMap([['application', $app_storage], ['file', $file_storage]]);
-    $file_repository = $this->createMock(FileRepositoryInterface::class);
-    $file_repository->method('writeData')->willReturnCallback(static function (string $bytes, string $uri) use ($file, $persistPdf, &$pdf_uri): FileInterface {
-      if ($persistPdf) {
-        mkdir(dirname($uri), 0770, TRUE);
-        file_put_contents($uri, $bytes);
-        $pdf_uri = $uri;
-      }
-      return $file;
-    });
-    if (!$clean) {
-      $file_repository->expects(self::never())->method('writeData');
-    }
-    $fs = $this->createMock(FileSystemInterface::class);
-    $fs->method('prepareDirectory')->willReturn(TRUE);
     $scanner = $this->createMock(AttachmentScanServiceInterface::class);
     $scanner->method('scan')->willReturn(new AttachmentScanResult($clean ? 'clean' : 'quarantined'));
     $lock = $this->createMock(LockBackendInterface::class);
     $lock->method('acquire')->willReturn(TRUE);
     $this->lock = $lock;
-    $uuid = $this->createMock(UuidInterface::class);
-    $i = 0;
-    $uuid->method('generate')->willReturnCallback(static function () use (&$i): string {
-      return 'uuid-' . ++$i;
-    });
+    $uuid = $this->container->get('uuid');
     $time = $this->createMock(TimeInterface::class);
     $time->method('getCurrentTime')->willReturn(1000);
     $mailer = $this->createMock(NotificationMailer::class);
     $mailer->expects(self::exactly($notifications))->method('sendCitizenNotificationWithResult')->with($this->application, 'external_response_available')->willReturn($sent);
     $this->mutationLock = new ApplicationDependentMutationLock($manager, $lock);
-    return new ExternalResponseService($this->repository, $manager, $fs, $file_repository, $scanner, $this->mutationLock, $uuid, $time, $mailer, $changer, $protection);
+    return new ExternalResponseService($this->repository, $manager, $this->container->get('file_system'), $this->container->get('beantragt_private_files.store'), $scanner, $this->mutationLock, $uuid, $time, $mailer, $changer, $protection);
   }
 
   /**

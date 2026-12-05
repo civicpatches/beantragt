@@ -20,7 +20,7 @@ use Drupal\beantragt_notification\Service\NotificationMailer;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\File\FileSystemInterface;
 use Drupal\Core\Lock\LockBackendInterface;
-use Drupal\file\FileRepositoryInterface;
+use Drupal\beantragt_private_files\PrivateFileStore;
 use Drupal\KernelTests\KernelTestBase;
 use GuzzleHttp\ClientInterface;
 use GuzzleHttp\Psr7\Response;
@@ -325,7 +325,7 @@ final class BoundReplyPollingTest extends KernelTestBase {
     $time = $this->container->get('datetime.time');
     $responses = new ExternalResponseService(
       new ExternalResponseRepository($database), $manager,
-      $this->createMock(FileSystemInterface::class), $this->createMock(FileRepositoryInterface::class),
+      $this->createMock(FileSystemInterface::class), $this->createMock(PrivateFileStore::class),
       $this->createMock(AttachmentScanServiceInterface::class), $mutation,
       $uuid, $time, $this->createMock(NotificationMailer::class),
     );

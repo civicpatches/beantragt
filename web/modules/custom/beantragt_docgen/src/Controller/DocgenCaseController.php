@@ -135,7 +135,8 @@ final class DocgenCaseController extends DocgenControllerBase {
         $this->allowKeys($data, ['filename', 'content']);
         return $this->documents->uploadRevision($application, $document, (string) $this->string($data, 'filename'), $this->content($data), $this->account);
       }
-      return $this->download($this->documents->docxFile($application, $document, $this->account), 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'bescheid.docx');
+      ['file' => $file, 'bytes' => $bytes] = $this->documents->docxDownload($application, $document, $this->account);
+      return $this->downloadBytes($bytes, $file->getFilename(), 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'bescheid.docx');
     });
   }
 
@@ -159,7 +160,8 @@ final class DocgenCaseController extends DocgenControllerBase {
   public function pdf(Request $request, ApplicationInterface $application, string $document): Response {
     return $this->handle($request, function () use ($application, $document): Response {
       $this->requireCase($application, self::READ);
-      return $this->download($this->documents->pdfFile($application, $document, $this->account), 'application/pdf', 'bescheid.pdf');
+      ['file' => $file, 'bytes' => $bytes] = $this->documents->pdfDownload($application, $document, $this->account);
+      return $this->downloadBytes($bytes, $file->getFilename(), 'application/pdf', 'bescheid.pdf');
     });
   }
 
@@ -173,7 +175,8 @@ final class DocgenCaseController extends DocgenControllerBase {
   public function coverPdf(Request $request, ApplicationInterface $application, string $document): Response {
     return $this->handle($request, function () use ($application, $document): Response {
       $this->requireCase($application, self::READ);
-      return $this->download($this->documents->coverPdfFile($application, $document, $this->account), 'application/pdf', 'deckblatt.pdf');
+      ['file' => $file, 'bytes' => $bytes] = $this->documents->coverPdfDownload($application, $document, $this->account);
+      return $this->downloadBytes($bytes, $file->getFilename(), 'application/pdf', 'deckblatt.pdf');
     });
   }
 

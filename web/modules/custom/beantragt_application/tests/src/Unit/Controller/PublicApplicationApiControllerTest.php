@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Drupal\Tests\beantragt_application\Unit\Controller;
 
+use Drupal\beantragt_private_files\PrivateFileStore;
 use Drupal\beantragt_application\Controller\PublicApplicationApiController;
 use Drupal\beantragt_application\Entity\ApplicationAttachmentInterface;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
@@ -193,7 +194,18 @@ final class PublicApplicationApiControllerTest extends UnitTestCase {
           $this->lock,
           $this->idempotencyStore,
           $this->configFactory(),
+          attachment_claims: $this->attachmentClaimService($this->configFactory()),
       );
+  }
+
+  /**
+   * Builds the claim validator with plaintext fixtures behind its store.
+   */
+  private function attachmentClaimService(ConfigFactoryInterface $config, ?AttachmentStorageQuota $quota = NULL): PublicApplicationAttachmentClaimService {
+    $store = $this->createMock(PrivateFileStore::class);
+    $store->method('exists')->willReturnCallback(static fn(FileInterface $file): bool => is_file(sys_get_temp_dir() . '/' . basename((string) $file->getFileUri())));
+    $store->method('read')->willReturnCallback(static fn(FileInterface $file): string => (string) file_get_contents(sys_get_temp_dir() . '/' . basename((string) $file->getFileUri())));
+    return new PublicApplicationAttachmentClaimService($this->entityTypeManager, $config, $this->time, $this->lock, $quota, $store);
   }
 
   /**
@@ -248,7 +260,7 @@ final class PublicApplicationApiControllerTest extends UnitTestCase {
     );
     $container->set(
       'beantragt_application.public_attachment_claims',
-      new PublicApplicationAttachmentClaimService($this->entityTypeManager, $this->configFactory(), $this->time, $this->lock),
+      $this->attachmentClaimService($this->configFactory()),
     );
 
     $controller = PublicApplicationApiController::create($container);
@@ -753,10 +765,10 @@ final class PublicApplicationApiControllerTest extends UnitTestCase {
 
     $tmp = tempnam(sys_get_temp_dir(), 'beantragt_attachment_');
     $this->assertIsString($tmp);
-    file_put_contents($tmp, 'file');
+    file_put_contents($tmp, str_repeat('x', 1234));
 
     $file = $this->createMock(FileInterface::class);
-    $file->method('getFileUri')->willReturn($tmp);
+    $file->method('getFileUri')->willReturn('private://application_attachments/unit/' . basename($tmp));
     $this->fileStorage->method('load')->with(321)->willReturn($file);
 
     $attachment = $this->createMock(ApplicationAttachmentInterface::class);
@@ -837,10 +849,10 @@ final class PublicApplicationApiControllerTest extends UnitTestCase {
 
     $tmp = tempnam(sys_get_temp_dir(), 'beantragt_attachment_');
     $this->assertIsString($tmp);
-    file_put_contents($tmp, 'file');
+    file_put_contents($tmp, str_repeat('x', 1234));
 
     $file = $this->createMock(FileInterface::class);
-    $file->method('getFileUri')->willReturn($tmp);
+    $file->method('getFileUri')->willReturn('private://application_attachments/unit/' . basename($tmp));
     $this->fileStorage->method('load')->with(321)->willReturn($file);
 
     $attachment = $this->createMock(ApplicationAttachmentInterface::class);
@@ -925,10 +937,10 @@ final class PublicApplicationApiControllerTest extends UnitTestCase {
 
     $tmp = tempnam(sys_get_temp_dir(), 'beantragt_attachment_');
     $this->assertIsString($tmp);
-    file_put_contents($tmp, 'file');
+    file_put_contents($tmp, str_repeat('x', 1234));
 
     $file = $this->createMock(FileInterface::class);
-    $file->method('getFileUri')->willReturn($tmp);
+    $file->method('getFileUri')->willReturn('private://application_attachments/unit/' . basename($tmp));
     $this->fileStorage->method('load')->with(321)->willReturn($file);
 
     $attachment = $this->claimableAttachment(size: 1234);
@@ -966,10 +978,10 @@ final class PublicApplicationApiControllerTest extends UnitTestCase {
 
     $tmp = tempnam(sys_get_temp_dir(), 'beantragt_attachment_');
     $this->assertIsString($tmp);
-    file_put_contents($tmp, 'file');
+    file_put_contents($tmp, str_repeat('x', 100));
 
     $file = $this->createMock(FileInterface::class);
-    $file->method('getFileUri')->willReturn($tmp);
+    $file->method('getFileUri')->willReturn('private://application_attachments/unit/' . basename($tmp));
     $this->fileStorage->method('load')->with(321)->willReturn($file);
 
     $attachments = [
@@ -1013,10 +1025,10 @@ final class PublicApplicationApiControllerTest extends UnitTestCase {
 
     $tmp = tempnam(sys_get_temp_dir(), 'beantragt_attachment_');
     $this->assertIsString($tmp);
-    file_put_contents($tmp, 'file');
+    file_put_contents($tmp, str_repeat('x', 1234));
 
     $file = $this->createMock(FileInterface::class);
-    $file->method('getFileUri')->willReturn($tmp);
+    $file->method('getFileUri')->willReturn('private://application_attachments/unit/' . basename($tmp));
     $this->fileStorage->method('load')->with(321)->willReturn($file);
 
     $attachment = $this->claimableAttachment(size: 1234);
@@ -1034,6 +1046,7 @@ final class PublicApplicationApiControllerTest extends UnitTestCase {
       $this->lock,
       $this->idempotencyStore,
       $this->configFactory(1000),
+      attachment_claims: $this->attachmentClaimService($this->configFactory(1000)),
     );
 
     try {
@@ -1059,10 +1072,10 @@ final class PublicApplicationApiControllerTest extends UnitTestCase {
 
     $tmp = tempnam(sys_get_temp_dir(), 'beantragt_attachment_');
     $this->assertIsString($tmp);
-    file_put_contents($tmp, 'file');
+    file_put_contents($tmp, str_repeat('x', 1234));
 
     $file = $this->createMock(FileInterface::class);
-    $file->method('getFileUri')->willReturn($tmp);
+    $file->method('getFileUri')->willReturn('private://application_attachments/unit/' . basename($tmp));
     $this->fileStorage->method('load')->with(321)->willReturn($file);
 
     $attachment = $this->claimableAttachment(size: 1234);
@@ -1093,6 +1106,7 @@ final class PublicApplicationApiControllerTest extends UnitTestCase {
       $this->configFactory(),
       NULL,
       $quota,
+      attachment_claims: $this->attachmentClaimService($this->configFactory(), $quota),
     );
 
     try {

@@ -18,18 +18,19 @@ use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Core\Entity\EntityStorageInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Field\FieldItemListInterface;
-use Drupal\Core\File\FileSystemInterface;
 use Drupal\Core\Lock\LockBackendInterface;
 use Drupal\Core\Queue\DelayedRequeueException;
 use Drupal\Core\Queue\QueueFactory;
 use Drupal\Core\Queue\QueueInterface;
 use Drupal\file\FileInterface;
-use Drupal\file\FileRepositoryInterface;
+use Drupal\beantragt_private_files\PrivateFileException;
+use Drupal\beantragt_private_files\PrivateFileStore;
 use Drupal\group\Entity\GroupInterface;
 use Drupal\Tests\UnitTestCase;
 use GuzzleHttp\ClientInterface;
 use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Psr7\Request;
+use PHPUnit\Framework\MockObject\MockObject;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Log\LoggerInterface;
 
@@ -156,6 +157,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       $this->queueFactory($queue),
       $this->createMock(ClientInterface::class),
       $this->createMock(LoggerInterface::class),
+      privateFiles: $this->privateFileStoreFixture(),
     );
 
     $this->assertTrue($dispatcher->enqueue($this->attachment([
@@ -176,6 +178,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       $this->queueFactory($queue),
       $this->createMock(ClientInterface::class),
       $this->createMock(LoggerInterface::class),
+      privateFiles: $this->privateFileStoreFixture(),
     );
 
     $this->assertFalse($dispatcher->enqueue($this->attachment([
@@ -195,6 +198,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       $this->queueFactory($queue),
       $this->createMock(ClientInterface::class),
       $this->createMock(LoggerInterface::class),
+      privateFiles: $this->privateFileStoreFixture(),
     );
 
     $this->assertFalse($dispatcher->enqueue($this->attachment([
@@ -223,6 +227,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       $this->queueFactory($queue),
       $this->createMock(ClientInterface::class),
       $this->createMock(LoggerInterface::class),
+      privateFiles: $this->privateFileStoreFixture(),
     );
 
     $external_profile = $this->fieldSchemaReference(TRUE, 'external_allowed', 'claude_sonnet');
@@ -255,6 +260,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       $this->createMock(LoggerInterface::class),
       NULL,
       $time,
+      privateFiles: $this->privateFileStoreFixture(),
     );
 
     $this->assertFalse($dispatcher->enqueue($attachment));
@@ -280,6 +286,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       $this->createMock(LoggerInterface::class),
       NULL,
       $time,
+      privateFiles: $this->privateFileStoreFixture(),
     );
 
     $this->assertTrue($dispatcher->enqueue($attachment));
@@ -320,17 +327,9 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
         'mediaType' => 'application/pdf',
         'entityProfile' => 'full',
       ]);
-    $file_system = $this->createMock(FileSystemInterface::class);
-    $file_system->expects($this->once())
-      ->method('prepareDirectory')
-      ->with(
-        'private://application_attachments/derivatives/2026-07/' . self::FORM_UUID . '/nachweis',
-        FileSystemInterface::CREATE_DIRECTORY | FileSystemInterface::MODIFY_PERMISSIONS,
-      )
-      ->willReturn(TRUE);
-    $file_repository = $this->createMock(FileRepositoryInterface::class);
-    $file_repository->expects($this->once())
-      ->method('writeData')
+    $store = $this->privateFileStoreFixture();
+    $store->expects($this->once())
+      ->method('write')
       ->with(
         $derivative,
         'private://application_attachments/derivatives/2026-07/' . self::FORM_UUID . '/nachweis/' . self::ATTACHMENT_UUID . '.pdf',
@@ -367,8 +366,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       NULL,
       $time,
       $guard,
-      $file_system,
-      $file_repository,
+      $store,
     );
     $this->assertTrue($dispatcher->enqueue($attachment));
     $result = $dispatcher->processQueuedAttachment(self::ATTACHMENT_UUID);
@@ -420,10 +418,8 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       'mediaType' => 'application/pdf',
       'entityProfile' => 'full',
     ]);
-    $file_system = $this->createMock(FileSystemInterface::class);
-    $file_system->method('prepareDirectory')->willReturn(TRUE);
-    $file_repository = $this->createMock(FileRepositoryInterface::class);
-    $file_repository->expects($this->never())->method('writeData');
+    $store = $this->privateFileStoreFixture();
+    $store->expects($this->never())->method('write');
 
     $application = $this->createMock(ApplicationInterface::class);
     $application->method('id')->willReturn(42);
@@ -432,10 +428,11 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
     $jurisdiction->method('id')->willReturn(7);
     $quota = $this->createMock(AttachmentStorageQuota::class);
     $quota->expects($this->once())->method('jurisdictionForForm')->willReturn($jurisdiction);
+    $stored_size = strlen($derivative) + PrivateFileStore::OVERHEAD;
     $quota->expects($this->once())
       ->method('violationForJurisdiction')
-      ->with($jurisdiction, strlen($derivative))
-      ->willReturn(['limit' => 100, 'used' => 90, 'projected' => 120]);
+      ->with($jurisdiction, $stored_size, $this->stringEndsWith('/' . self::ATTACHMENT_UUID . '.pdf'))
+      ->willReturn(['limit' => 100, 'used' => 90, 'projected' => 90 + $stored_size]);
 
     $acquired = [];
     $released = [];
@@ -459,8 +456,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       $lock,
       NULL,
       $guard,
-      $file_system,
-      $file_repository,
+      $store,
       $quota,
     );
 
@@ -505,8 +501,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       NULL,
       NULL,
       $guard,
-      $this->createMock(FileSystemInterface::class),
-      $this->createMock(FileRepositoryInterface::class),
+      $this->privateFileStoreFixture(),
     );
 
     $result = $dispatcher->processQueuedAttachment(self::ATTACHMENT_UUID);
@@ -538,10 +533,8 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
     ]);
     $http_client = $this->createMock(ClientInterface::class);
     $http_client->expects($this->never())->method('request');
-    $file_system = $this->createMock(FileSystemInterface::class);
-    $file_system->expects($this->never())->method('saveData');
-    $file_repository = $this->createMock(FileRepositoryInterface::class);
-    $file_repository->expects($this->never())->method('writeData');
+    $store = $this->privateFileStoreFixture();
+    $store->expects($this->never())->method('write');
     $dispatcher = new AttachmentAnalysisDispatcher(
       $this->entityTypeManager($attachment, $original_file),
       $this->queueFactory($this->createMock(QueueInterface::class)),
@@ -550,8 +543,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       NULL,
       NULL,
       $guard,
-      $file_system,
-      $file_repository,
+      $store,
     );
 
     $dispatcher->processQueuedAttachment(self::ATTACHMENT_UUID);
@@ -590,8 +582,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       NULL,
       NULL,
       $guard,
-      $this->createMock(FileSystemInterface::class),
-      $this->createMock(FileRepositoryInterface::class),
+      $this->privateFileStoreFixture(),
     );
 
     $first = $dispatcher->processQueuedAttachment(self::ATTACHMENT_UUID);
@@ -660,6 +651,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       NULL,
       NULL,
       $guard,
+      privateFiles: $this->privateFileStoreFixture(),
     );
 
     $result = $dispatcher->processQueuedAttachment(self::ATTACHMENT_UUID);
@@ -669,7 +661,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
   }
 
   /**
-   * A stale persisted derivative is deleted and regenerated before dispatch.
+   * A stale persisted derivative is replaced only after regeneration.
    */
   public function testProcessRegeneratesDerivativeWhenStoredHashDoesNotMatch(): void {
     putenv('BEANTRAGT_NUXT_INTERNAL_BASE_URL=http://node-dev:3000');
@@ -693,7 +685,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
     $replacement_path = $this->temporaryFile($replacement);
     $original_file = $this->file(321, $original_path, strlen($original));
     $stale_file = $this->file(654, $stale_path, strlen($stale));
-    $stale_file->expects($this->once())->method('delete');
+    $stale_file->expects($this->never())->method('delete');
     $replacement_file = $this->file(654, $replacement_path, strlen($replacement));
     $replacement_report = json_encode([
       'status' => 'redacted',
@@ -711,10 +703,8 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       'mediaType' => 'application/pdf',
       'entityProfile' => 'full',
     ]);
-    $file_system = $this->createMock(FileSystemInterface::class);
-    $file_system->method('prepareDirectory')->willReturn(TRUE);
-    $file_repository = $this->createMock(FileRepositoryInterface::class);
-    $file_repository->method('writeData')->willReturn($replacement_file);
+    $store = $this->privateFileStoreFixture();
+    $store->method('write')->willReturn($replacement_file);
     $response = $this->createMock(ResponseInterface::class);
     $response->method('getStatusCode')->willReturn(200);
     $http_client = $this->createMock(ClientInterface::class);
@@ -737,8 +727,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       NULL,
       NULL,
       $guard,
-      $file_system,
-      $file_repository,
+      $store,
     );
 
     $result = $dispatcher->processQueuedAttachment(self::ATTACHMENT_UUID);
@@ -780,7 +769,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
     $attachment->expects($this->once())->method('save');
 
     $file = $this->createMock(FileInterface::class);
-    $file->method('getFileUri')->willReturn($file_path);
+    $file->method('getFileUri')->willReturn('private://application_attachments/unit/' . basename($file_path));
     $file->method('getSize')->willReturn(strlen($bytes));
     $file->method('getMimeType')->willReturn('application/pdf');
 
@@ -828,6 +817,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       NULL,
       NULL,
       $this->renderingGuard(),
+      privateFiles: $this->privateFileStoreFixture(),
     );
 
     $result = $dispatcher->processQueuedAttachment(self::ATTACHMENT_UUID);
@@ -837,6 +827,30 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
     $this->assertSame('analysis.dispatched', $result->code);
     $pending_metadata = json_decode($mutable_metadata, TRUE, 512, JSON_THROW_ON_ERROR);
     $this->assertSame($expected_language, $pending_metadata['language'] ?? NULL);
+  }
+
+  /**
+   * A valid storage frame still needs to match the recorded original.
+   */
+  public function testProcessDoesNotSendAnOriginalWithDifferentDigest(): void {
+    [$attachment, $file_path] = $this->attachmentWithReadableFile([
+      'field_schema' => $this->fieldSchemaReference(TRUE, 'sovereign_only', 'openai_compatible'),
+      'field_scan_sha256' => $this->fieldValue(hash('sha256', 'different uploaded bytes')),
+    ]);
+    $client = $this->createMock(ClientInterface::class);
+    $client->expects($this->never())->method('request');
+    $guard = $this->createMock(DocumentGuardClientInterface::class);
+    $guard->expects($this->never())->method('createDerivative');
+    $guard->expects($this->never())->method('renderPages');
+    $dispatcher = $this->dispatcherWithAttachmentAndFile($attachment, $file_path, $client, document_guard: $guard);
+    try {
+      $result = $dispatcher->processQueuedAttachment(self::ATTACHMENT_UUID);
+      $this->assertSame('analysis.dispatch_failed', $result->code);
+      $this->assertTrue($result->retry);
+    }
+    finally {
+      unlink($file_path);
+    }
   }
 
   /**
@@ -857,7 +871,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
     $application->method('uuid')->willReturn(self::APPLICATION_UUID);
 
     $file = $this->createMock(FileInterface::class);
-    $file->method('getFileUri')->willReturn($file_path);
+    $file->method('getFileUri')->willReturn('private://application_attachments/unit/' . basename($file_path));
     $file->method('getSize')->willReturn(filesize($file_path) ?: 0);
     $file->method('getMimeType')->willReturn('application/pdf');
     $manager = $this->entityTypeManager($attachment, $file, $application);
@@ -894,6 +908,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       $backend,
       NULL,
       $this->renderingGuard(),
+      privateFiles: $this->privateFileStoreFixture(),
     );
 
     $result = $dispatcher->processQueuedAttachment(self::ATTACHMENT_UUID);
@@ -921,7 +936,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
     $application->method('id')->willReturn(42);
     $application->method('uuid')->willReturn(self::APPLICATION_UUID);
     $file = $this->createMock(FileInterface::class);
-    $file->method('getFileUri')->willReturn($file_path);
+    $file->method('getFileUri')->willReturn('private://application_attachments/unit/' . basename($file_path));
     $file->method('getSize')->willReturn(filesize($file_path) ?: 0);
     $file->method('getMimeType')->willReturn('application/pdf');
 
@@ -950,6 +965,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       $lock,
       NULL,
       $this->renderingGuard(),
+      privateFiles: $this->privateFileStoreFixture(),
     );
 
     $result = $dispatcher->processQueuedAttachment(self::ATTACHMENT_UUID);
@@ -1122,6 +1138,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       $this->createMock(LoggerInterface::class),
       NULL,
       $this->time(),
+      privateFiles: $this->privateFileStoreFixture(),
     );
 
     $this->assertTrue($dispatcher->enqueue($attachment));
@@ -1141,6 +1158,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       $this->createMock(LoggerInterface::class),
       NULL,
       $this->time(),
+      privateFiles: $this->privateFileStoreFixture(),
     );
 
     // Unclaimed draft upload: the queue never reads a purpose-bound value.
@@ -1235,6 +1253,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       $this->createMock(LoggerInterface::class),
       NULL,
       $this->time(),
+      privateFiles: $this->privateFileStoreFixture(),
     );
 
     $result = $dispatcher->processQueuedAttachment(self::ATTACHMENT_UUID, 'staff');
@@ -1293,6 +1312,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       $this->queueFactory($queue),
       $this->createMock(ClientInterface::class),
       $this->createMock(LoggerInterface::class),
+      privateFiles: $this->privateFileStoreFixture(),
     );
     $this->assertTrue($dispatcher->enqueue($attachment['entity']));
     $this->assertSame(['attachmentId', 'applicationId'], array_keys($item));
@@ -1338,10 +1358,8 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       'mediaType' => 'application/pdf',
       'entityProfile' => 'full',
     ]);
-    $file_system = $this->createMock(FileSystemInterface::class);
-    $file_system->method('prepareDirectory')->willReturn(TRUE);
-    $file_repository = $this->createMock(FileRepositoryInterface::class);
-    $file_repository->method('writeData')->willReturn($this->file(654, $derivative_path, strlen($derivative)));
+    $store = $this->privateFileStoreFixture();
+    $store->method('write')->willReturn($this->file(654, $derivative_path, strlen($derivative)));
 
     $sent = NULL;
     $response = $this->createMock(ResponseInterface::class);
@@ -1369,8 +1387,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       NULL,
       $this->time(),
       $guard,
-      $file_system,
-      $file_repository,
+      $store,
     );
 
     $this->assertTrue($dispatcher->enqueue($attachment));
@@ -1453,6 +1470,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       $lock,
       $this->time(),
       $this->renderingGuard(),
+      privateFiles: $this->privateFileStoreFixture(),
     );
     putenv('BEANTRAGT_NUXT_INTERNAL_BASE_URL=http://node-dev:3000');
     putenv('NUXT_DRUPAL_SERVICE_PASSWORD=proxy-secret');
@@ -1509,6 +1527,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       $this->createMock(LoggerInterface::class),
       $lock,
       $this->time(),
+      privateFiles: $this->privateFileStoreFixture(),
     );
     putenv('BEANTRAGT_NUXT_INTERNAL_BASE_URL=http://node-dev:3000');
     putenv('NUXT_DRUPAL_SERVICE_PASSWORD=proxy-secret');
@@ -1586,8 +1605,8 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
         'pageCount' => 1,
         'truncated' => FALSE,
       ]);
-    $file_repository = $this->createMock(FileRepositoryInterface::class);
-    $file_repository->expects($this->never())->method('writeData');
+    $store = $this->privateFileStoreFixture();
+    $store->expects($this->never())->method('write');
     $sent = new \ArrayObject();
     $response = $this->createMock(ResponseInterface::class);
     $response->method('getStatusCode')->willReturn(200);
@@ -1607,8 +1626,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       NULL,
       $this->time(),
       $guard,
-      $this->createMock(FileSystemInterface::class),
-      $file_repository,
+      $store,
     ))->processQueuedAttachment(self::ATTACHMENT_UUID);
 
     $this->assertSame('analysis.dispatched', $result->code);
@@ -1650,11 +1668,9 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
         'entityProfile' => DocumentGuardClientInterface::ENTITY_PROFILE_FULL,
       ]);
     $full_guard->expects($this->never())->method('renderPages');
-    $file_system = $this->createMock(FileSystemInterface::class);
-    $file_system->method('prepareDirectory')->willReturn(TRUE);
-    $full_repository = $this->createMock(FileRepositoryInterface::class);
-    $full_repository->expects($this->once())
-      ->method('writeData')
+    $full_store = $this->privateFileStoreFixture();
+    $full_store->expects($this->once())
+      ->method('write')
       ->with($full_derivative, $this->stringEndsWith(self::ATTACHMENT_UUID . '.pdf'), FileExists::Replace)
       ->willReturn($derivative_file);
 
@@ -1666,8 +1682,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       NULL,
       $this->time(),
       $full_guard,
-      $file_system,
-      $full_repository,
+      $full_store,
     ))->processQueuedAttachment(self::ATTACHMENT_UUID);
     @unlink($original_path);
     @unlink($derivative_path);
@@ -1961,6 +1976,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       NULL,
       $this->time(),
       $guard,
+      privateFiles: $this->privateFileStoreFixture(),
     ))->processQueuedAttachment(self::ATTACHMENT_UUID, 'citizen', $rerun_id);
     @unlink($original_path);
 
@@ -1986,6 +2002,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       $this->queueFactory($queue),
       $this->createMock(ClientInterface::class),
       $this->createMock(LoggerInterface::class),
+      privateFiles: $this->privateFileStoreFixture(),
     );
     $dispatcher->enqueueRerun($this->attachment(), 'staff', str_repeat('5', 32));
   }
@@ -2012,6 +2029,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       $this->createMock(LoggerInterface::class),
       NULL,
       $this->time(),
+      privateFiles: $this->privateFileStoreFixture(),
     );
     $citizen_record = static fn (string $status): string => json_encode([
       'version' => 2,
@@ -2153,7 +2171,6 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       'field_guard_report' => $this->fieldValue(''),
       'field_guard_derivative' => $this->emptyField(),
       'field_mime_type' => $this->fieldValue('application/pdf'),
-      'field_size' => $this->fieldValue(1234),
       ...$overrides,
     ];
 
@@ -2181,7 +2198,6 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       'field_guard_report' => '',
       'field_guard_derivative' => NULL,
       'field_mime_type' => 'application/pdf',
-      'field_size' => 1234,
     ]);
     $fixed_fields = [
       'field_application' => $this->fieldReference(42, self::APPLICATION_UUID),
@@ -2270,7 +2286,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
     putenv('NUXT_DRUPAL_SERVICE_PASSWORD=proxy-secret');
 
     $file = $this->createMock(FileInterface::class);
-    $file->method('getFileUri')->willReturn($file_path);
+    $file->method('getFileUri')->willReturn('private://application_attachments/unit/' . basename($file_path));
     $file->method('getSize')->willReturn(filesize($file_path) ?: 0);
     $file->method('getMimeType')->willReturn('application/pdf');
 
@@ -2282,6 +2298,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       NULL,
       NULL,
       $document_guard ?? $this->renderingGuard(),
+      privateFiles: $this->privateFileStoreFixture($file_path),
     );
   }
 
@@ -2313,6 +2330,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       $this->createMock(QueueFactory::class),
       $this->createMock(ClientInterface::class),
       $this->createMock(LoggerInterface::class),
+      privateFiles: $this->privateFileStoreFixture(),
     );
     $method = new \ReflectionMethod($dispatcher, 'intelligenceServiceAuthorizationHeader');
     $method->setAccessible(TRUE);
@@ -2345,12 +2363,27 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
   }
 
   /**
+   * Supplies fixture plaintext at the verified file store boundary.
+   */
+  private function privateFileStoreFixture(?string $fixture_path = NULL): PrivateFileStore&MockObject {
+    $store = $this->createMock(PrivateFileStore::class);
+    $store->method('read')->willReturnCallback(static function (FileInterface $file, int $limit) use ($fixture_path): string {
+      $bytes = file_get_contents($fixture_path ?? sys_get_temp_dir() . '/' . basename((string) $file->getFileUri()));
+      if (!is_string($bytes) || strlen($bytes) > $limit) {
+        throw new PrivateFileException('Invalid fixture.');
+      }
+      return $bytes;
+    });
+    return $store;
+  }
+
+  /**
    * Builds one file entity fixture.
    */
   private function file(int $id, string $path, int $size): FileInterface {
     $file = $this->createMock(FileInterface::class);
     $file->method('id')->willReturn($id);
-    $file->method('getFileUri')->willReturn($path);
+    $file->method('getFileUri')->willReturn('private://application_attachments/unit/' . basename($path));
     $file->method('getSize')->willReturn($size);
     $file->method('getMimeType')->willReturn('application/pdf');
     $file->method('getFilename')->willReturn(basename($path));

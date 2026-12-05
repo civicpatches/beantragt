@@ -49,10 +49,15 @@ use Symfony\Component\Routing\RouteCollection;
 final class DeliveryProvisionKernelTest extends GroupKernelTestBase {
 
   /**
+   * Native temporary directory used for encrypted files.
+   */
+  private string $privateDirectory;
+
+  /**
    * {@inheritdoc}
    */
   protected static $modules = [
-    'basic_auth', 'datetime', 'file', 'options', 'jsonapi', 'json_form_widget',
+    'basic_auth', 'datetime', 'file', 'beantragt_private_files', 'options', 'jsonapi', 'json_form_widget',
     'serialization', 'language', 'beantragt_roles_api', 'beantragt_roles',
     'beantragt_schema', 'beantragt_form_schema_group', 'beantragt_applicant',
     'beantragt_workflow_status', 'beantragt_application', 'beantragt_group',
@@ -137,7 +142,9 @@ final class DeliveryProvisionKernelTest extends GroupKernelTestBase {
    */
   protected function setUpFilesystem(): void {
     parent::setUpFilesystem();
-    $this->setSetting('file_private_path', $this->siteDirectory . '/private');
+    $this->privateDirectory = realpath(sys_get_temp_dir()) . '/beantragt-private-' . bin2hex(random_bytes(12));
+    mkdir($this->privateDirectory, 0700);
+    $this->setSetting('file_private_path', $this->privateDirectory);
   }
 
   /**
@@ -147,6 +154,7 @@ final class DeliveryProvisionKernelTest extends GroupKernelTestBase {
     $this->previousKey = getenv('BEANTRAGT_APPLICATION_DATA_ENCRYPTION_KEY');
     putenv('BEANTRAGT_APPLICATION_DATA_ENCRYPTION_KEY=' . str_repeat('d', 32));
     parent::setUp();
+    $this->container->get('keyvalue.database')->get('beantragt_private_files.test')->set('fixture', TRUE);
     $this->installSchema('user', ['users_data']);
     $this->installConfig(['user', 'beantragt_group', 'beantragt_application']);
     $this->container->get('module_handler')->loadInclude('beantragt_group', 'install');
@@ -206,6 +214,9 @@ final class DeliveryProvisionKernelTest extends GroupKernelTestBase {
    */
   protected function tearDown(): void {
     putenv($this->previousKey === FALSE ? 'BEANTRAGT_APPLICATION_DATA_ENCRYPTION_KEY' : 'BEANTRAGT_APPLICATION_DATA_ENCRYPTION_KEY=' . $this->previousKey);
+    if (isset($this->privateDirectory)) {
+      $this->container->get('file_system')->deleteRecursive($this->privateDirectory);
+    }
     parent::tearDown();
   }
 
@@ -631,7 +642,7 @@ final class DeliveryProvisionKernelTest extends GroupKernelTestBase {
       $this->responses,
       $this->manager(),
       $this->container->get('file_system'),
-      $this->container->get('file.repository'),
+      $this->container->get('beantragt_private_files.store'),
       $scanner,
       $this->container->get('beantragt_application.dependent_mutation_lock'),
       $this->container->get('uuid'),

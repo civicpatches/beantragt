@@ -9,7 +9,6 @@ use Symfony\Component\HttpKernel\Exception\ServiceUnavailableHttpException;
 use PHPUnit\Framework\MockObject\MockObject;
 use Drupal\beantragt_application\Service\ProtectedAccessLog;
 use Drupal\beantragt_comment\Entity\ApplicationCommentInterface;
-use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Drupal\beantragt_application\Controller\ApplicationAttachmentApiController;
 use Drupal\beantragt_application\Entity\ApplicationAttachmentInterface;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
@@ -36,7 +35,6 @@ use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Entity\Query\QueryInterface;
 use Drupal\Core\Entity\RevisionableStorageInterface;
 use Drupal\Core\Field\FieldItemListInterface;
-use Drupal\Core\File\FileSystemInterface;
 use Drupal\Core\Flood\FloodInterface;
 use Drupal\Core\Lock\LockBackendInterface;
 use Drupal\Core\Queue\QueueFactory;
@@ -44,7 +42,8 @@ use Drupal\Core\Queue\QueueInterface;
 use Drupal\Core\Routing\UrlGeneratorInterface;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\file\FileInterface;
-use Drupal\file\FileRepositoryInterface;
+use Drupal\beantragt_private_files\PrivateFileException;
+use Drupal\beantragt_private_files\PrivateFileStore;
 use Drupal\group\Entity\GroupInterface;
 use GuzzleHttp\ClientInterface;
 use Drupal\Tests\UnitTestCase;
@@ -118,14 +117,9 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
   private EntityTypeManagerInterface $entityTypeManager;
 
   /**
-   * File repository mock.
+   * Private file store mock.
    */
-  private FileRepositoryInterface $fileRepository;
-
-  /**
-   * File system mock.
-   */
-  private FileSystemInterface $fileSystem;
+  private PrivateFileStore $privateFiles;
 
   /**
    * Flood control mock.
@@ -201,9 +195,16 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
     $this->lock->method('acquire')->willReturn(TRUE);
     $this->database = $this->createMock(Connection::class);
     $this->logger = $this->createMock(LoggerInterface::class);
-    $this->fileSystem = $this->createMock(FileSystemInterface::class);
-    $this->fileSystem->method('prepareDirectory')->willReturn(TRUE);
-    $this->fileRepository = $this->createMock(FileRepositoryInterface::class);
+    $this->privateFiles = $this->createMock(PrivateFileStore::class);
+    $this->privateFiles->method('exists')->willReturnCallback(static fn(FileInterface $file): bool => is_file(sys_get_temp_dir() . '/' . basename((string) $file->getFileUri())));
+    $this->privateFiles->method('plaintextSize')->willReturnCallback(static fn(FileInterface $file): int => (int) $file->getSize());
+    $this->privateFiles->method('read')->willReturnCallback(static function (FileInterface $file, int $limit): string {
+      $bytes = file_get_contents(sys_get_temp_dir() . '/' . basename((string) $file->getFileUri()));
+      if (!is_string($bytes) || strlen($bytes) > $limit) {
+        throw new PrivateFileException('Invalid fixture.');
+      }
+      return $bytes;
+    });
 
     $this->time = $this->createMock(TimeInterface::class);
     $this->time->method('getRequestTime')->willReturn(1782862200);
@@ -212,8 +213,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
       $this->entityTypeManager,
       $this->flood,
       $this->logger,
-      $this->fileSystem,
-      $this->fileRepository,
+      $this->privateFiles,
       $this->time,
       new AttachmentScanService(),
       $this->database,
@@ -250,12 +250,13 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
    */
   #[DataProvider('positiveScanVerdicts')]
   public function testUploadAttachmentCreatesClaimableAttachment(bool $positive): void {
+    $this->database->method('startTransaction')->willReturn($this->transaction());
     if ($positive) {
       $scanner = $this->createMock(AttachmentScanServiceInterface::class);
       $scanner->method('scan')->willReturn(new AttachmentScanResult('clean', '', TRUE));
       $this->controller = new ApplicationAttachmentApiController(
-        $this->entityTypeManager, $this->flood, $this->logger, $this->fileSystem,
-        $this->fileRepository, $this->time, $scanner, $this->database,
+        $this->entityTypeManager, $this->flood, $this->logger,
+        $this->privateFiles, $this->time, $scanner, $this->database,
         $this->lock, $this->configFactory(),
       );
     }
@@ -278,8 +279,8 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
     $file->method('getFilename')->willReturn('scan.png');
     $file->method('getSize')->willReturn(68);
 
-    $this->fileRepository->expects($this->once())
-      ->method('writeData')
+    $this->privateFiles->expects($this->once())
+      ->method('write')
       ->with(
         $this->callback(static fn (string $data): bool => str_starts_with($data, "\x89PNG\r\n\x1A\n")),
         'private://application_attachments/2026-07/fbc3b086-ac53-412e-9bbf-ccb03f286923/nachweis/scan.png',
@@ -345,6 +346,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
    * A trusted explicit opt-in is persisted for an active external profile.
    */
   public function testUploadAttachmentPersistsTrustedExternalAnalysisConsent(): void {
+    $this->database->method('startTransaction')->willReturn($this->transaction());
     $form = $this->mockForm($this->schemaJson(analysis: [
       'enabled' => TRUE,
       'egressPolicy' => 'external_allowed',
@@ -364,7 +366,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
     $file->method('id')->willReturn(321);
     $file->method('getFilename')->willReturn('scan.png');
     $file->method('getSize')->willReturn(68);
-    $this->fileRepository->method('writeData')->willReturn($file);
+    $this->privateFiles->method('write')->willReturn($file);
 
     $created_values = NULL;
     $attachment = $this->createMock(ApplicationAttachmentInterface::class);
@@ -415,7 +417,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
     $size = filesize($path);
     $this->assertIsInt($size);
     $file = $this->createMock(FileInterface::class);
-    $file->method('getFileUri')->willReturn($path);
+    $file->method('getFileUri')->willReturn('private://application_attachments/unit/' . basename($path));
     $file->method('getSize')->willReturn($size);
     $file->method('getMimeType')->willReturn('application/pdf');
 
@@ -460,7 +462,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
     $response = $this->controller->consentAttachmentAnalysis($attachment_uuid, $request);
 
     $this->assertSame(Response::HTTP_OK, $response->getStatusCode());
-    $this->assertInstanceOf(BinaryFileResponse::class, $response);
+    $this->assertSame((string) $size, $response->headers->get('Content-Length'));
     $this->assertSame($attachment_uuid, $response->headers->get('X-Beantragt-Attachment-Id'));
     $this->assertSame($form_uuid, $response->headers->get('X-Beantragt-Form-Id'));
     $this->assertSame('nachweis', $response->headers->get('X-Beantragt-Field-Id'));
@@ -867,6 +869,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
    */
   #[DataProvider('profilesWithoutCitizenConsent')]
   public function testUploadAttachmentIgnoresConsentWithoutConsentEligibleProfile(string $egress_policy, string $model_class): void {
+    $this->database->method('startTransaction')->willReturn($this->transaction());
     $form = $this->mockForm($this->schemaJson(analysis: [
       'enabled' => TRUE,
       'egressPolicy' => $egress_policy,
@@ -886,7 +889,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
     $file->method('id')->willReturn(321);
     $file->method('getFilename')->willReturn('scan.png');
     $file->method('getSize')->willReturn(68);
-    $this->fileRepository->method('writeData')->willReturn($file);
+    $this->privateFiles->method('write')->willReturn($file);
 
     $created_values = NULL;
     $attachment = $this->createMock(ApplicationAttachmentInterface::class);
@@ -928,6 +931,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
    * A direct public multipart value cannot persist the external opt-in.
    */
   public function testUploadAttachmentIgnoresUntrustedExternalAnalysisConsent(): void {
+    $this->database->method('startTransaction')->willReturn($this->transaction());
     $form = $this->mockForm($this->schemaJson(analysis: [
       'enabled' => TRUE,
       'egressPolicy' => 'external_allowed',
@@ -947,7 +951,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
     $file->method('id')->willReturn(321);
     $file->method('getFilename')->willReturn('scan.png');
     $file->method('getSize')->willReturn(68);
-    $this->fileRepository->method('writeData')->willReturn($file);
+    $this->privateFiles->method('write')->willReturn($file);
 
     $created_values = NULL;
     $attachment = $this->createMock(ApplicationAttachmentInterface::class);
@@ -975,6 +979,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
    * Uploading EICAR content stores a quarantined attachment without a claim.
    */
   public function testUploadAttachmentQuarantinesEicarPayload(): void {
+    $this->database->method('startTransaction')->willReturn($this->transaction());
     $form = $this->mockForm($this->schemaJson());
     $this->formStorage->method('loadByProperties')
       ->with(['uuid' => 'fbc3b086-ac53-412e-9bbf-ccb03f286923'])
@@ -994,8 +999,8 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
     $file->method('getFilename')->willReturn('scan.pdf');
     $file->method('getSize')->willReturn(1024);
 
-    $this->fileRepository->expects($this->once())
-      ->method('writeData')
+    $this->privateFiles->expects($this->once())
+      ->method('write')
       ->with(
         $this->callback(static fn (string $data): bool => str_starts_with($data, '%PDF-') && str_contains($data, 'EICAR-STANDARD-ANTIVIRUS-TEST-FILE')),
         'private://application_attachments/2026-07/fbc3b086-ac53-412e-9bbf-ccb03f286923/nachweis/scan.pdf',
@@ -1034,7 +1039,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
   public function testUploadAttachmentRequiresTrustedOwnerForAuthRequiredForms(): void {
     $form = $this->mockForm($this->schemaJson(TRUE));
     $this->formStorage->method('loadByProperties')->willReturn([$form]);
-    $this->fileRepository->expects($this->never())->method('writeData');
+    $this->privateFiles->expects($this->never())->method('write');
     $this->attachmentStorage->expects($this->never())->method('create');
 
     $response = $this->controller->uploadAttachment($this->uploadRequest($this->pngFile()));
@@ -1054,7 +1059,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
     $this->userStorage->method('loadByProperties')
       ->with(['name' => 'nuxt_service'])
       ->willReturn([$service_user]);
-    $this->fileRepository->expects($this->never())->method('writeData');
+    $this->privateFiles->expects($this->never())->method('write');
     $this->attachmentStorage->expects($this->never())->method('create');
 
     $response = $this->controller->uploadAttachment($this->uploadRequest($this->pngFile()));
@@ -1075,7 +1080,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
       ->with(['name' => 'nuxt_service'])
       ->willReturn([$service_user]);
     $this->mockPendingUploadBytes(52428790);
-    $this->fileRepository->expects($this->never())->method('writeData');
+    $this->privateFiles->expects($this->never())->method('write');
     $this->attachmentStorage->expects($this->never())->method('create');
 
     $response = $this->controller->uploadAttachment($this->uploadRequest($this->pngFile()));
@@ -1113,8 +1118,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
       $this->entityTypeManager,
       $this->flood,
       $this->logger,
-      $this->fileSystem,
-      $this->fileRepository,
+      $this->privateFiles,
       $this->time,
       new AttachmentScanService(),
       $this->database,
@@ -1123,7 +1127,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
       $quota,
     );
 
-    $this->fileRepository->expects($this->never())->method('writeData');
+    $this->privateFiles->expects($this->never())->method('write');
     $this->attachmentStorage->expects($this->never())->method('create');
 
     $response = $this->controller->uploadAttachment($this->uploadRequest($this->pngFile()));
@@ -1143,7 +1147,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
     $form = $this->mockForm($this->schemaJson());
     $this->formStorage->method('loadByProperties')->willReturn([$form]);
     $this->userStorage->expects($this->never())->method('loadByProperties');
-    $this->fileRepository->expects($this->never())->method('writeData');
+    $this->privateFiles->expects($this->never())->method('write');
     $this->attachmentStorage->expects($this->never())->method('create');
 
     $response = $this->controller->uploadAttachment($this->uploadRequest($this->pngFile()));
@@ -1270,7 +1274,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
       });
       $this->attachmentStorage->method('loadByProperties')->willReturn([$attachment]);
       $file = $this->createMock(FileInterface::class);
-      $file->method('getFileUri')->willReturn($tmp);
+      $file->method('getFileUri')->willReturn('private://application_attachments/unit/' . basename($tmp));
       $file->method('getMimeType')->willReturn('application/pdf');
       $file->method('getFilename')->willReturn('file.pdf');
       $this->fileStorage->method('load')->with(321)->willReturn($file);
@@ -1298,8 +1302,8 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
         && !str_contains(json_encode($context), 'scan.pdf')),
     );
     $this->controller = new ApplicationAttachmentApiController(
-      $this->entityTypeManager, $this->flood, $this->logger, $this->fileSystem,
-      $this->fileRepository, $this->time, new AttachmentScanService(), $this->database,
+      $this->entityTypeManager, $this->flood, $this->logger,
+      $this->privateFiles, $this->time, new AttachmentScanService(), $this->database,
       $this->lock, $this->configFactory(), NULL,
       new ApplicationDataProtectionService($this->entityTypeManager, $logger),
     );
@@ -1325,8 +1329,8 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
     $logger = $this->createMock(LoggerInterface::class);
     $logger->expects($this->never())->method('notice');
     $this->controller = new ApplicationAttachmentApiController(
-      $this->entityTypeManager, $this->flood, $this->logger, $this->fileSystem,
-      $this->fileRepository, $this->time, new AttachmentScanService(), $this->database,
+      $this->entityTypeManager, $this->flood, $this->logger,
+      $this->privateFiles, $this->time, new AttachmentScanService(), $this->database,
       $this->lock, $this->configFactory(), NULL,
       new ApplicationDataProtectionService($this->entityTypeManager, $logger),
     );
@@ -1362,7 +1366,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
         ->willReturn([$attachment]);
 
       $file = $this->createMock(FileInterface::class);
-      $file->method('getFileUri')->willReturn($tmp);
+      $file->method('getFileUri')->willReturn('private://application_attachments/unit/' . basename($tmp));
       $file->method('getMimeType')->willReturn('image/png');
       $file->method('getFilename')->willReturn('scan.png');
       $this->fileStorage->method('load')->with(321)->willReturn($file);
@@ -1399,7 +1403,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
       });
       $this->attachmentStorage->method('loadByProperties')->willReturn([$attachment]);
       $file = $this->createMock(FileInterface::class);
-      $file->method('getFileUri')->willReturn($tmp);
+      $file->method('getFileUri')->willReturn('private://application_attachments/unit/' . basename($tmp));
       $file->method('getMimeType')->willReturn('image/png');
       $file->method('getFilename')->willReturn('scan.png');
       $this->fileStorage->method('load')->willReturn($file);
@@ -1470,7 +1474,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
         ->willReturn([$attachment]);
 
       $file = $this->createMock(FileInterface::class);
-      $file->method('getFileUri')->willReturn($tmp);
+      $file->method('getFileUri')->willReturn('private://application_attachments/unit/' . basename($tmp));
       $file->method('getMimeType')->willReturn('application/pdf');
       $file->method('getFilename')->willReturn('derivative.pdf');
       $this->fileStorage->method('load')->with(654)->willReturn($file);
@@ -2764,8 +2768,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
       $this->entityTypeManager,
       $this->flood,
       $this->logger,
-      $this->fileSystem,
-      $this->fileRepository,
+      $this->privateFiles,
       $this->time,
       new AttachmentScanService(),
       $this->database,
@@ -2847,7 +2850,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
     $this->assertIsString($path);
     file_put_contents($path, '%PDF-1.4 canonical fixture');
     $file = $this->createMock(FileInterface::class);
-    $file->method('getFileUri')->willReturn($path);
+    $file->method('getFileUri')->willReturn('private://application_attachments/unit/' . basename($path));
     $file->method('getSize')->willReturn((int) filesize($path));
 
     $state = new \ArrayObject([
@@ -3303,8 +3306,8 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
         static fn (array $context): bool => ($context['@channel'] ?? '') === 'attachment_analysis',
       ));
     $this->controller = new ApplicationAttachmentApiController(
-      $this->entityTypeManager, $this->flood, $this->logger, $this->fileSystem,
-      $this->fileRepository, $this->time, new AttachmentScanService(), $this->database,
+      $this->entityTypeManager, $this->flood, $this->logger,
+      $this->privateFiles, $this->time, new AttachmentScanService(), $this->database,
       $this->lock, $this->configFactory(), NULL,
       new ApplicationDataProtectionService($this->entityTypeManager, $logger),
     );
@@ -3352,6 +3355,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
    *   Created entity values and decoded response.
    */
   private function uploadStoryAttachment(bool $trusted): array {
+    $this->database->method('startTransaction')->willReturn($this->transaction());
     $form = $this->mockForm($this->schemaJson(analysis: $this->storyAnalysis()));
     $this->formStorage->method('loadByProperties')->willReturn([$form]);
     $service_user = $this->mockAccount(11, ['authenticated', 'service_account']);
@@ -3361,7 +3365,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
     $file->method('id')->willReturn(321);
     $file->method('getFilename')->willReturn('scan.png');
     $file->method('getSize')->willReturn(68);
-    $this->fileRepository->method('writeData')->willReturn($file);
+    $this->privateFiles->method('write')->willReturn($file);
     $created_values = NULL;
     $attachment = $this->createMock(ApplicationAttachmentInterface::class);
     $attachment->method('uuid')->willReturn('8cf1ce03-5c64-4098-8b1c-a8322a62e073');
@@ -3776,6 +3780,11 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
        * {@inheritdoc}
        */
       public function __destruct() {}
+
+      /**
+       * {@inheritdoc}
+       */
+      public function commitOrRelease(): void {}
 
       /**
        * {@inheritdoc}
@@ -4284,7 +4293,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
     $this->assertIsString($path);
     file_put_contents($path, $mime === 'application/pdf' ? '%PDF-1.7 citizen upload fixture' : "\x89PNG\r\n\x1A\nfixture");
     $file = $this->createMock(FileInterface::class);
-    $file->method('getFileUri')->willReturn($path);
+    $file->method('getFileUri')->willReturn('private://application_attachments/unit/' . basename($path));
     $file->method('getSize')->willReturn((int) filesize($path));
     $state = new \ArrayObject([
       'field_analysis_status' => (string) ($metadata['status'] ?? 'not_requested'),
@@ -4330,8 +4339,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
       $this->entityTypeManager,
       $this->flood,
       $this->logger,
-      $this->fileSystem,
-      $this->fileRepository,
+      $this->privateFiles,
       $this->time,
       new AttachmentScanService(),
       $this->database,

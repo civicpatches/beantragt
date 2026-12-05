@@ -107,17 +107,71 @@ The document service health check expects `status: ok` and reachable instances o
 
 ## Updating
 
+For the first upgrade to a release with encrypted attachments, use the closed migration procedure below.
+
 An update uses the source tree of the new release. The project name `beantragt-selfhost` is set in `compose.yaml`, so the new source tree takes over the database, files and secrets from the existing volumes. `.env` and an existing `compose.override.yaml` are copied from the previous directory, and `BEANTRAGT_VERSION` is set to the new release tag. A backup of the volumes before the update allows a return to the previous version.
 
 ```sh
 cd deploy/selfhost
 docker compose pull
+docker compose up -d --wait db
+docker compose run --rm --no-deps -T --entrypoint /bin/sh drupal \
+  /opt/selfhost/start-drupal.sh drush updatedb --yes
 docker compose up -d --wait --wait-timeout 300
-docker compose exec drupal sh /opt/selfhost/start-drupal.sh \
-  drush updatedb --yes
 ```
 
-`drush updatedb` runs the database updates of the modules and clears the caches afterwards. Calling it through `start-drupal.sh` loads the container secrets. A process started directly with `docker compose exec drupal drush` does not receive them. For a source build, all three commands use the same `-f` options as the start. Notes on individual releases are in the operating guide of the respective tag.
+`drush updatedb` runs the database updates of the modules and clears the caches afterwards. Calling it through `start-drupal.sh` loads the container secrets. A process started directly with `docker compose exec drupal drush` does not receive them. For a source build, use the same `-f` options for every command as for the original installation. Notes on individual releases are in the operating guide of the respective tag.
+
+### First upgrade to encrypted attachments
+
+Close ingress, suspend workers and stop the old UI, nginx and Drupal services. Keep the database running. Use the existing Compose project and its original overrides throughout. Verify the original private mount against the running installation's configuration before stopping it. Test restoration of a coherent backup of the database, private volume and matching application key with the old image. Keep the application key in independent custody. The update authenticates an existing encrypted application record against that key. If the record or key is unavailable, the upgrade stops pending recovery from established custody.
+
+From the **old release directory**, in the closed window with the verified old private volume mounted, record the volume identity once. The ID is independent of the encryption key. If a marker or database identity already exists, verify that pairing against the old installation's record before proceeding.
+
+```sh
+docker compose stop ui nginx drupal
+docker compose run --rm --no-deps -T --entrypoint /bin/sh drupal \
+  /opt/selfhost/start-drupal.sh drush php:eval '
+    $path = \Drupal\Core\StreamWrapper\PrivateStream::basePath();
+    if (!is_string($path) || $path === "") {
+      throw new \RuntimeException("The private path is missing.");
+    }
+    $root = realpath(str_starts_with($path, "/") ? $path : DRUPAL_ROOT . "/" . $path);
+    $state = \Drupal::state();
+    $name = "beantragt_private_files.volume_identity";
+    if (!$root || !is_dir($root) || $state->get($name) !== NULL) {
+      throw new \RuntimeException("Verify the old private volume and pairing before continuing.");
+    }
+    $id = bin2hex(random_bytes(32));
+    $marker = fopen($root . "/.beantragt-private-files-volume", "xb");
+    if (!$marker || fwrite($marker, $id) !== strlen($id) || !fflush($marker)
+        || !fsync($marker) || !fclose($marker)) {
+      throw new \RuntimeException("Could not record the established private volume identity.");
+    }
+    $state->set($name, $id);
+    $state->set("system.maintenance_mode", TRUE);
+  '
+```
+
+Include the volume identity in the coherent backup used for this upgrade. Copy the existing configuration into the new release directory. Run the following in the **new release directory** with the same Compose project, overrides, named volumes and secrets. Compose runs the Drupal service configuration once with its usual RAM mounts. Use `--backup-verified` only after a successful restore test. Stop at any error and keep ingress closed. Reopen after the final check, healthy web startup and functional checks.
+
+```sh
+(
+  set -e
+  docker compose pull
+  docker compose up -d --wait db
+  docker compose run --rm --no-deps -T --entrypoint /bin/sh drupal \
+    /opt/selfhost/start-drupal.sh sh -ec '
+      drush updatedb --yes
+      drush beantragt:private-files-encrypt --dry-run
+      drush beantragt:private-files-encrypt --backup-verified
+      drush beantragt:private-files-encrypt --check
+    '
+  docker compose up -d --wait --wait-timeout 300
+  docker compose exec drupal sh /opt/selfhost/start-drupal.sh \
+    drush php:eval '\Drupal::state()->set("system.maintenance_mode", FALSE);'
+)
+```
 
 ## FIM data contracts for external case systems
 

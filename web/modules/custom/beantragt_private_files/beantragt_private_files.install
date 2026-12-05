@@ -1,0 +1,90 @@
+<?php
+
+/**
+ * @file
+ * Install and status hooks for case file protection.
+ */
+
+declare(strict_types=1);
+
+use Drupal\beantragt_private_files\Migration;
+use Drupal\beantragt_private_files\PrivateFileStore;
+use Drupal\beantragt_private_files\Scratch;
+
+/**
+ * Implements hook_install().
+ */
+function beantragt_private_files_install(): void {
+  $state = \Drupal::state();
+  if ($state->get(PrivateFileStore::LEGACY_STATE) !== NULL) {
+    return;
+  }
+  // Manual enable on an existing installation must enter the same transition
+  // as the application post-update. On fresh install the table is not present.
+  if (\Drupal::database()->schema()->tableExists('application')) {
+    $state->set(PrivateFileStore::LEGACY_STATE, TRUE);
+    return;
+  }
+  $state->set(PrivateFileStore::LEGACY_STATE, FALSE);
+  $state->set(PrivateFileStore::KEY_CHECK_STATE, PrivateFileStore::keyVerifier());
+  $state->set('beantragt_private_files.fresh_pending', TRUE);
+}
+
+/**
+ * Implements hook_requirements().
+ */
+function beantragt_private_files_requirements(string $phase): array {
+  if ($phase !== 'runtime') {
+    return [];
+  }
+  $requirements = [];
+  try {
+    \Drupal::service('beantragt_private_files.store')->key();
+  }
+  catch (\Throwable) {
+    $requirements['beantragt_private_files_key'] = [
+      'title' => t('Private file key'),
+      'value' => t('Missing, invalid or mismatched key'),
+      'severity' => REQUIREMENT_ERROR,
+    ];
+  }
+  try {
+    Scratch::verifyRuntime();
+  }
+  catch (\Throwable) {
+    $requirements['beantragt_private_files_scratch'] = [
+      'title' => t('Private file scratch'),
+      'value' => t('PHP and Drupal must use writable RAM-backed temporary paths'),
+      'severity' => REQUIREMENT_ERROR,
+    ];
+  }
+
+  $state = \Drupal::state();
+  $result = $state->get(Migration::RESULT_STATE);
+  $requirements['beantragt_private_files_verification'] = [
+    'title' => t('Private file verification'),
+    'value' => t('Unverified'),
+    'severity' => REQUIREMENT_WARNING,
+  ];
+  if (is_array($result)) {
+    $counts = [];
+    foreach ($result['counts'] as $label => $count) {
+      $counts[] = $label . '=' . (int) $count;
+    }
+    $requirements['beantragt_private_files_verification']['value'] = t('@status, @mode, @timestamp UTC, @counts', [
+      '@status' => $result['ok'] && $result['complete'] ? t('Complete, successful') : ($result['complete'] ? t('Complete, failed') : t('Incomplete')),
+      '@mode' => $result['mode'],
+      '@timestamp' => gmdate('Y-m-d H:i:s', $result['timestamp']),
+      '@counts' => implode(', ', $counts),
+    ]);
+    $requirements['beantragt_private_files_verification']['severity'] = $result['ok'] && $result['complete'] ? REQUIREMENT_OK : REQUIREMENT_ERROR;
+  }
+  if ($state->get(PrivateFileStore::LEGACY_STATE, FALSE)) {
+    $requirements['beantragt_private_files_transition'] = [
+      'title' => t('Private file transition'),
+      'value' => t('Legacy plaintext reads are enabled'),
+      'severity' => REQUIREMENT_WARNING,
+    ];
+  }
+  return $requirements;
+}

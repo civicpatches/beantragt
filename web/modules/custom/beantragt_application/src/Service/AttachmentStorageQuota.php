@@ -70,10 +70,13 @@ class AttachmentStorageQuota {
   /**
    * Returns a quota violation for a jurisdiction, or NULL when allowed.
    *
+   * A replacement URI credits the derivative bytes already counted for it.
+   * The caller must hold the jurisdiction quota lock through the write.
+   *
    * @return array<string, int|string>|null
    *   Violation details.
    */
-  public function violationForJurisdiction(GroupInterface $jurisdiction, int $nextBytes): ?array {
+  public function violationForJurisdiction(GroupInterface $jurisdiction, int $nextBytes, ?string $replacedDerivativeUri = NULL): ?array {
     $policy = $this->policyForJurisdiction($jurisdiction);
     $limit = $policy['maxStorageBytes'];
     if ($limit <= 0) {
@@ -82,7 +85,10 @@ class AttachmentStorageQuota {
 
     $usage = $this->usageForJurisdiction($jurisdiction);
     $used = $usage['usedStorageBytes'] + $this->pendingUploadBytesForJurisdiction($jurisdiction);
-    $projected = $used + max(0, $nextBytes);
+    $replacedBytes = $replacedDerivativeUri === NULL
+      ? 0
+      : $this->guardDerivativeBytes((int) $jurisdiction->id(), $replacedDerivativeUri);
+    $projected = $used + max(0, $nextBytes) - $replacedBytes;
     if ($projected <= $limit) {
       return NULL;
     }
@@ -109,6 +115,10 @@ class AttachmentStorageQuota {
 
   /**
    * Sums durable claimed attachment storage for a jurisdiction.
+   *
+   * Claimed originals use their recorded plaintext size. Derivative and
+   * legacy comment totals use managed stored bytes, including encryption
+   * overhead when those files have migrated.
    *
    * @return array{usedStorageBytes: int, attachmentCount: int}
    *   Usage counters.
@@ -205,7 +215,7 @@ class AttachmentStorageQuota {
   /**
    * Aggregates distinct document guard derivative bytes for a jurisdiction.
    */
-  private function guardDerivativeBytes(int $jurisdictionId): int {
+  private function guardDerivativeBytes(int $jurisdictionId, ?string $uri = NULL): int {
     $derivative_ids = $this->database()->select('application_attachment', 'derivative_attachment');
     $application_alias = $derivative_ids->innerJoin(
       'application',
@@ -224,6 +234,9 @@ class AttachmentStorageQuota {
       'derivative_file',
       'derivative_file.fid = derivative_ids.fid',
     );
+    if ($uri !== NULL) {
+      $query->condition($file_alias . '.uri', $uri);
+    }
     $query->addExpression(
       sprintf(
         'COALESCE(SUM(CASE WHEN %1$s.filesize > 0 THEN %1$s.filesize ELSE 0 END), 0)',

@@ -10,13 +10,15 @@ use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_application\Service\ProtectedAccessLog;
 use Drupal\beantragt_comment\Entity\ApplicationComment;
 use Drupal\beantragt_notification\Service\NotificationMailer;
+use Drupal\beantragt_private_files\Paths;
 use Drupal\Core\File\FileExists;
-use Drupal\Core\File\FileSystemInterface;
 use Drupal\file\FileInterface;
+use Drupal\user\Entity\Role;
+use Drupal\user\Entity\User;
 use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
-use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -112,7 +114,7 @@ final class MessageAttachmentContextKernelTest extends StaffApiKernelTestBase {
     $this->assertSame([$attachment->uuid()], array_column($rows, 'id'));
     $this->assertArrayNotHasKey('comment', $rows[0]);
     $this->assertPdf($this->read($this->adminPath . '/' . $attachment->uuid() . '/download', $staff));
-    $this->assertPdf($this->read('/system/files/application_attachments/forms/form-proof.pdf', $staff));
+    $this->assertSame(403, $this->read('/system/files/application_attachments/forms/form-proof.pdf', $staff)->getStatusCode());
   }
 
   /**
@@ -182,6 +184,143 @@ final class MessageAttachmentContextKernelTest extends StaffApiKernelTestBase {
   }
 
   /**
+   * The generic file route refuses orphaned files in every protected root.
+   */
+  public function testGenericPrivateRouteDeniesEveryProtectedRoot(): void {
+    $administrator = User::load(1);
+    $this->assertInstanceOf(UserInterface::class, $administrator);
+    $store = $this->container->get('beantragt_private_files.store');
+    foreach (Paths::ROOTS as $root) {
+      $path = $root . '/orphan.pdf';
+      $store->writeUnmanaged(self::MESSAGE_PDF, 'private://' . $path)->commit();
+      $response = $this->read('/system/files/' . $path, $administrator);
+      $this->assertSame(403, $response->getStatusCode(), $path);
+      $this->assertStringNotContainsString(self::MESSAGE_PDF, (string) $response->getContent());
+    }
+  }
+
+  /**
+   * Generic JSON:API cannot upload or attach files even with entity access.
+   */
+  #[DataProvider('jsonApiResourceModes')]
+  public function testJsonApiCannotWriteCaseFiles(bool $expose_core_routes): void {
+    $this->container->get('config.factory')->getEditable('jsonapi.settings')
+      ->set('read_only', FALSE)->save();
+    if ($expose_core_routes) {
+      // The product removes these routes. Expose them inside this fixture
+      // only, to exercise the separate write guards in core's real routing,
+      // authentication and JSON:API controllers.
+      $subscriber = $this->container->get('beantragt_schema.jsonapi_resource_type_subscriber');
+      $this->container->get('event_dispatcher')->removeSubscriber($subscriber);
+      $this->container->get('cache.jsonapi_resource_types')->deleteAll();
+    }
+    $this->container->get('router.builder')->rebuild();
+    $administrator = User::load(1);
+    $this->assertInstanceOf(UserInterface::class, $administrator);
+    $permissions = ['administer application_attachment entities', 'administer application_comment entities'];
+    if (Role::load('service_account') === NULL) {
+      $this->createRole($permissions, 'service_account');
+    }
+    $service = $this->createUser($permissions, 'file-write-service');
+    $service->addRole('service_account')->save();
+    [$file, $attachment] = $this->createMessageFile('existing.pdf');
+    $comment = $this->createMessage($file, 'public', $administrator);
+    $other = $this->container->get('beantragt_private_files.store')->write(self::MESSAGE_PDF, 'private://application_attachments/unrelated.pdf', FileExists::Error);
+    $reference = ['type' => 'file--file', 'id' => $other->uuid()];
+    $file_storage = $this->entityTypeManager()->getStorage('file');
+    $file_count = $file_storage->getQuery()->accessCheck(FALSE)->count()->execute();
+
+    $actors = [$administrator, $service];
+    $protected_fields = [
+      [$attachment, 'field_file', $reference],
+      [$attachment, 'field_guard_derivative', $reference],
+      [$comment, 'field_attachments', [$reference]],
+    ];
+    foreach ($actors as $actor) {
+      $actor->setPassword('synthetic-file-route-password')->save();
+      foreach ($protected_fields as [$entity, $field, $relationship]) {
+        $type = $entity->getEntityTypeId();
+        $this->assertTrue($entity->access('update', $actor));
+        $this->assertTrue($this->entityTypeManager()->getAccessControlHandler($type)->createAccess(account: $actor));
+        $collection = '/jsonapi/' . $type . '/' . $type;
+        $individual = $collection . '/' . $entity->uuid();
+        foreach ([$collection, $individual] as $target) {
+          $response = $this->jsonApiWrite($actor, 'POST', $target . '/' . $field);
+          $expected = $expose_core_routes ? 403 : 404;
+          $this->assertSame($expected, $response->getStatusCode(), $target . '/' . $field . ' as ' . $actor->id());
+          if ($expose_core_routes) {
+            $this->assertStringContainsString('Use the case attachment upload endpoint.', (string) $response->getContent());
+          }
+        }
+        $document = [
+          'type' => $type . '--' . $type,
+          'relationships' => [$field => ['data' => $relationship]],
+        ];
+        $relationship_url = $individual . '/relationships/' . $field;
+        $mutations = [
+          ['POST', $collection, $document],
+          ['PATCH', $individual, $document + ['id' => $entity->uuid()]],
+          ['PATCH', $relationship_url, $relationship],
+        ];
+        if (array_is_list($relationship)) {
+          $mutations[] = ['POST', $relationship_url, $relationship];
+        }
+        foreach ($mutations as [$method, $url, $data]) {
+          $response = $this->jsonApiWrite($actor, $method, $url, ['data' => $data]);
+          $this->assertSame($expose_core_routes ? 403 : 404, $response->getStatusCode(), $method . ' ' . $url . ' as ' . $actor->id());
+        }
+      }
+      if (!$expose_core_routes) {
+        continue;
+      }
+      // Core grants file entity updates to the owner. URI changes still fail.
+      $other->setOwnerId((int) $actor->id())->save();
+      $this->assertTrue($other->access('update', $actor));
+      $response = $this->jsonApiWrite($actor, 'PATCH', '/jsonapi/file/file/' . $other->uuid(), [
+        'data' => [
+          'type' => 'file--file',
+          'id' => $other->uuid(),
+          'attributes' => ['uri' => 'private://application_attachments/redirected.pdf'],
+        ],
+      ]);
+      $this->assertSame(403, $response->getStatusCode(), (string) $response->getContent());
+      $this->assertSame($other->getFileUri(), $file_storage->loadUnchanged($other->id())->getFileUri());
+    }
+    $this->assertSame($file_count, $file_storage->getQuery()->accessCheck(FALSE)->count()->execute());
+    $attachment_storage = $this->entityTypeManager()->getStorage('application_attachment');
+    $reloaded = $attachment_storage->loadUnchanged($attachment->id());
+    $this->assertSame((int) $file->id(), (int) $reloaded->get('field_file')->target_id);
+    $this->assertTrue($reloaded->get('field_guard_derivative')->isEmpty());
+    $reloaded_comment = $this->entityTypeManager()->getStorage('application_comment')->loadUnchanged($comment->id());
+    $this->assertSame([(int) $file->id()], array_map('intval', array_column($reloaded_comment->get('field_attachments')->getValue(), 'target_id')));
+  }
+
+  /**
+   * Exercises both the deployed route policy and the explicit write guards.
+   */
+  public static function jsonApiResourceModes(): iterable {
+    yield 'deployed route policy' => [FALSE];
+    yield 'core routes built in fixture' => [TRUE];
+  }
+
+  /**
+   * Sends a JSON:API write or a raw upload using HTTP Basic authentication.
+   */
+  private function jsonApiWrite(UserInterface $actor, string $method, string $path, ?array $document = NULL): Response {
+    $account_name = $actor->getAccountName();
+    $password = 'synthetic-file-route-password';
+    $request = Request::create($path, $method, server: [
+      'HTTP_ACCEPT' => 'application/vnd.api+json',
+      'HTTP_AUTHORIZATION' => 'Basic ' . base64_encode($account_name . ':' . $password),
+      'PHP_AUTH_USER' => $account_name,
+      'PHP_AUTH_PW' => $password,
+      'CONTENT_TYPE' => $document === NULL ? 'application/octet-stream' : 'application/vnd.api+json',
+      'HTTP_CONTENT_DISPOSITION' => 'file; filename="bypass-marker.pdf"',
+    ], content: $document === NULL ? self::MESSAGE_PDF : json_encode($document, JSON_THROW_ON_ERROR));
+    return $this->request($request, NULL);
+  }
+
+  /**
    * Creates a legacy comment file and the corresponding attachment record.
    *
    * @return array{\Drupal\file\FileInterface, \Drupal\beantragt_application\Entity\ApplicationAttachmentInterface}
@@ -189,8 +328,7 @@ final class MessageAttachmentContextKernelTest extends StaffApiKernelTestBase {
    */
   private function createMessageFile(string $filename, ?string $directory = NULL, bool $reservation = TRUE): array {
     $directory ??= 'private://application_comments/' . $this->application->id();
-    $this->assertTrue($this->container->get('file_system')->prepareDirectory($directory, FileSystemInterface::CREATE_DIRECTORY));
-    $file = $this->container->get('file.repository')->writeData(self::MESSAGE_PDF, $directory . '/' . $filename, FileExists::Error);
+    $file = $this->container->get('beantragt_private_files.store')->write(self::MESSAGE_PDF, $directory . '/' . $filename, FileExists::Error);
     $file->setPermanent();
     $file->save();
     $attachment = $this->entityTypeManager()->getStorage('application_attachment')->create([
@@ -245,9 +383,8 @@ final class MessageAttachmentContextKernelTest extends StaffApiKernelTestBase {
    * Asserts that the expected file was served.
    */
   private function assertPdf(Response $response): void {
-    $this->assertInstanceOf(BinaryFileResponse::class, $response);
     $this->assertSame(200, $response->getStatusCode());
-    $this->assertSame(self::MESSAGE_PDF, file_get_contents($response->getFile()->getPathname()));
+    $this->assertSame(self::MESSAGE_PDF, $response->getContent());
   }
 
 }

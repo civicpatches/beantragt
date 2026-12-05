@@ -9,6 +9,8 @@ use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_application\Service\ApplicationDataProtectionService;
 use Drupal\beantragt_application\Service\ApplicationProofAssignments;
 use Drupal\beantragt_delivery\Exception\IntegrationException;
+use Drupal\beantragt_private_files\PrivateFileException;
+use Drupal\beantragt_private_files\PrivateFileStore;
 use Drupal\beantragt_schema\Entity\FormSchemaInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Entity\RevisionableStorageInterface;
@@ -31,6 +33,7 @@ final class TransferAttachmentSelector {
   public function __construct(
     private readonly EntityTypeManagerInterface $entities,
     private readonly ApplicationDataProtectionService $protection,
+    private readonly ?PrivateFileStore $privateFiles,
   ) {}
 
   /**
@@ -264,8 +267,13 @@ final class TransferAttachmentSelector {
    * Bounds local reads before hashing, MIME detection or transport encryption.
    */
   private function read(FileInterface $file): string {
-    $bytes = @file_get_contents($file->getFileUri(), FALSE, NULL, 0, self::MAX_FILE_BYTES + 1);
-    if (!is_string($bytes) || $bytes === '' || strlen($bytes) > self::MAX_FILE_BYTES) {
+    try {
+      $bytes = $this->privateFiles()->read($file, self::MAX_FILE_BYTES);
+    }
+    catch (PrivateFileException) {
+      throw new IntegrationException('integration.attachment_bounds_exceeded', 409);
+    }
+    if ($bytes === '') {
       throw new IntegrationException('integration.attachment_bounds_exceeded', 409);
     }
     return $bytes;
@@ -276,6 +284,13 @@ final class TransferAttachmentSelector {
    */
   private function fail(string $code, string $field_id): never {
     throw new IntegrationException($code, 409, [['code' => $code, 'source' => $field_id]]);
+  }
+
+  /**
+   * Requires the private store after the module activation update.
+   */
+  private function privateFiles(): PrivateFileStore {
+    return $this->privateFiles ?? throw new PrivateFileException('Private file storage is unavailable.');
   }
 
 }

@@ -25,6 +25,8 @@ use Drupal\beantragt_delivery\Service\FitConnectCaseRepository;
 use Drupal\beantragt_delivery\Service\TransferPlanner;
 use Drupal\beantragt_delivery\Service\TransferAttachmentSelector;
 use Drupal\beantragt_delivery\Exception\IntegrationException;
+use Drupal\beantragt_private_files\PrivateFileException;
+use Drupal\beantragt_private_files\PrivateFileStore;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -45,6 +47,7 @@ final class FitConnectDeliveryGateway implements DeliveryGatewayInterface {
     private readonly EntityTypeManagerInterface $entityTypeManager,
     private readonly DeliveryLogRepository $logRepository,
     private readonly ApplicationDataProtectionService $dataProtection,
+    private readonly ?PrivateFileStore $privateFiles,
     private readonly ?FitConnectCaseRepository $caseRepository = NULL,
     private readonly ?TransferPlanner $transferPlanner = NULL,
     private readonly ?TransferAttachmentSelector $transferAttachments = NULL,
@@ -322,9 +325,13 @@ final class FitConnectDeliveryGateway implements DeliveryGatewayInterface {
       return [];
     }
     // Old outbox rows may predate original-submission filtering.
-    $selector = $this->transferAttachments ?? new TransferAttachmentSelector($this->entityTypeManager, $this->dataProtection);
+    $selector = $this->transferAttachments ?? new TransferAttachmentSelector($this->entityTypeManager, $this->dataProtection, $this->privateFiles);
     $originals = array_column($selector->legacyManifest($application), 'id');
     $attachments = [];
+    $total = 0;
+    if (count($envelope->attachmentManifest) > TransferAttachmentSelector::MAX_COUNT) {
+      throw new FitConnectTransportException('fit_connect.attachment_unavailable', 'Attachment manifest exceeds the file limit.');
+    }
     foreach ($envelope->attachmentManifest as $item) {
       $id = (string) ($item['id'] ?? '');
       if (!Uuid::isValid($id)) {
@@ -344,13 +351,25 @@ final class FitConnectDeliveryGateway implements DeliveryGatewayInterface {
         throw new FitConnectTransportException('fit_connect.attachment_unavailable', 'A claimed, clean attachment is unavailable.');
       }
       $file = $this->entityTypeManager->getStorage('file')->load($attachment->get('field_file')->target_id);
-      if (!$file instanceof FileInterface || !str_starts_with($file->getFileUri(), 'private://') || !is_file($file->getFileUri())) {
+      if (!$file instanceof FileInterface || !str_starts_with($file->getFileUri(), 'private://application_attachments/')) {
         throw new FitConnectTransportException('fit_connect.attachment_unavailable', 'Private attachment file is unavailable.');
       }
-      $bytes = @file_get_contents($file->getFileUri());
-      if ($bytes === FALSE || (isset($item['size']) && strlen($bytes) !== (int) $item['size'])) {
+      try {
+        if (!$this->privateFiles()->exists($file)) {
+          throw new FitConnectTransportException('fit_connect.attachment_unavailable', 'Private attachment file is unavailable.');
+        }
+        $bytes = $this->privateFiles()->read($file, min(TransferAttachmentSelector::MAX_FILE_BYTES, TransferAttachmentSelector::MAX_TOTAL_BYTES - $total));
+      }
+      catch (PrivateFileException $exception) {
+        throw new FitConnectTransportException('fit_connect.attachment_changed', 'Attachment bytes are unavailable or changed.', previous: $exception);
+      }
+      $size = (int) ($item['size'] ?? $attachment->get('field_size')->value ?? 0);
+      $proof = (string) ($attachment->get('field_scan_sha256')->value ?? '');
+      if ($bytes === '' || ($size > 0 && strlen($bytes) !== $size)
+        || ($proof !== '' && !hash_equals($proof, hash('sha256', $bytes)))) {
         throw new FitConnectTransportException('fit_connect.attachment_changed', 'Attachment bytes are unavailable or changed.');
       }
+      $total += strlen($bytes);
       $filename = (string) ($attachment->get('field_original_filename')->value ?: $file->getFilename());
       $mime_type = (string) ($attachment->get('field_mime_type')->value ?: $file->getMimeType());
       $attachments[] = ['attachmentId' => $id, 'bytes' => $bytes, 'filename' => $filename, 'mimeType' => $mime_type];
@@ -401,6 +420,13 @@ final class FitConnectDeliveryGateway implements DeliveryGatewayInterface {
     }
 
     return $output;
+  }
+
+  /**
+   * Requires the private store after the module activation update.
+   */
+  private function privateFiles(): PrivateFileStore {
+    return $this->privateFiles ?? throw new PrivateFileException('Private file storage is unavailable.');
   }
 
 }

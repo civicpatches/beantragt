@@ -150,6 +150,7 @@ services:
       - '@datetime.time'
       - '@lock'
       - '@beantragt_application.attachment_storage_quota'
+      - '@?beantragt_private_files.store'
   beantragt_application.email_confirmation_tokens:
     class: Drupal\beantragt_application\Service\EmailConfirmationTokenService
     arguments:
@@ -219,11 +220,11 @@ services:
       - '@lock'
       - '@datetime.time'
       - '@beantragt_application.document_guard_client'
-      - '@file_system'
-      - '@?file.repository'
+      - '@?beantragt_private_files.store'
       - '@beantragt_application.attachment_storage_quota'
       - '@beantragt_application.attachment_analysis_metadata_writer'
       - '@beantragt_application.attachment_analysis_source_preparer'
+      - '@database'
   beantragt_application.attachment_analysis_source_preparer:
     class: Drupal\beantragt_application\Service\AttachmentAnalysisSourcePreparer
     arguments:

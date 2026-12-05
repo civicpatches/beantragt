@@ -32,7 +32,7 @@ final class AttachmentAnalysisEncryptionKernelTest extends GroupKernelTestBase {
     'basic_auth', 'datetime', 'file', 'jsonapi', 'json_form_widget',
     'serialization', 'beantragt_schema', 'beantragt_workflow',
     'beantragt_workflow_status', 'beantragt_application', 'beantragt_group',
-    'beantragt_roles_api',
+    'beantragt_roles_api', 'beantragt_private_files',
   ];
 
   /**

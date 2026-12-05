@@ -160,6 +160,21 @@ class DocumentRepository {
   }
 
   /**
+   * Defers file cleanup until any enclosing references have committed.
+   */
+  public function afterCommit(callable $callback): void {
+    if (!$this->database->inTransaction()) {
+      $callback();
+      return;
+    }
+    $this->database->transactionManager()->addPostTransactionCallback(static function (bool $success) use ($callback): void {
+      if ($success) {
+        $callback();
+      }
+    });
+  }
+
+  /**
    * Inserts a new document row.
    */
   public function insert(array $row): void {

@@ -22,7 +22,7 @@ final class TransferUpdateTest extends GroupKernelTestBase {
    * {@inheritdoc}
    */
   protected static $modules = [
-    'basic_auth', 'datetime', 'file', 'jsonapi', 'json_form_widget', 'serialization',
+    'basic_auth', 'datetime', 'file', 'beantragt_private_files', 'jsonapi', 'json_form_widget', 'serialization',
     'language', 'beantragt_schema', 'beantragt_workflow_status',
     'beantragt_application', 'beantragt_group', 'beantragt_notification',
     'beantragt_delivery',

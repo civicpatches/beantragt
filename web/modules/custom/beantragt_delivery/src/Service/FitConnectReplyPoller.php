@@ -196,10 +196,12 @@ final class FitConnectReplyPoller {
             $result['skipped']++;
             continue;
           }
-          if ($this->application($binding, $settings) === NULL) {
+          $application = $this->application($binding, $settings);
+          if ($application === NULL) {
             $result['skipped']++;
             continue;
           }
+          $this->responses->verifyImport($application, 'fit_connect', $ack['reply_id']);
           $accepted_set = NULL;
           // A previous accept may have succeeded while its response was lost.
           foreach ($this->api->events($settings, $token, $ack['reply_id']) as $event) {

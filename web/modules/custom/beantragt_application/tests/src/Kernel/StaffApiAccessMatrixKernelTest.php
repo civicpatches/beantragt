@@ -13,12 +13,10 @@ use Drupal\beantragt_application\Service\ProtectedAccessLog;
 use Drupal\beantragt_notification\Service\NotificationMailer;
 use Drupal\beantragt_schema\Entity\FormSchemaInterface;
 use Drupal\beantragt_workflow\Service\SemanticStatusChanger;
-use Drupal\Core\File\FileSystemInterface;
-use Drupal\file\Entity\File;
+use Drupal\Core\File\FileExists;
 use Drupal\user\Entity\User;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
-use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\Request;
 
 /**
@@ -652,7 +650,7 @@ final class StaffApiAccessMatrixKernelTest extends StaffApiKernelTestBase {
     }
     $response = $this->request($request, $account, !$request->isMethodSafe());
     if ($download && $code === NULL) {
-      $this->assertInstanceOf(BinaryFileResponse::class, $response);
+      $this->assertSame(self::MESSAGE_PDF, $response->getContent());
       $this->assertSame(200, $response->getStatusCode());
       $this->assertSame('application/pdf', $response->headers->get('Content-Type'));
       $this->assertTrue($response->headers->hasCacheControlDirective('private'));
@@ -1021,11 +1019,7 @@ final class StaffApiAccessMatrixKernelTest extends StaffApiKernelTestBase {
    */
   private function createMessageDownloadFixture(ApplicationInterface $application): array {
     $directory = 'private://application_comments/' . $application->id();
-    $this->assertTrue($this->container->get('file_system')->prepareDirectory($directory, FileSystemInterface::CREATE_DIRECTORY));
-    $uri = $directory . '/message.pdf';
-    file_put_contents($uri, self::MESSAGE_PDF);
-    $file = File::create(['uri' => $uri, 'filemime' => 'application/pdf']);
-    $file->save();
+    $file = $this->container->get('beantragt_private_files.store')->write(self::MESSAGE_PDF, $directory . '/message.pdf', FileExists::Error);
     $comment = $this->entityTypeManager()->getStorage('application_comment')->create([
       'field_application' => $application->id(),
       'field_body' => 'Fiktive interne Notiz',

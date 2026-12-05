@@ -17,6 +17,8 @@ use Drupal\beantragt_docgen\DocgenCaseExtensionInterface;
 use Drupal\beantragt_docgen\DocgenRequestDraftGuardInterface;
 use Drupal\beantragt_docgen\Entity\DocgenTemplateInterface;
 use Drupal\beantragt_docgen\Exception\DocgenApiException;
+use Drupal\beantragt_private_files\PrivateFileException;
+use Drupal\beantragt_private_files\PrivateFileStore;
 use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Component\Uuid\UuidInterface;
 use Drupal\Core\Entity\ContentEntityInterface;
@@ -26,7 +28,6 @@ use Drupal\Core\File\FileSystemInterface;
 use Drupal\Core\Lock\LockBackendInterface;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\file\FileInterface;
-use Drupal\file\FileRepositoryInterface;
 use Drupal\group\Entity\GroupInterface;
 use Drupal\user\UserInterface;
 use Psr\Log\LoggerInterface;
@@ -81,7 +82,7 @@ class DocumentService {
     private readonly DocgenScopeAccess $scopeAccess,
     private readonly EntityTypeManagerInterface $entityTypeManager,
     private readonly FileSystemInterface $fileSystem,
-    private readonly FileRepositoryInterface $fileRepository,
+    private readonly ?PrivateFileStore $privateFiles,
     private readonly UuidInterface $uuid,
     private readonly TimeInterface $time,
     private readonly LockBackendInterface $lock,
@@ -308,20 +309,13 @@ class DocumentService {
    * Writes the rendered draft files and its row (caller holds the case lock).
    *
    * The docgen row, its events, the request record and the draft identifier
-   * are stored in one transaction; a failure removes the files as well.
+   * are stored in one transaction alongside the managed file references.
    */
   private function persistDraft(ApplicationInterface $application, DocgenTemplateInterface $template, string $title, array $result, string $uuid, int $now, AccountInterface $account): void {
     ['data' => $data, 'rendered' => $rendered, 'missing' => $missing] = $result;
-    $file = $this->writeFile($application, $uuid, 'r1.docx', $rendered['docx'], TemplateCatalog::safeFilename($title, 'bescheid.docx'), $account);
-    try {
-      $cover_file = $this->writeCover($application, $uuid, $result['cover'], $account);
-    }
-    catch (\Throwable $exception) {
-      $file->delete();
-      throw $exception;
-    }
-    $transaction = $this->repository->startTransaction();
-    try {
+    $this->persistFiles(function (array &$publications) use ($application, $template, $title, $result, $uuid, $now, $account, $data, $rendered, $missing): void {
+      $file = $this->writeFile($application, $uuid, 'r1.docx', $rendered['docx'], TemplateCatalog::safeFilename($title, 'bescheid.docx'), $account, $publications);
+      $cover_file = $this->writeCover($application, $uuid, $result['cover'], $account, $publications);
       $this->repository->insert([
         'uuid' => $uuid,
         'application_id' => (int) $application->id(),
@@ -350,24 +344,17 @@ class DocumentService {
       ] + self::coverFields($cover_file, $result['cover']));
       $this->repository->appendEvent($uuid, (int) $application->id(), 'created', (int) $account->id(), $rendered['sha256'], NULL, $now);
       $this->commitAppendix($application, $uuid, $result, $cover_file, $now, $account);
-    }
-    catch (\Throwable $exception) {
-      $transaction->rollBack();
-      $file->delete();
-      $cover_file?->delete();
-      throw $exception;
-    }
-    unset($transaction);
+    });
   }
 
   /**
    * Writes a rendered cover sheet below the document directory.
    */
-  private function writeCover(ApplicationInterface $application, string $uuid, ?array $cover, AccountInterface $account): ?FileInterface {
+  private function writeCover(ApplicationInterface $application, string $uuid, ?array $cover, AccountInterface $account, array &$publications): ?FileInterface {
     if ($cover === NULL) {
       return NULL;
     }
-    return $this->writeFile($application, $uuid, 'cover-' . substr($cover['sha256'], 0, 16) . '.pdf', $cover['pdf'], 'deckblatt.pdf', $account);
+    return $this->writeFile($application, $uuid, 'cover-' . substr($cover['sha256'], 0, 16) . '.pdf', $cover['pdf'], 'deckblatt.pdf', $account, $publications);
   }
 
   /**
@@ -426,10 +413,9 @@ class DocumentService {
     $flags['protectedValues'] = $flags['protectedValues']
       || ($account->hasPermission(RenderDataBuilder::PROTECTED_PERMISSION) && $this->dataBuilder->hasProtectedData($application));
     $sha256 = hash('sha256', $bytes);
-    $file = $this->writeFile($application, $uuid, 'r' . $revision . '.docx', $bytes, TemplateCatalog::safeFilename((string) $row['title'], 'bescheid.docx'), $account);
     $now = $this->time->getRequestTime();
-    $transaction = $this->repository->startTransaction();
-    try {
+    $this->persistFiles(function (array &$publications) use ($application, $row, $bytes, $account, $uuid, $revision, $flags, $sha256, $now): void {
+      $file = $this->writeFile($application, $uuid, 'r' . $revision . '.docx', $bytes, TemplateCatalog::safeFilename((string) $row['title'], 'bescheid.docx'), $account, $publications);
       $this->repository->update($uuid, [
         'docx_file_id' => (int) $file->id(),
         'docx_sha256' => $sha256,
@@ -443,15 +429,8 @@ class DocumentService {
         'changed' => $now,
       ]);
       $this->repository->appendEvent($uuid, (int) $application->id(), 'uploaded', (int) $account->id(), $sha256, NULL, $now);
-    }
-    catch (\Throwable $exception) {
-      $transaction->rollBack();
-      $file->delete();
-      throw $exception;
-    }
-    unset($transaction);
-    $this->deleteFile($row['docx_file_id']);
-    $this->deleteFile($row['pdf_file_id']);
+    });
+    $this->deleteAfterCommit([$row['docx_file_id'], $row['pdf_file_id']]);
   }
 
   /**
@@ -469,7 +448,7 @@ class DocumentService {
         // deadline, request record and cover sheet.
         $row = $this->rerenderDraft($application, $row, $account);
       }
-      $docx = $this->readFile($application, $row['docx_file_id'], (string) $row['docx_sha256']);
+      $docx = $this->readFile($this->loadFile($application, $row['docx_file_id']), (string) $row['docx_sha256'], DocgenClient::MAX_DOCX_BYTES);
       $result = $this->client->finalize($docx);
       if (!hash_equals((string) $row['docx_sha256'], $result['docxSha256'])) {
         throw new DocgenApiException('docgen.integrity_failed', 502);
@@ -493,10 +472,9 @@ class DocumentService {
    */
   private function persistPreview(ApplicationInterface $application, array $row, array $result, AccountInterface $account): void {
     $uuid = (string) $row['uuid'];
-    $file = $this->writeFile($application, $uuid, 'preview-' . substr($result['sha256'], 0, 16) . '.pdf', $result['pdf'], TemplateCatalog::safeFilename((string) $row['title'], 'bescheid.pdf'), $account);
     $now = $this->time->getRequestTime();
-    $transaction = $this->repository->startTransaction();
-    try {
+    $file = $this->persistFiles(function (array &$publications) use ($application, $row, $result, $account, $uuid, $now): FileInterface {
+      $file = $this->writeFile($application, $uuid, 'preview-' . substr($result['sha256'], 0, 16) . '.pdf', $result['pdf'], TemplateCatalog::safeFilename((string) $row['title'], 'bescheid.pdf'), $account, $publications);
       $this->repository->update($uuid, [
         'pdf_file_id' => (int) $file->id(),
         'pdf_sha256' => $result['sha256'],
@@ -505,15 +483,10 @@ class DocumentService {
         'changed' => $now,
       ]);
       $this->repository->appendEvent($uuid, (int) $application->id(), 'previewed', (int) $account->id(), $result['docxSha256'], $result['sha256'], $now);
-    }
-    catch (\Throwable $exception) {
-      $transaction->rollBack();
-      $file->delete();
-      throw $exception;
-    }
-    unset($transaction);
+      return $file;
+    });
     if ((int) ($row['pdf_file_id'] ?? 0) !== (int) $file->id()) {
-      $this->deleteFile($row['pdf_file_id']);
+      $this->deleteAfterCommit([$row['pdf_file_id']]);
     }
   }
 
@@ -564,17 +537,10 @@ class DocumentService {
     $uuid = (string) $row['uuid'];
     $revision = (int) $row['docx_revision'] + 1;
     ['data' => $data, 'rendered' => $rendered, 'missing' => $missing] = $result;
-    $file = $this->writeFile($application, $uuid, 'r' . $revision . '.docx', $rendered['docx'], TemplateCatalog::safeFilename((string) $row['title'], 'bescheid.docx'), $account);
-    try {
-      $cover_file = $this->writeCover($application, $uuid, $result['cover'], $account);
-    }
-    catch (\Throwable $exception) {
-      $file->delete();
-      throw $exception;
-    }
     $now = $this->time->getRequestTime();
-    $transaction = $this->repository->startTransaction();
-    try {
+    [$file, $cover_file] = $this->persistFiles(function (array &$publications) use ($application, $row, $result, $account, $uuid, $revision, $data, $rendered, $missing, $now): array {
+      $file = $this->writeFile($application, $uuid, 'r' . $revision . '.docx', $rendered['docx'], TemplateCatalog::safeFilename((string) $row['title'], 'bescheid.docx'), $account, $publications);
+      $cover_file = $this->writeCover($application, $uuid, $result['cover'], $account, $publications);
       $this->repository->update($uuid, [
         'docx_file_id' => (int) $file->id(),
         'docx_sha256' => $rendered['sha256'],
@@ -595,20 +561,22 @@ class DocumentService {
       ] + self::coverFields($cover_file, $result['cover']));
       $this->repository->appendEvent($uuid, (int) $application->id(), 'rerendered', (int) $account->id(), $rendered['sha256'], NULL, $now);
       $this->commitAppendix($application, $uuid, $result, $cover_file, $now, $account);
-    }
-    catch (\Throwable $exception) {
-      $transaction->rollBack();
-      $file->delete();
-      $cover_file?->delete();
-      throw $exception;
-    }
-    unset($transaction);
+      return [$file, $cover_file];
+    });
+    $obsolete = [$row['pdf_file_id']];
     foreach (['docx_file_id' => $file, 'cover_pdf_file_id' => $cover_file] as $key => $new) {
       if ((int) ($row[$key] ?? 0) !== (int) $new?->id()) {
-        $this->deleteFile($row[$key] ?? NULL);
+        $obsolete[] = $row[$key] ?? NULL;
       }
     }
-    $this->deleteFile($row['pdf_file_id']);
+    $this->deleteAfterCommit($obsolete);
+  }
+
+  /**
+   * Returns the DOCX entity after download access and integrity checks.
+   */
+  public function docxFile(ApplicationInterface $application, string $uuid, AccountInterface $account): FileInterface {
+    return $this->docxDownload($application, $uuid, $account)['file'];
   }
 
   /**
@@ -616,12 +584,23 @@ class DocumentService {
    *
    * A draft with clear protected values needs the protected-data permission
    * and the download is logged (channel docgen_download).
+   *
+   * @return array{file: \Drupal\file\FileInterface, bytes: string}
+   *   The managed file and its verified plaintext.
    */
-  public function docxFile(ApplicationInterface $application, string $uuid, AccountInterface $account): FileInterface {
+  public function docxDownload(ApplicationInterface $application, string $uuid, AccountInterface $account): array {
     $row = $this->requireRow($application, $uuid);
     $file = $this->loadFile($application, $row['docx_file_id']);
     $this->authorizeContent($application, $row, $account);
-    return $file;
+    $bytes = $this->readFile($file, (string) $row['docx_sha256'], DocgenClient::MAX_DOCX_BYTES);
+    return ['file' => $file, 'bytes' => $bytes];
+  }
+
+  /**
+   * Returns the preview PDF entity after download access and integrity checks.
+   */
+  public function pdfFile(ApplicationInterface $application, string $uuid, AccountInterface $account): FileInterface {
+    return $this->pdfDownload($application, $uuid, $account)['file'];
   }
 
   /**
@@ -638,18 +617,29 @@ class DocumentService {
    *   The document UUID.
    * @param \Drupal\Core\Session\AccountInterface $account
    *   The person opening the PDF.
+   *
+   * @return array{file: \Drupal\file\FileInterface, bytes: string}
+   *   The managed file and its verified plaintext.
    */
-  public function pdfFile(ApplicationInterface $application, string $uuid, AccountInterface $account): FileInterface {
+  public function pdfDownload(ApplicationInterface $application, string $uuid, AccountInterface $account): array {
     $row = $this->requireRow($application, $uuid);
     if (empty($row['pdf_file_id']) || empty($row['pdf_sha256'])) {
       throw new DocgenApiException('docgen.preview_missing', 404);
     }
     $file = $this->loadFile($application, $row['pdf_file_id']);
     $this->authorizeContent($application, $row, $account);
+    $bytes = $this->readFile($file, (string) $row['pdf_sha256'], DocgenClient::MAX_PDF_BYTES);
     if ($row['state'] === DocumentRepository::STATE_DRAFT) {
       $this->repository->recordServed((string) $row['uuid'], (string) $row['pdf_sha256'], (int) $account->id(), $this->time->getRequestTime());
     }
-    return $file;
+    return ['file' => $file, 'bytes' => $bytes];
+  }
+
+  /**
+   * Returns the cover sheet entity after download access and integrity checks.
+   */
+  public function coverPdfFile(ApplicationInterface $application, string $uuid, AccountInterface $account): FileInterface {
+    return $this->coverPdfDownload($application, $uuid, $account)['file'];
   }
 
   /**
@@ -658,15 +648,19 @@ class DocumentService {
    * Same gate as the letter's PDF: scope and permission in the controller,
    * the protected-data check and its audit row for a letter with clear
    * protected values. The sheet itself holds no personal data.
+   *
+   * @return array{file: \Drupal\file\FileInterface, bytes: string}
+   *   The managed file and its verified plaintext.
    */
-  public function coverPdfFile(ApplicationInterface $application, string $uuid, AccountInterface $account): FileInterface {
+  public function coverPdfDownload(ApplicationInterface $application, string $uuid, AccountInterface $account): array {
     $row = $this->requireRow($application, $uuid);
     if (empty($row['cover_pdf_file_id']) || empty($row['cover_pdf_sha256'])) {
       throw new DocgenApiException('docgen.cover_sheet_missing', 404);
     }
     $file = $this->loadFile($application, $row['cover_pdf_file_id']);
     $this->authorizeContent($application, $row, $account);
-    return $file;
+    $bytes = $this->readFile($file, (string) $row['cover_pdf_sha256'], DocgenClient::MAX_PDF_BYTES);
+    return ['file' => $file, 'bytes' => $bytes];
   }
 
   /**
@@ -886,7 +880,7 @@ class DocumentService {
     $is_decision = FALSE;
     $protected = FALSE;
     foreach ($rows as $row) {
-      $pdf = $this->readFile($application, $row['pdf_file_id'], (string) $row['pdf_sha256']);
+      $pdf = $this->readFile($this->loadFile($application, $row['pdf_file_id']), (string) $row['pdf_sha256'], DocgenClient::MAX_PDF_BYTES);
       $documents[] = [
         'bytes' => $pdf,
         'filename' => TemplateCatalog::safeFilename((string) $row['title'], 'bescheid.pdf'),
@@ -896,7 +890,7 @@ class DocumentService {
       if (!empty($row['cover_pdf_file_id']) && !empty($row['cover_pdf_sha256'])) {
         // The cover sheet follows its letter in the same response: one
         // delivery route, one notification, never on its own.
-        $cover = $this->readFile($application, $row['cover_pdf_file_id'], (string) $row['cover_pdf_sha256']);
+        $cover = $this->readFile($this->loadFile($application, $row['cover_pdf_file_id']), (string) $row['cover_pdf_sha256'], DocgenClient::MAX_PDF_BYTES);
         $documents[] = [
           'bytes' => $cover,
           'filename' => TemplateCatalog::safeFilename('Deckblatt ' . $row['title'], 'deckblatt.pdf'),
@@ -1322,7 +1316,7 @@ class DocumentService {
         'sha256' => $hide_fingerprints ? NULL : $row['docx_sha256'],
         'revision' => (int) $row['docx_revision'],
         'source' => $row['docx_source'],
-        'size' => $docx instanceof FileInterface ? (int) $docx->getSize() : NULL,
+        'size' => $docx instanceof FileInterface ? $this->privateFiles()->plaintextSize($docx) : NULL,
         'downloadUrl' => $base . '/docx',
       ],
       'preview' => $preview,
@@ -1448,14 +1442,52 @@ class DocumentService {
   }
 
   /**
-   * Writes a permanent private file below the document directory.
+   * Commits file entities and case references as one database unit.
+   *
+   * @param callable $persist
+   *   The work that publishes files and persists their case references.
+   *
+   * @return mixed
+   *   The result of the persistence callback.
+   *
+   * @template T
+   * @phpstan-param callable(\Drupal\beantragt_private_files\Publication[] &$publications): T $persist
+   * @phpstan-return T
    */
-  private function writeFile(ApplicationInterface $application, string $uuid, string $name, string $bytes, string $filename, AccountInterface $account): FileInterface {
+  private function persistFiles(callable $persist): mixed {
+    $transaction = $this->repository->startTransaction();
+    $publications = [];
+    try {
+      $result = $persist($publications);
+      foreach ($publications as $publication) {
+        $this->privateFiles()->finish($publication);
+      }
+    }
+    catch (\Throwable $exception) {
+      $transaction->rollBack();
+      foreach (array_reverse($publications) as $publication) {
+        $publication->rollback();
+      }
+      throw $exception;
+    }
+    $transaction->commitOrRelease();
+    return $result;
+  }
+
+  /**
+   * Writes a permanent private file below the document directory.
+   *
+   * @phpstan-param \Drupal\beantragt_private_files\Publication[] $publications Receipts held through commit.
+   */
+  private function writeFile(ApplicationInterface $application, string $uuid, string $name, string $bytes, string $filename, AccountInterface $account, array &$publications): FileInterface {
     $directory = self::DIRECTORY . '/' . $application->uuid() . '/' . $uuid;
-    if (!$this->fileSystem->prepareDirectory($directory, FileSystemInterface::CREATE_DIRECTORY | FileSystemInterface::MODIFY_PERMISSIONS)) {
+    try {
+      [$file, $publication] = $this->privateFiles()->writeWithReceipt($bytes, $directory . '/' . $name, FileExists::Replace);
+    }
+    catch (PrivateFileException) {
       throw new DocgenApiException('docgen.storage_unavailable', 503);
     }
-    $file = $this->fileRepository->writeData($bytes, $directory . '/' . $name, FileExists::Replace);
+    $publications[] = $publication;
     $file->setFilename($filename);
     $file->setOwnerId((int) $account->id());
     $file->setPermanent();
@@ -1469,21 +1501,47 @@ class DocumentService {
   private function loadFile(ApplicationInterface $application, mixed $file_id): FileInterface {
     $file = empty($file_id) ? NULL : $this->entityTypeManager->getStorage('file')->load((int) $file_id);
     $prefix = self::DIRECTORY . '/' . $application->uuid() . '/';
-    if (!$file instanceof FileInterface || !str_starts_with($file->getFileUri(), $prefix) || !is_file($file->getFileUri())) {
-      throw new DocgenApiException('docgen.document_not_found', 404);
+    try {
+      if ($file instanceof FileInterface && str_starts_with($file->getFileUri(), $prefix) && $this->privateFiles()->exists($file)) {
+        return $file;
+      }
     }
-    return $file;
+    catch (PrivateFileException) {
+      throw new DocgenApiException('docgen.integrity_failed', 500);
+    }
+    throw new DocgenApiException('docgen.document_not_found', 404);
   }
 
   /**
-   * Reads a document file and checks its hash.
+   * Reads a bounded document and checks its recorded plaintext hash.
    */
-  private function readFile(ApplicationInterface $application, mixed $file_id, string $sha256): string {
-    $bytes = @file_get_contents($this->loadFile($application, $file_id)->getFileUri());
-    if (!is_string($bytes) || !hash_equals($sha256, hash('sha256', $bytes))) {
+  private function readFile(FileInterface $file, string $sha256, int $max_bytes): string {
+    try {
+      $bytes = $this->privateFiles()->read($file, $max_bytes);
+    }
+    catch (PrivateFileException) {
+      throw new DocgenApiException('docgen.integrity_failed', 500);
+    }
+    if (!hash_equals($sha256, hash('sha256', $bytes))) {
       throw new DocgenApiException('docgen.integrity_failed', 500);
     }
     return $bytes;
+  }
+
+  /**
+   * Removes replaced references' former files only after durable commit.
+   */
+  private function deleteAfterCommit(array $file_ids): void {
+    $this->repository->afterCommit(function () use ($file_ids): void {
+      foreach ($file_ids as $file_id) {
+        try {
+          $this->deleteFile($file_id);
+        }
+        catch (\Throwable) {
+          $this->logger->error('Could not remove obsolete case document file @id.', ['@id' => (int) $file_id]);
+        }
+      }
+    });
   }
 
   /**
@@ -1511,6 +1569,13 @@ class DocumentService {
   private function userName(int $uid): ?string {
     $user = $uid > 0 ? $this->entityTypeManager->getStorage('user')->load($uid) : NULL;
     return $user instanceof UserInterface ? (string) $user->getDisplayName() : NULL;
+  }
+
+  /**
+   * Requires the private store after the module activation update.
+   */
+  private function privateFiles(): PrivateFileStore {
+    return $this->privateFiles ?? throw new PrivateFileException('Private file storage is unavailable.');
   }
 
 }

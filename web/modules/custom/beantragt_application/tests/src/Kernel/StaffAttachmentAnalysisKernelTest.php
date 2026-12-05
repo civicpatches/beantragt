@@ -15,6 +15,7 @@ use Drupal\beantragt_application\Service\AttachmentAnalysisDispatcher;
 use Drupal\beantragt_application\Service\AttachmentScanService;
 use Drupal\beantragt_application\Service\DocumentGuardClientInterface;
 use Drupal\beantragt_application\Service\ProtectedAccessLog;
+use Drupal\Core\File\FileExists;
 use Drupal\Core\DependencyInjection\ContainerBuilder;
 use Drupal\Core\Queue\DatabaseQueue;
 use Drupal\Core\Queue\QueueFactory;
@@ -35,6 +36,8 @@ use Symfony\Component\HttpFoundation\File\UploadedFile;
 #[Group('beantragt_application')]
 final class StaffAttachmentAnalysisKernelTest extends GroupKernelTestBase {
 
+  use NativePrivateFilesTrait;
+
   /**
    * {@inheritdoc}
    */
@@ -42,7 +45,7 @@ final class StaffAttachmentAnalysisKernelTest extends GroupKernelTestBase {
     'basic_auth', 'datetime', 'file', 'jsonapi', 'json_form_widget',
     'serialization', 'beantragt_schema', 'beantragt_workflow',
     'beantragt_workflow_status', 'beantragt_application', 'beantragt_group',
-    'beantragt_roles_api',
+    'beantragt_roles_api', 'beantragt_private_files',
   ];
 
   /**
@@ -66,7 +69,6 @@ final class StaffAttachmentAnalysisKernelTest extends GroupKernelTestBase {
    */
   protected function setUp(): void {
     foreach ([
-      'BEANTRAGT_APPLICATION_DATA_ENCRYPTION_KEY' => str_repeat('k', 32),
       'BEANTRAGT_INTELLIGENCE_SERVICE_KEY' => 'test-intelligence',
       'BEANTRAGT_NUXT_INTERNAL_BASE_URL' => 'http://worker.invalid',
       'NUXT_DRUPAL_SERVICE_USER' => 'nuxt_service',
@@ -76,7 +78,7 @@ final class StaffAttachmentAnalysisKernelTest extends GroupKernelTestBase {
       putenv($name . '=' . $value);
     }
     parent::setUp();
-    $this->setSetting('file_private_path', $this->siteDirectory . '/private');
+    $this->prepareNativePrivateFiles();
     $this->container->get('stream_wrapper_manager')->register();
     $this->container->set('beantragt_application.attachment_scanner', new AttachmentScanService());
     $this->installConfig(['user', 'beantragt_group', 'beantragt_application']);
@@ -99,6 +101,7 @@ final class StaffAttachmentAnalysisKernelTest extends GroupKernelTestBase {
    * {@inheritdoc}
    */
   protected function tearDown(): void {
+    $this->cleanNativePrivateFiles();
     foreach ($this->originalEnv as $name => $value) {
       putenv($value === FALSE ? $name : $name . '=' . $value);
     }
@@ -474,7 +477,7 @@ final class StaffAttachmentAnalysisKernelTest extends GroupKernelTestBase {
     $this->assertStringNotContainsString('2026-02-28', (string) $result->getContent());
     $this->assertSame(1, $this->auditCount());
 
-    $derivative = $this->container->get('file.repository')->writeData($pdf, 'private://verified-staff-proof.pdf');
+    $derivative = $this->container->get('beantragt_private_files.store')->write($pdf, 'private://application_attachments/derivatives/verified-staff-proof.pdf', FileExists::Error);
     $attachment->set('field_guard_derivative', $derivative->id());
     $attachment->set('field_guard_status', 'clean');
     $attachment->set('field_guard_report', json_encode([

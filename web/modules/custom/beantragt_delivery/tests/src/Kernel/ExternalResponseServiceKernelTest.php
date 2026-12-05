@@ -12,6 +12,7 @@ use Drupal\beantragt_application\Service\AttachmentScanResult;
 use Drupal\beantragt_application\Service\AttachmentScanServiceInterface;
 use Drupal\beantragt_delivery\Service\ExternalResponseRepository;
 use Drupal\beantragt_delivery\Service\ExternalResponseService;
+use Drupal\beantragt_private_files\PrivateFileException;
 use Drupal\beantragt_workflow\Service\SemanticStatusChanger;
 use Drupal\beantragt_notification\Service\NotificationMailer;
 use Drupal\Component\Datetime\TimeInterface;
@@ -21,7 +22,8 @@ use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\File\FileSystemInterface;
 use Drupal\Core\Lock\LockBackendInterface;
 use Drupal\file\FileInterface;
-use Drupal\file\FileRepositoryInterface;
+use Drupal\beantragt_private_files\PrivateFileStore;
+use Drupal\beantragt_private_files\Publication;
 use Drupal\KernelTests\KernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
 
@@ -241,13 +243,36 @@ final class ExternalResponseServiceKernelTest extends KernelTestBase {
   }
 
   /**
+   * A failed second publication rolls back the import and its first receipt.
+   */
+  public function testSecondPublicationFailureRollsBackOwnedFile(): void {
+    $receipt = $this->createMock(Publication::class);
+    $receipt->expects(self::once())->method('rollback');
+    $receipt->expects(self::never())->method('commit');
+    $service = $this->service(TRUE, FALSE, 0, firstPublication: $receipt);
+    try {
+      $documents = [$this->document(), $this->document()];
+      $service->ingest($this->application, 'fit_connect', 'reply-one', 'case-one', 'Bescheid', $documents, TRUE);
+      self::fail('The second write failure should abort the import.');
+    }
+    catch (PrivateFileException) {
+      self::assertNull($this->repository->findExternal('fit_connect', 'reply-one'));
+      self::assertSame([], $this->repository->documents('uuid-1'));
+      self::assertFalse($this->container->get('database')->inTransaction());
+    }
+  }
+
+  /**
    * Builds the service under test with scanner, file, mailer and lock doubles.
    */
-  private function service(bool $clean, bool $sent, int $notifications, ?SemanticStatusChanger $changer = NULL): ExternalResponseService {
+  private function service(bool $clean, bool $sent, int $notifications, ?SemanticStatusChanger $changer = NULL, ?Publication $firstPublication = NULL): ExternalResponseService {
     $file = $this->createMock(FileInterface::class);
     $file->method('id')->willReturn(12);
     $file->method('getFilename')->willReturn('bescheid.pdf');
-    $file->method('getSize')->willReturn(50);
+    $uri = '';
+    $file->method('getFileUri')->willReturnCallback(static function () use (&$uri): string {
+      return $uri;
+    });
     $file->method('setPermanent')->willReturnCallback(function () use ($file): FileInterface {
       self::assertNotEmpty($this->repository->documents('uuid-1'));
       self::assertTrue($this->container->get('database')->inTransaction());
@@ -264,10 +289,20 @@ final class ExternalResponseServiceKernelTest extends KernelTestBase {
     $app_storage->method('load')->with(1)->willReturn($this->application);
     $manager = $this->createMock(EntityTypeManagerInterface::class);
     $manager->method('getStorage')->willReturnMap([['application', $app_storage], ['file', $file_storage]]);
-    $file_repository = $this->createMock(FileRepositoryInterface::class);
-    $file_repository->method('writeData')->willReturn($file);
+    $bytes = $this->document()['bytes'];
+    $store = $this->createMock(PrivateFileStore::class);
+    $store->method('exists')->willReturn(TRUE);
+    $store->method('read')->willReturn($bytes);
+    $store->method('plaintextSize')->willReturn(strlen($bytes));
+    $store->method('writeWithReceipt')->willReturnCallback(function (string $plaintext, string $destination) use ($file, &$uri, $firstPublication): array {
+      if ($firstPublication !== NULL && $uri !== '') {
+        throw new PrivateFileException('Simulated second write failure.');
+      }
+      $uri = $destination;
+      return [$file, $firstPublication ?? $this->createMock(Publication::class)];
+    });
     if (!$clean) {
-      $file_repository->expects(self::never())->method('writeData');
+      $store->expects(self::never())->method('writeWithReceipt');
     }
     $fs = $this->createMock(FileSystemInterface::class);
     $fs->method('prepareDirectory')->willReturn(TRUE);
@@ -284,7 +319,7 @@ final class ExternalResponseServiceKernelTest extends KernelTestBase {
     $time->method('getCurrentTime')->willReturn(1000);
     $mailer = $this->createMock(NotificationMailer::class);
     $mailer->expects(self::exactly($notifications))->method('sendCitizenNotificationWithResult')->with($this->application, 'external_response_available')->willReturn($sent);
-    return new ExternalResponseService($this->repository, $manager, $fs, $file_repository, $scanner, new ApplicationDependentMutationLock($manager, $lock), $uuid, $time, $mailer, $changer);
+    return new ExternalResponseService($this->repository, $manager, $fs, $store, $scanner, new ApplicationDependentMutationLock($manager, $lock), $uuid, $time, $mailer, $changer);
   }
 
   /**

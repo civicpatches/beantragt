@@ -73,9 +73,19 @@ final class DocumentReleaseKernelTest extends GroupKernelTestBase {
   use \Drupal\Tests\beantragt_docgen\Traits\DocgenReleaseTestTrait;
 
   /**
+   * Native temporary directory used for encrypted files.
+   */
+  private string $privateDirectory;
+
+  /**
+   * Isolated runner key restored for the tests that follow this fixture.
+   */
+  private string|false $previousTestKey;
+
+  /**
    * {@inheritdoc}
    */
-  protected static $modules = ['file', 'beantragt_docgen'];
+  protected static $modules = ['file', 'beantragt_private_files', 'beantragt_docgen'];
 
   /**
    * Application double that owns the documents.
@@ -137,14 +147,19 @@ final class DocumentReleaseKernelTest extends GroupKernelTestBase {
    */
   protected function setUpFilesystem(): void {
     parent::setUpFilesystem();
-    $this->setSetting('file_private_path', $this->siteDirectory . '/private');
+    $this->privateDirectory = realpath(sys_get_temp_dir()) . '/beantragt-private-' . bin2hex(random_bytes(12));
+    mkdir($this->privateDirectory, 0700);
+    $this->setSetting('file_private_path', $this->privateDirectory);
   }
 
   /**
    * {@inheritdoc}
    */
   protected function setUp(): void {
+    $this->previousTestKey = getenv('BEANTRAGT_APPLICATION_DATA_ENCRYPTION_KEY');
+    putenv('BEANTRAGT_APPLICATION_DATA_ENCRYPTION_KEY=base64:' . base64_encode(random_bytes(32)));
     parent::setUp();
+    $this->container->get('keyvalue.database')->get('beantragt_private_files.test')->set('fixture', TRUE);
     $this->installEntitySchema('file');
     $this->installSchema('file', ['file_usage']);
     $this->installEntitySchema('docgen_template');
@@ -166,6 +181,17 @@ final class DocumentReleaseKernelTest extends GroupKernelTestBase {
     $this->application = $this->applicationDouble('{"name":"Erika"}');
     $this->current = $this->application;
     $this->statusChanger = $this->createMock(SemanticStatusChanger::class);
+  }
+
+  /**
+   * {@inheritdoc}
+   */
+  protected function tearDown(): void {
+    putenv('BEANTRAGT_APPLICATION_DATA_ENCRYPTION_KEY' . ($this->previousTestKey === FALSE ? '' : '=' . $this->previousTestKey));
+    if (isset($this->privateDirectory)) {
+      $this->container->get('file_system')->deleteRecursive($this->privateDirectory);
+    }
+    parent::tearDown();
   }
 
   /**
@@ -608,6 +634,50 @@ final class DocumentReleaseKernelTest extends GroupKernelTestBase {
   }
 
   /**
+   * Case PDF downloads serve the full authenticated body, including for Range.
+   */
+  public function testPdfDownloadWithRangeHeadAndInvalidMac(): void {
+    $service = $this->service();
+    $uuid = $this->document($this->approval);
+    $scope = $this->createMock(DocgenScopeAccess::class);
+    $scope->method('canWorkOnCase')->willReturn(TRUE);
+    $account = new AccountProxy(new EventDispatcher());
+    $account->setAccount($this->getCurrentUser());
+    $controller = new DocgenCaseController(
+      $scope, $account, $this->createMock(CsrfTokenGenerator::class), new NullLogger(), $service,
+      new MemoryBackend($this->container->get('request_stack')),
+    );
+    $row = $this->repository->find(1, $uuid);
+    $file = $this->container->get('entity_type.manager')->getStorage('file')->load($row['pdf_file_id']);
+    $stored = file_get_contents($file->getFileUri());
+    $get = Request::create('/', 'GET', server: ['HTTP_RANGE' => 'bytes=0-4']);
+    $response = $controller->pdf($get, $this->application, $uuid)->prepare($get);
+    self::assertSame(200, $response->getStatusCode());
+    self::assertFalse($response->headers->has('Content-Range'));
+    self::assertFalse($response->headers->has('Accept-Ranges'));
+    self::assertSame('application/pdf', $response->headers->get('Content-Type'));
+    self::assertSame("default-src 'none'; sandbox", $response->headers->get('Content-Security-Policy'));
+    $bytes = $response->getContent();
+    self::assertSame($row['pdf_sha256'], hash('sha256', $bytes));
+    self::assertStringNotContainsString($bytes, $stored);
+    $size = (string) strlen($bytes);
+    self::assertSame($size, $response->headers->get('Content-Length'));
+
+    $head = Request::create('/', 'HEAD');
+    $response = $controller->pdf($head, $this->application, $uuid)->prepare($head);
+    self::assertSame(200, $response->getStatusCode());
+    self::assertSame($size, $response->headers->get('Content-Length'));
+    self::assertSame('', $response->getContent());
+
+    $stored[-1] = chr(ord($stored[-1]) ^ 1);
+    file_put_contents($file->getFileUri(), $stored);
+    $response = $controller->pdf($get, $this->application, $uuid);
+    self::assertSame(500, $response->getStatusCode());
+    self::assertStringContainsString('docgen.integrity_failed', $response->getContent());
+    self::assertStringNotContainsString($bytes, $response->getContent());
+  }
+
+  /**
    * Stored, but the status change was lost: the resume closes.
    */
   public function testResumeRepeatsTheLostStatusChange(): void {
@@ -1006,9 +1076,9 @@ final class DocumentReleaseKernelTest extends GroupKernelTestBase {
     $this->container->get('file_system')->prepareDirectory($directory, FileSystemInterface::CREATE_DIRECTORY);
     $docx = 'docx of ' . $uuid;
     $pdf = "%PDF-1.7\n% " . $uuid . "\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF";
-    $repository = $this->container->get('file.repository');
-    $docx_file = $repository->writeData($docx, $directory . '/r1.docx', FileExists::Error);
-    $pdf_file = $repository->writeData($pdf, $directory . '/preview.pdf', FileExists::Error);
+    $store = $this->container->get('beantragt_private_files.store');
+    $docx_file = $store->write($docx, $directory . '/r1.docx', FileExists::Error);
+    $pdf_file = $store->write($pdf, $directory . '/preview.pdf', FileExists::Error);
     $this->repository->insert([
       'uuid' => $uuid,
       'application_id' => 1,
@@ -1044,8 +1114,8 @@ final class DocumentReleaseKernelTest extends GroupKernelTestBase {
    * Downloads the preview and confirms the received bytes, like the UI.
    */
   private function view(DocumentService $service, string $uuid, AccountInterface $account): array {
-    $file = $service->pdfFile($this->application, $uuid, $account);
-    return $service->confirmViewed($this->application, $uuid, hash('sha256', (string) file_get_contents($file->getFileUri())), $account);
+    ['bytes' => $bytes] = $service->pdfDownload($this->application, $uuid, $account);
+    return $service->confirmViewed($this->application, $uuid, hash('sha256', $bytes), $account);
   }
 
   /**
@@ -1153,7 +1223,7 @@ final class DocumentReleaseKernelTest extends GroupKernelTestBase {
       $this->responses,
       $manager,
       $this->container->get('file_system'),
-      $this->container->get('file.repository'),
+      $this->container->get('beantragt_private_files.store'),
       $scanner,
       new ApplicationDependentMutationLock($manager, $lock),
       $this->container->get('uuid'),

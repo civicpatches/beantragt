@@ -1,0 +1,6 @@
+services:
+  beantragt_private_files.commands:
+    class: Drupal\beantragt_private_files\Commands\PrivateFileCommands
+    arguments: ['@beantragt_private_files.migration']
+    tags:
+      - { name: drush.command }

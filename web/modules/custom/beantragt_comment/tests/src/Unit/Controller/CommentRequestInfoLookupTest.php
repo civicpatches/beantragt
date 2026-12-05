@@ -13,9 +13,8 @@ use Drupal\Core\DependencyInjection\ContainerBuilder;
 use Drupal\Core\Entity\EntityStorageInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Entity\Query\QueryInterface;
-use Drupal\Core\File\FileSystemInterface;
 use Drupal\Core\Session\AccountInterface;
-use Drupal\file\FileRepositoryInterface;
+use Drupal\beantragt_private_files\PrivateFileStore;
 use Drupal\Tests\UnitTestCase;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
@@ -140,8 +139,7 @@ final class CommentRequestInfoLookupTest extends UnitTestCase {
       \Drupal::entityTypeManager(),
       \Drupal::currentUser(),
       $this->logger,
-      $this->createMock(FileSystemInterface::class),
-      $this->createMock(FileRepositoryInterface::class),
+      $this->createMock(PrivateFileStore::class),
       $this->createMock(TenantScopedEntityQuery::class),
       semanticStatuses: $changer,
     );

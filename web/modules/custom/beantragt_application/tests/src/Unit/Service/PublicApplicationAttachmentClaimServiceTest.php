@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Drupal\Tests\beantragt_application\Unit\Service;
 
+use Drupal\beantragt_private_files\PrivateFileStore;
 use Drupal\beantragt_application\Entity\ApplicationAttachmentInterface;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_application\Service\PublicApplicationAttachmentClaimService;
@@ -78,11 +79,15 @@ final class PublicApplicationAttachmentClaimServiceTest extends UnitTestCase {
     $this->time = $this->createMock(TimeInterface::class);
     $this->time->method('getRequestTime')->willReturn(1781431200);
     $this->lock = $this->createMock(LockBackendInterface::class);
+    $store = $this->createMock(PrivateFileStore::class);
+    $store->method('exists')->willReturn(TRUE);
+    $store->method('read')->willReturn(str_repeat('x', 1234));
     $this->service = new PublicApplicationAttachmentClaimService(
       $this->entityTypeManager,
       $this->configFactory(),
       $this->time,
       $this->lock,
+      privateFiles: $store,
     );
   }
 
@@ -95,7 +100,7 @@ final class PublicApplicationAttachmentClaimServiceTest extends UnitTestCase {
     file_put_contents($tmp, 'file');
 
     $file = $this->createMock(FileInterface::class);
-    $file->method('getFileUri')->willReturn($tmp);
+    $file->method('getFileUri')->willReturn('private://application_attachments/unit/' . basename($tmp));
     $this->fileStorage->method('load')->with(321)->willReturn($file);
 
     $attachment = $this->claimableAttachment(size: 1234);
@@ -134,7 +139,7 @@ final class PublicApplicationAttachmentClaimServiceTest extends UnitTestCase {
     file_put_contents($tmp, 'file');
 
     $file = $this->createMock(FileInterface::class);
-    $file->method('getFileUri')->willReturn($tmp);
+    $file->method('getFileUri')->willReturn('private://application_attachments/unit/' . basename($tmp));
     $this->fileStorage->method('load')->with(321)->willReturn($file);
 
     $pending = '{"version":2,"status":"pending","stories":{"citizen":{"status":"pending","analysisRunId":"run-1"}}}';
@@ -173,11 +178,15 @@ final class PublicApplicationAttachmentClaimServiceTest extends UnitTestCase {
    * Aggregate attachment limits are enforced before persistence.
    */
   public function testValidateClaimsRejectsAggregateSizeLimit(): void {
+    $store = $this->createMock(PrivateFileStore::class);
+    $store->method('exists')->willReturn(TRUE);
+    $store->method('read')->willReturn(str_repeat('x', 1234));
     $service = new PublicApplicationAttachmentClaimService(
       $this->entityTypeManager,
       $this->configFactory(1000),
       $this->time,
       $this->lock,
+      privateFiles: $store,
     );
 
     $tmp = tempnam(sys_get_temp_dir(), 'beantragt_attachment_');
@@ -185,7 +194,7 @@ final class PublicApplicationAttachmentClaimServiceTest extends UnitTestCase {
     file_put_contents($tmp, 'file');
 
     $file = $this->createMock(FileInterface::class);
-    $file->method('getFileUri')->willReturn($tmp);
+    $file->method('getFileUri')->willReturn('private://application_attachments/unit/' . basename($tmp));
     $this->fileStorage->method('load')->with(321)->willReturn($file);
     $this->attachmentStorage->method('loadByProperties')->willReturn([
       $this->claimableAttachment(size: 1234),

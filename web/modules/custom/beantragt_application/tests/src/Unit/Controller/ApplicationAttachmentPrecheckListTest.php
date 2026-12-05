@@ -20,13 +20,12 @@ use Drupal\Core\Entity\EntityStorageInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Entity\Query\QueryInterface;
 use Drupal\Core\Field\FieldItemListInterface;
-use Drupal\Core\File\FileSystemInterface;
 use Drupal\Core\Flood\FloodInterface;
 use Drupal\Core\Lock\LockBackendInterface;
 use Drupal\Core\Routing\UrlGeneratorInterface;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\file\FileInterface;
-use Drupal\file\FileRepositoryInterface;
+use Drupal\beantragt_private_files\PrivateFileStore;
 use Drupal\Tests\UnitTestCase;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -235,8 +234,7 @@ final class ApplicationAttachmentPrecheckListTest extends UnitTestCase {
       $this->entityTypeManager(),
       $this->createMock(FloodInterface::class),
       $this->logger,
-      $this->createMock(FileSystemInterface::class),
-      $this->createMock(FileRepositoryInterface::class),
+      $this->createMock(PrivateFileStore::class),
       $this->createMock(TimeInterface::class),
       new AttachmentScanService(),
       $this->createMock(Connection::class),

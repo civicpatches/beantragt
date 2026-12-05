@@ -30,7 +30,7 @@ final class FormDeliverySettingsKernelTest extends GroupKernelTestBase {
    * {@inheritdoc}
    */
   protected static $modules = [
-    'basic_auth', 'datetime', 'file', 'options', 'jsonapi', 'json_form_widget',
+    'basic_auth', 'datetime', 'file', 'beantragt_private_files', 'options', 'jsonapi', 'json_form_widget',
     'serialization', 'language', 'beantragt_roles_api', 'beantragt_schema',
     'beantragt_workflow_status', 'beantragt_application', 'beantragt_group',
     'beantragt_notification', 'beantragt_workflow', 'beantragt_delivery',

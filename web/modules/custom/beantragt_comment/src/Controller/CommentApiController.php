@@ -7,9 +7,9 @@ namespace Drupal\beantragt_comment\Controller;
 use Drupal\beantragt_comment\Service\ApplicationComments;
 use Drupal\Core\DependencyInjection\ContainerInjectionInterface;
 use Symfony\Component\DependencyInjection\ContainerInterface;
-use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpFoundation\Response;
 
 /**
  * Keeps the existing comment endpoints on their original HTTP contracts.
@@ -70,7 +70,7 @@ final class CommentApiController implements ContainerInjectionInterface {
   /**
    * Downloads a legacy comment attachment.
    */
-  public function downloadAttachment(string $application_id, string $file_uuid): BinaryFileResponse {
+  public function downloadAttachment(string $application_id, string $file_uuid): Response {
     return $this->comments->downloadAttachment($application_id, $file_uuid);
   }
 

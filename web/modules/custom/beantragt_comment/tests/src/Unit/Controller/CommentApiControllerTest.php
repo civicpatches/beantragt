@@ -25,13 +25,12 @@ use Drupal\Core\Entity\Query\ConditionInterface;
 use Drupal\Core\Entity\Query\QueryInterface;
 use Drupal\Core\Field\FieldItemListInterface;
 use Drupal\Core\Field\FieldStorageDefinitionInterface;
-use Drupal\Core\File\FileSystemInterface;
 use Drupal\Core\Flood\FloodInterface;
 use Drupal\Core\Flood\MemoryBackend;
 use Drupal\Core\Lock\LockBackendInterface;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\file\FileInterface;
-use Drupal\file\FileRepositoryInterface;
+use Drupal\beantragt_private_files\PrivateFileStore;
 use Drupal\group\Entity\GroupInterface;
 use Drupal\group\Entity\GroupRelationshipInterface;
 use Drupal\Tests\UnitTestCase;
@@ -483,8 +482,8 @@ final class CommentApiControllerTest extends UnitTestCase {
     $owned_file->method('getFilename')->willReturn('eigen.png');
     $owned_file->expects($this->never())->method('setPermanent');
     $owned_file->expects($this->never())->method('save');
-    $file_system = $this->createMock(FileSystemInterface::class);
-    $file_system->method('realpath')->with('private://application_comments/44/eigen.png')->willReturn($path);
+    $file_store = $this->createMock(PrivateFileStore::class);
+    $file_store->method('read')->willReturn((string) file_get_contents($path));
     $file_storage = $this->createMock(EntityStorageInterface::class);
     $file_storage->expects($this->exactly(2))->method('load')->willReturnMap([
       [321, $owned_file],
@@ -504,7 +503,7 @@ final class CommentApiControllerTest extends UnitTestCase {
       ),
     );
 
-    $response = $this->controller(file_system: $file_system)->add(
+    $response = $this->controller(file_store: $file_store)->add(
       '44',
       new Request(
         [],
@@ -661,10 +660,8 @@ final class CommentApiControllerTest extends UnitTestCase {
     $comment_storage = $this->createMock(EntityStorageInterface::class);
     $comment_storage->expects($this->never())->method('create');
 
-    $file_system = $this->createMock(FileSystemInterface::class);
-    $file_system->method('realpath')
-      ->with('private://application_comments/44/nachreichung.png')
-      ->willReturn($path);
+    $file_store = $this->createMock(PrivateFileStore::class);
+    $file_store->method('read')->willReturn((string) file_get_contents($path));
     $lock = $this->createMock(LockBackendInterface::class);
     $lock->expects($this->once())
       ->method('acquire')
@@ -683,7 +680,7 @@ final class CommentApiControllerTest extends UnitTestCase {
       ),
     );
 
-    $response = $this->controller(lock: $lock, file_system: $file_system)->add(
+    $response = $this->controller(lock: $lock, file_store: $file_store)->add(
       '44',
       new Request(
         [],
@@ -758,10 +755,8 @@ final class CommentApiControllerTest extends UnitTestCase {
     $comment_storage = $this->createMock(EntityStorageInterface::class);
     $comment_storage->expects($this->once())->method('create')->with($this->callback(static fn(array $values): bool => $values['field_body'] === ''))->willReturn($comment);
 
-    $file_system = $this->createMock(FileSystemInterface::class);
-    $file_system->method('realpath')
-      ->with('private://application_comments/44/nachreichung.png')
-      ->willReturn($path);
+    $file_store = $this->createMock(PrivateFileStore::class);
+    $file_store->method('read')->willReturn((string) file_get_contents($path));
 
     $this->installContainer(
       $account,
@@ -774,7 +769,7 @@ final class CommentApiControllerTest extends UnitTestCase {
       ),
     );
 
-    $response = $this->controller(file_system: $file_system, time: $this->fixedTime())->add(
+    $response = $this->controller(file_store: $file_store, time: $this->fixedTime())->add(
       '44',
       new Request(
         [],
@@ -830,10 +825,8 @@ final class CommentApiControllerTest extends UnitTestCase {
     $comment_storage = $this->createMock(EntityStorageInterface::class);
     $comment_storage->expects($this->never())->method('create');
 
-    $file_system = $this->createMock(FileSystemInterface::class);
-    $file_system->method('realpath')
-      ->with('private://application_comments/44/nachreichung.png')
-      ->willReturn($path);
+    $file_store = $this->createMock(PrivateFileStore::class);
+    $file_store->method('read')->willReturn((string) file_get_contents($path));
     $lock = $this->createMock(LockBackendInterface::class);
     $lock->expects($this->once())
       ->method('acquire')
@@ -854,7 +847,7 @@ final class CommentApiControllerTest extends UnitTestCase {
       ),
     );
 
-    $response = $this->controller(lock: $lock, file_system: $file_system)->add(
+    $response = $this->controller(lock: $lock, file_store: $file_store)->add(
       '44',
       new Request(
         [],
@@ -970,8 +963,8 @@ final class CommentApiControllerTest extends UnitTestCase {
     $account = $this->account(7, ['authenticated'], [
       'create application_comment entities',
     ]);
-    $file_repository = $this->createMock(FileRepositoryInterface::class);
-    $file_repository->expects($this->never())->method('writeData');
+    $file_store = $this->createMock(PrivateFileStore::class);
+    $file_store->expects($this->never())->method('write');
 
     $this->installContainer(
       $account,
@@ -991,7 +984,7 @@ final class CommentApiControllerTest extends UnitTestCase {
     );
 
     $response = $this->controller(
-      file_repository: $file_repository,
+      file_store: $file_store,
     )->upload(
       '44',
       $request,
@@ -1041,10 +1034,10 @@ final class CommentApiControllerTest extends UnitTestCase {
     $file = $this->createMock(FileInterface::class);
     $file->method('id')->willReturn(321);
     $file->method('getFilename')->willReturn('nachweis.png');
-    $files = $this->createMock(FileRepositoryInterface::class);
-    $files->expects($this->exactly(10))->method('writeData')->willReturn($file);
+    $files = $this->createMock(PrivateFileStore::class);
+    $files->expects($this->exactly(10))->method('write')->willReturn($file);
     $this->installContainer($account, $this->entityTypeManager($this->storageForApplication($this->application()), $this->createMock(EntityStorageInterface::class), $this->groupStorage()));
-    $controller = $this->controller(file_repository: $files, flood: new MemoryBackend(new RequestStack()));
+    $controller = $this->controller(file_store: $files, flood: new MemoryBackend(new RequestStack()));
     $path = $this->pngFile();
     $uploads = ['file' => new UploadedFile($path, 'nachweis.png', 'image/png', NULL, TRUE)];
     $headers = ['CONTENT_TYPE' => 'multipart/form-data; boundary=test', 'REMOTE_ADDR' => '192.0.2.1'];
@@ -1083,10 +1076,8 @@ final class CommentApiControllerTest extends UnitTestCase {
 
     $file_storage = $this->createMock(EntityStorageInterface::class);
     $file_storage->expects($this->once())->method('load')->with(321)->willReturn($file);
-    $file_system = $this->createMock(FileSystemInterface::class);
-    $file_system->method('realpath')
-      ->with('private://application_comments/44/nachreichung.pdf')
-      ->willReturn($this->eicarPdfFile());
+    $file_store = $this->createMock(PrivateFileStore::class);
+    $file_store->method('read')->willReturn((string) file_get_contents($this->eicarPdfFile()));
 
     $comment_storage = $this->createMock(EntityStorageInterface::class);
     $comment_storage->expects($this->never())->method('create');
@@ -1101,7 +1092,7 @@ final class CommentApiControllerTest extends UnitTestCase {
       ),
     );
 
-    $response = $this->controller(file_system: $file_system)->add(
+    $response = $this->controller(file_store: $file_store)->add(
       '44',
       new Request(
         [],
@@ -1280,21 +1271,15 @@ final class CommentApiControllerTest extends UnitTestCase {
     $file->method('getFilename')->willReturn('nachreichung.png');
     $file->method('getSize')->willReturn(68);
 
-    $file_repository = $this->createMock(FileRepositoryInterface::class);
-    $file_repository->expects($this->once())
-      ->method('writeData')
+    $file_store = $this->createMock(PrivateFileStore::class);
+    $file_store->expects($this->once())
+      ->method('write')
       ->with(
         $this->callback(static fn(string $data): bool => str_starts_with($data, "\x89PNG\r\n\x1A\n")),
         'private://application_comments/44/comment-attachments/nachreichung.png',
         $this->anything(),
       )
       ->willReturn($file);
-
-    $file_system = $this->createMock(FileSystemInterface::class);
-    $file_system->expects($this->once())
-      ->method('prepareDirectory')
-      ->with('private://application_comments/44/comment-attachments', $this->anything())
-      ->willReturn(TRUE);
 
     $created_values = NULL;
     $attachment = $this->createMock(ApplicationAttachmentInterface::class);
@@ -1330,8 +1315,7 @@ final class CommentApiControllerTest extends UnitTestCase {
 
     $response = $this->controller(
       $this->validCsrfToken(),
-      file_system: $file_system,
-      file_repository: $file_repository,
+      file_store: $file_store,
       time: $this->fixedTime(),
     )->uploadV1(
       '9a67f32b-93cc-48c5-8899-9d5470f57f44',
@@ -1411,11 +1395,8 @@ final class CommentApiControllerTest extends UnitTestCase {
     $jurisdiction = $this->group(3, 'jur');
     $application = $this->applicationWithSchemaInWorkspace($jurisdiction);
 
-    $file_repository = $this->createMock(FileRepositoryInterface::class);
-    $file_repository->expects($this->never())->method('writeData');
-
-    $file_system = $this->createMock(FileSystemInterface::class);
-    $file_system->expects($this->never())->method('prepareDirectory');
+    $file_store = $this->createMock(PrivateFileStore::class);
+    $file_store->expects($this->never())->method('write');
 
     $quota = $this->createMock(AttachmentStorageQuota::class);
     $quota->expects($this->once())
@@ -1447,8 +1428,7 @@ final class CommentApiControllerTest extends UnitTestCase {
 
     $response = $this->controller(
       $this->validCsrfToken(),
-      file_system: $file_system,
-      file_repository: $file_repository,
+      file_store: $file_store,
       attachment_storage_quota: $quota,
     )->uploadV1(
       '9a67f32b-93cc-48c5-8899-9d5470f57f44',
@@ -1476,21 +1456,15 @@ final class CommentApiControllerTest extends UnitTestCase {
     $file->method('getFilename')->willReturn('nachreichung.pdf');
     $file->method('getSize')->willReturn(96);
 
-    $file_repository = $this->createMock(FileRepositoryInterface::class);
-    $file_repository->expects($this->once())
-      ->method('writeData')
+    $file_store = $this->createMock(PrivateFileStore::class);
+    $file_store->expects($this->once())
+      ->method('write')
       ->with(
         $this->callback(static fn(string $data): bool => str_starts_with($data, "%PDF-1.4")),
         'private://application_comments/44/comment-attachments/nachreichung.pdf',
         $this->anything(),
       )
       ->willReturn($file);
-
-    $file_system = $this->createMock(FileSystemInterface::class);
-    $file_system->expects($this->once())
-      ->method('prepareDirectory')
-      ->with('private://application_comments/44/comment-attachments', $this->anything())
-      ->willReturn(TRUE);
 
     $created_values = NULL;
     $attachment = $this->createMock(ApplicationAttachmentInterface::class);
@@ -1526,8 +1500,7 @@ final class CommentApiControllerTest extends UnitTestCase {
 
     $response = $this->controller(
       $this->validCsrfToken(),
-      file_system: $file_system,
-      file_repository: $file_repository,
+      file_store: $file_store,
       time: $this->fixedTime(),
     )->uploadV1(
       '9a67f32b-93cc-48c5-8899-9d5470f57f44',
@@ -1555,11 +1528,13 @@ final class CommentApiControllerTest extends UnitTestCase {
     ]);
 
     $tmp = $this->pngFile();
+    $file_store = $this->createMock(PrivateFileStore::class);
+    $file_store->method('read')->willReturn((string) file_get_contents($tmp));
     $file = $this->createMock(FileInterface::class);
     $file->method('id')->willReturn(321);
     $file->method('getFilename')->willReturn('nachreichung.png');
     $file->method('getSize')->willReturn(68);
-    $file->method('getFileUri')->willReturn($tmp);
+    $file->method('getFileUri')->willReturn('private://application_comments/44/nachreichung.png');
     $file->expects($this->once())->method('setPermanent');
     $file->expects($this->once())->method('setOwnerId')->with(7)->willReturnSelf();
     $file->expects($this->once())->method('save');
@@ -1637,6 +1612,7 @@ final class CommentApiControllerTest extends UnitTestCase {
 
     $response = $this->controller(
       $this->validCsrfToken(),
+      file_store: $file_store,
       lock: $lock,
       time: $this->fixedTime(),
     )->addV1(
@@ -1660,9 +1636,11 @@ final class CommentApiControllerTest extends UnitTestCase {
     $application = $this->applicationWithSchemaInWorkspace($jurisdiction);
 
     $tmp = $this->pngFile();
+    $file_store = $this->createMock(PrivateFileStore::class);
+    $file_store->method('read')->willReturn((string) file_get_contents($tmp));
     $file = $this->createMock(FileInterface::class);
     $file->method('id')->willReturn(321);
-    $file->method('getFileUri')->willReturn($tmp);
+    $file->method('getFileUri')->willReturn('private://application_comments/44/nachreichung.png');
     $file_storage = $this->createMock(EntityStorageInterface::class);
     $file_storage->method('load')->with(321)->willReturn($file);
 
@@ -1729,6 +1707,7 @@ final class CommentApiControllerTest extends UnitTestCase {
 
     $response = $this->controller(
       $this->validCsrfToken(),
+      file_store: $file_store,
       lock: $lock,
       time: $this->fixedTime(),
       attachment_storage_quota: $quota,
@@ -1761,8 +1740,7 @@ final class CommentApiControllerTest extends UnitTestCase {
   private function controller(
     ?CsrfTokenGenerator $csrf_token = NULL,
     ?LockBackendInterface $lock = NULL,
-    ?FileSystemInterface $file_system = NULL,
-    ?FileRepositoryInterface $file_repository = NULL,
+    ?PrivateFileStore $file_store = NULL,
     ?TimeInterface $time = NULL,
     ?FloodInterface $flood = NULL,
     ?Connection $database = NULL,
@@ -1775,8 +1753,7 @@ final class CommentApiControllerTest extends UnitTestCase {
       \Drupal::entityTypeManager(),
       \Drupal::currentUser(),
       $this->createMock(LoggerInterface::class),
-      $file_system ?? $this->createMock(FileSystemInterface::class),
-      $file_repository ?? $this->createMock(FileRepositoryInterface::class),
+      $file_store ?? $this->createMock(PrivateFileStore::class),
       $tenant_scoped_entity_query ?? $this->tenantScopedEntityQuery(),
       $csrf_token,
       $lock,

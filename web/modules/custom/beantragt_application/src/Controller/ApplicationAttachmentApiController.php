@@ -22,11 +22,15 @@ use Drupal\beantragt_application\Service\AttachmentAnalysisSourcePreparer;
 use Drupal\beantragt_application\Service\AttachmentScanResult;
 use Drupal\beantragt_application\Service\AttachmentScanServiceInterface;
 use Drupal\beantragt_application\Service\ApplicationDataProtectionService;
+use Drupal\beantragt_application\Service\AttachmentFileIntegrity;
 use Drupal\beantragt_application\Service\AttachmentMimeSniffer;
 use Drupal\beantragt_application\Service\ProtectedAccessLog;
 use Drupal\beantragt_application\Service\ProtectedDataGate;
 use Drupal\beantragt_application\Service\AttachmentStorageQuota;
 use Drupal\beantragt_application\Service\StaffAttachmentAnalysis;
+use Drupal\beantragt_private_files\Paths;
+use Drupal\beantragt_private_files\PrivateFileException;
+use Drupal\beantragt_private_files\PrivateFileStore;
 use Drupal\beantragt_roles_api\BeantragtRoles;
 use Drupal\beantragt_schema\Entity\FormSchemaInterface;
 use Drupal\beantragt_schema\Service\PublicFieldContract;
@@ -38,17 +42,14 @@ use Drupal\Core\Controller\ControllerBase;
 use Drupal\Core\Database\Connection;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\File\FileExists;
-use Drupal\Core\File\FileSystemInterface;
 use Drupal\Core\Flood\FloodInterface;
 use Drupal\Core\Lock\LockBackendInterface;
 use Drupal\Core\Url;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\file\FileInterface;
-use Drupal\file\FileRepositoryInterface;
 use Drupal\group\Entity\GroupInterface;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\DependencyInjection\ContainerInterface;
-use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
@@ -97,8 +98,7 @@ final class ApplicationAttachmentApiController extends ControllerBase {
     EntityTypeManagerInterface $entity_type_manager,
     private readonly FloodInterface $flood,
     private readonly LoggerInterface $logger,
-    private readonly FileSystemInterface $fileSystem,
-    private readonly FileRepositoryInterface $fileRepository,
+    private readonly PrivateFileStore $privateFiles,
     private readonly TimeInterface $time,
     private readonly AttachmentScanServiceInterface $attachmentScanner,
     private readonly Connection $database,
@@ -126,8 +126,7 @@ final class ApplicationAttachmentApiController extends ControllerBase {
       $container->get('entity_type.manager'),
       $container->get('flood'),
       $container->get('logger.channel.beantragt_application'),
-      $container->get('file_system'),
-      $container->get('file.repository'),
+      $container->get('beantragt_private_files.store'),
       $container->get('datetime.time'),
       $container->get('beantragt_application.attachment_scanner'),
       $container->get('database'),
@@ -188,7 +187,8 @@ final class ApplicationAttachmentApiController extends ControllerBase {
       return $this->errorResponse('attachment.file_missing', 'No valid file was uploaded.', Response::HTTP_BAD_REQUEST);
     }
 
-    $file_validation = $this->validateUploadedFile($uploaded_file, $this->fileFieldMaxBytes($file_field));
+    $max_file_bytes = $this->fileFieldMaxBytes($file_field);
+    $file_validation = $this->validateUploadedFile($uploaded_file, $max_file_bytes);
     if ($file_validation !== NULL) {
       return $this->errorResponse(
         (string) $file_validation['code'],
@@ -207,6 +207,8 @@ final class ApplicationAttachmentApiController extends ControllerBase {
       return $this->errorResponse('attachment.tenant_storage_quota_locked', 'Tenant attachment storage quota is currently being checked.', Response::HTTP_CONFLICT);
     }
 
+    $transaction = NULL;
+    $committing = FALSE;
     try {
       $tenant_quota_response = $this->tenantStorageQuotaResponse($form, (int) $uploaded_file->getSize());
       if ($tenant_quota_response !== NULL) {
@@ -218,20 +220,13 @@ final class ApplicationAttachmentApiController extends ControllerBase {
       $safe_name = $this->sanitizeFilename($uploaded_file->getClientOriginalName(), $extension);
       $month_shard = date('Y-m', $this->time->getRequestTime());
       $directory = 'private://application_attachments/' . $month_shard . '/' . $form_uuid . '/' . $field_id;
-      if (!$this->fileSystem->prepareDirectory($directory, FileSystemInterface::CREATE_DIRECTORY | FileSystemInterface::MODIFY_PERMISSIONS)) {
-        $this->logger->error('Could not prepare attachment upload directory for form @form field @field.', [
-          '@form' => $form_uuid,
-          '@field' => $field_id,
-        ]);
-        return $this->errorResponse('attachment.save_failed', 'Attachment could not be saved.', Response::HTTP_INTERNAL_SERVER_ERROR);
-      }
-
-      $file_data = file_get_contents((string) $uploaded_file->getRealPath());
-      if ($file_data === FALSE) {
+      $file_data = file_get_contents((string) $uploaded_file->getRealPath(), FALSE, NULL, 0, $max_file_bytes + 1);
+      if ($file_data === FALSE || strlen($file_data) > $max_file_bytes) {
         throw new \RuntimeException('Could not read uploaded file.');
       }
       $scan_result = $this->attachmentScanner->scan($file_data, $safe_name, $actual_mime);
-      $file = $this->fileRepository->writeData(
+      $transaction = $this->database->startTransaction();
+      $file = $this->privateFiles->write(
         $file_data,
         $directory . '/' . $safe_name,
         FileExists::Rename,
@@ -277,10 +272,12 @@ final class ApplicationAttachmentApiController extends ControllerBase {
         'field_scan_message' => $scan_result->message(),
         'field_original_filename' => $file->getFilename(),
         'field_mime_type' => $actual_mime,
-        'field_size' => (int) $file->getSize(),
+        'field_size' => strlen($file_data),
         'uid' => $owner_id,
       ]);
       $attachment->save();
+      $committing = TRUE;
+      $transaction->commitOrRelease();
       if ($quarantined) {
         $this->logger->warning('Application attachment @attachment quarantined for form @form field @field.', [
           '@form' => $form_uuid,
@@ -299,6 +296,9 @@ final class ApplicationAttachmentApiController extends ControllerBase {
       }
     }
     catch (\Throwable $e) {
+      if (!$committing) {
+        $transaction?->rollBack();
+      }
       $this->logger->error('Application attachment upload failed for form @form field @field: @exception.', [
         '@form' => $form_uuid,
         '@field' => $field_id,
@@ -318,7 +318,7 @@ final class ApplicationAttachmentApiController extends ControllerBase {
       'claimToken' => $claim_token,
       'filename' => $file->getFilename(),
       'mimeType' => $actual_mime,
-      'size' => (int) $file->getSize(),
+      'size' => strlen($file_data),
       'analysisStatus' => $citizen_run_id !== NULL ? 'pending' : 'not_requested',
       'analysisLanguage' => $analysis_language,
       'externalAnalysisConsent' => $external_analysis_consent,
@@ -441,15 +441,11 @@ final class ApplicationAttachmentApiController extends ControllerBase {
       if (!$file instanceof FileInterface) {
         return $this->errorResponse('attachment.claim_invalid', 'Attachment file is missing.', Response::HTTP_CONFLICT);
       }
-      $uri = (string) $file->getFileUri();
-      $size = (int) $file->getSize();
-      if ($uri === ''
-        || !is_file($uri)
-        || $size <= 0
-        || $size > $this->fileFieldMaxBytes($file_field)
-        || $size > self::MAX_FILE_SIZE) {
+      $bytes = $this->readOriginal($attachment, $file, min(self::MAX_FILE_SIZE, $this->fileFieldMaxBytes($file_field)));
+      if ($bytes === NULL || $bytes === '') {
         return $this->errorResponse('attachment.claim_invalid', 'Attachment file is unavailable.', Response::HTTP_CONFLICT);
       }
+      $size = strlen($bytes);
 
       $language = $this->trustedAnalysisLanguage($request);
       $attachment->set('field_external_analysis_consent', TRUE);
@@ -484,7 +480,7 @@ final class ApplicationAttachmentApiController extends ControllerBase {
         return $this->errorResponse('attachment.analysis_save_failed', 'Attachment analysis consent could not be saved.', Response::HTTP_INTERNAL_SERVER_ERROR);
       }
 
-      $response = new BinaryFileResponse($uri, Response::HTTP_OK, [
+      $response = PrivateFileStore::responseBytes($bytes, [
         'Content-Type' => (string) ($attachment->get('field_mime_type')->value ?? $file->getMimeType() ?? 'application/octet-stream'),
         'Cache-Control' => 'private, no-store, max-age=0',
         'Pragma' => 'no-cache',
@@ -495,8 +491,8 @@ final class ApplicationAttachmentApiController extends ControllerBase {
         'X-Beantragt-Analysis-Language' => $language,
         'X-Beantragt-Analysis-Run-Id' => $analysis_run_id,
         'X-Beantragt-Attachment-Size' => (string) $size,
-      ] + ($story_mode ? ['X-Beantragt-Analysis-Story' => AttachmentAnalysisMetadataWriter::STORY_CITIZEN] : []), FALSE);
-      $response->setContentDisposition(ResponseHeaderBag::DISPOSITION_ATTACHMENT, 'attachment');
+      ] + ($story_mode ? ['X-Beantragt-Analysis-Story' => AttachmentAnalysisMetadataWriter::STORY_CITIZEN] : []));
+      PrivateFileStore::setDisposition($response, ResponseHeaderBag::DISPOSITION_ATTACHMENT, 'attachment');
       return $response;
     }
     finally {
@@ -593,6 +589,13 @@ final class ApplicationAttachmentApiController extends ControllerBase {
         $logged_extracted_read = TRUE;
       }
       $analysis_metadata = $this->analysisMetadataForResponse($stored_metadata, $application, $field_id, (string) $attachment->uuid());
+      try {
+        $size = $this->privateFiles->plaintextSize($file);
+      }
+      catch (PrivateFileException) {
+        // A missing file must not erase the attachment's case history.
+        $size = max(0, (int) ($attachment->get('field_size')->value ?? 0));
+      }
       $staff_analysis = $can_read_staff_analysis && $this->staffAnalysis !== NULL
         ? $this->staffAnalysis->view($application, $attachment, (array) $analysis_metadata, $schema_fields, $scan_status, $this->time->getRequestTime())
         : NULL;
@@ -620,7 +623,7 @@ final class ApplicationAttachmentApiController extends ControllerBase {
           'attachment_uuid' => (string) $attachment->uuid(),
         ])->toString(),
         'mimeType' => (string) ($attachment->get('field_mime_type')->value ?? ''),
-        'size' => (int) $file->getSize(),
+        'size' => $size,
         'analysisStatus' => $hide_staff
           ? $stored_metadata['status']
           : (string) ($attachment->get('field_analysis_status')->value ?? 'not_requested'),
@@ -1391,18 +1394,29 @@ final class ApplicationAttachmentApiController extends ControllerBase {
     if (!$file instanceof FileInterface) {
       return NULL;
     }
-    $uri = (string) $file->getFileUri();
-    $size = (int) $file->getSize();
     $form = $attachment->get('field_schema')->entity;
     $file_field = $form instanceof FormSchemaInterface
       ? $this->formFileField($form, (string) ($attachment->get('field_field_id')->value ?? ''))
       : NULL;
-    $max_bytes = $file_field !== NULL ? $this->fileFieldMaxBytes($file_field) : self::MAX_FILE_SIZE;
-    if ($uri === '' || !is_file($uri) || $size <= 0 || $size > $max_bytes) {
+    $max_bytes = $file_field !== NULL ? min(self::MAX_FILE_SIZE, $this->fileFieldMaxBytes($file_field)) : self::MAX_FILE_SIZE;
+    $bytes = $this->readOriginal($attachment, $file, $max_bytes);
+    return $bytes === '' ? NULL : $bytes;
+  }
+
+  /**
+   * Reads authenticated original bytes and checks the attachment record.
+   */
+  private function readOriginal(ApplicationAttachmentInterface $attachment, FileInterface $file, int $max_bytes): ?string {
+    if (!Paths::protected((string) $file->getFileUri())) {
       return NULL;
     }
-    $data = file_get_contents($uri, FALSE, NULL, 0, self::MAX_FILE_SIZE + 1);
-    return is_string($data) && $data !== '' && strlen($data) <= $max_bytes ? $data : NULL;
+    try {
+      $bytes = $this->privateFiles->read($file, $max_bytes);
+    }
+    catch (PrivateFileException) {
+      return NULL;
+    }
+    return AttachmentFileIntegrity::matchesOriginal($attachment, $bytes) ? $bytes : NULL;
   }
 
   /**
@@ -1508,7 +1522,7 @@ final class ApplicationAttachmentApiController extends ControllerBase {
    *
    * Internal route for the Nuxt proxy only, not part of /api/v1.
    */
-  public function downloadApplicationAttachment(ApplicationInterface $application, string $attachment_uuid): BinaryFileResponse {
+  public function downloadApplicationAttachment(ApplicationInterface $application, string $attachment_uuid): Response {
     if (!$application->access('view')) {
       throw new AccessDeniedHttpException();
     }
@@ -1536,19 +1550,29 @@ final class ApplicationAttachmentApiController extends ControllerBase {
     if (!$file instanceof FileInterface) {
       throw new NotFoundHttpException();
     }
-    $uri = (string) $file->getFileUri();
-    if ($uri === '' || !is_file($uri)) {
+    try {
+      $exists = Paths::protected((string) $file->getFileUri()) && $this->privateFiles->exists($file);
+    }
+    catch (PrivateFileException) {
+      $exists = FALSE;
+    }
+    if (!$exists) {
       throw new NotFoundHttpException();
     }
 
     $this->auditDownload($application, $attachment);
-    $response = new BinaryFileResponse($uri, Response::HTTP_OK, [
+    $bytes = $this->readOriginal($attachment, $file, self::MAX_FILE_SIZE);
+    if ($bytes === NULL) {
+      throw new NotFoundHttpException();
+    }
+    $response = PrivateFileStore::responseBytes($bytes, [
       'Content-Type' => $file->getMimeType() ?: 'application/octet-stream',
       'Cache-Control' => 'private, no-store, max-age=0',
       'Pragma' => 'no-cache',
       'X-Content-Type-Options' => 'nosniff',
-    ], FALSE);
-    $response->setContentDisposition(
+    ]);
+    PrivateFileStore::setDisposition(
+      $response,
       ResponseHeaderBag::DISPOSITION_ATTACHMENT,
       $this->attachmentFilename($attachment, $file),
     );
@@ -1629,85 +1653,36 @@ final class ApplicationAttachmentApiController extends ControllerBase {
     $file = $this->entityTypeManager->getStorage('file')->load(
       $attachment->get('field_guard_derivative')->target_id,
     );
-    if (!$file instanceof FileInterface) {
+    if (!$file instanceof FileInterface || Paths::scope((string) $file->getFileUri()) !== 'application_attachments') {
       return $this->noStore(new JsonResponse([
         'error' => ['code' => 'attachment.guard_derivative_missing'],
       ], Response::HTTP_CONFLICT));
     }
-    $uri = (string) $file->getFileUri();
-    if ($uri === '' || !is_file($uri) || !$this->guardDerivativeMatchesReport($attachment, $uri)) {
+    try {
+      $bytes = $this->privateFiles->read($file, self::MAX_FILE_SIZE);
+    }
+    catch (PrivateFileException) {
+      $bytes = NULL;
+    }
+    if ($bytes === NULL || !AttachmentFileIntegrity::matchesDerivative($attachment, $bytes)) {
       return $this->noStore(new JsonResponse([
         'error' => ['code' => 'attachment.guard_derivative_missing'],
       ], Response::HTTP_CONFLICT));
     }
 
     $this->auditDownload($application, $attachment);
-    $response = new BinaryFileResponse($uri, Response::HTTP_OK, [
+    $response = PrivateFileStore::responseBytes($bytes, [
       'Content-Type' => $file->getMimeType() ?: 'application/octet-stream',
       'Cache-Control' => 'private, no-store, max-age=0',
       'Pragma' => 'no-cache',
       'X-Content-Type-Options' => 'nosniff',
-    ], FALSE);
-    $response->setContentDisposition(
+    ]);
+    PrivateFileStore::setDisposition(
+      $response,
       ResponseHeaderBag::DISPOSITION_ATTACHMENT,
       $file->getFilename() ?: 'attachment',
     );
     return $response;
-  }
-
-  /**
-   * Verifies a guarded derivative against its persisted PII-free report.
-   */
-  private function guardDerivativeMatchesReport(ApplicationAttachmentInterface $attachment, string $uri): bool {
-    if (!$attachment->hasField('field_guard_report')) {
-      return FALSE;
-    }
-    $report_json = trim((string) ($attachment->get('field_guard_report')->value ?? ''));
-    try {
-      $report = json_decode($report_json, TRUE, 64, JSON_THROW_ON_ERROR);
-    }
-    catch (\JsonException) {
-      return FALSE;
-    }
-    $metadata = is_array($report) ? ($report['derivative'] ?? NULL) : NULL;
-    if (!is_array($metadata)
-      || !in_array($report['status'] ?? NULL, ['clean', 'redacted'], TRUE)
-      || ($metadata['mediaType'] ?? NULL) !== 'application/pdf') {
-      return FALSE;
-    }
-    $bytes = $this->readBoundedDerivative($uri);
-    return is_string($bytes)
-      && str_starts_with($bytes, '%PDF-')
-      && ($metadata['size'] ?? NULL) === strlen($bytes)
-      && is_string($metadata['sha256'] ?? NULL)
-      && preg_match('/^[a-f0-9]{64}$/', $metadata['sha256']) === 1
-      && hash_equals($metadata['sha256'], hash('sha256', $bytes));
-  }
-
-  /**
-   * Reads a derivative without buffering beyond the attachment size limit.
-   */
-  private function readBoundedDerivative(string $uri): ?string {
-    $handle = fopen($uri, 'rb');
-    if ($handle === FALSE) {
-      return NULL;
-    }
-
-    $bytes = '';
-    try {
-      while (!feof($handle) && strlen($bytes) <= self::MAX_FILE_SIZE) {
-        $chunk = fread($handle, min(8192, self::MAX_FILE_SIZE + 1 - strlen($bytes)));
-        if ($chunk === FALSE) {
-          return NULL;
-        }
-        $bytes .= $chunk;
-      }
-    }
-    finally {
-      fclose($handle);
-    }
-
-    return $bytes !== '' && strlen($bytes) <= self::MAX_FILE_SIZE ? $bytes : NULL;
   }
 
   /**

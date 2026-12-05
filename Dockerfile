@@ -97,6 +97,8 @@ RUN { \
         echo 'max_execution_time=600'; \
         echo 'upload_max_filesize=64M'; \
         echo 'post_max_size=64M'; \
+        echo 'upload_tmp_dir=/tmp/drupal'; \
+        echo 'sys_temp_dir=/tmp/drupal'; \
         echo 'display_errors=Off'; \
         echo 'display_startup_errors=Off'; \
         echo 'log_errors=On'; \

@@ -363,7 +363,7 @@ final class FitConnectCaseRepositoryTest extends KernelTestBase {
       $factory, new FitConnectAccessTokenClient($http), new FitConnectSubmissionMetadataBuilder(),
       new FitConnectSubmissionApiClient($http), new FitConnectMetadataDocumentBuilder(),
       new FitConnectJweEncrypter(), $manager, $logs,
-      new ApplicationDataProtectionService($manager, new NullLogger()), $this->cases,
+      new ApplicationDataProtectionService($manager, new NullLogger()), NULL, $this->cases,
     );
     $original_secret = getenv('UNIT_FIT_GATEWAY_SECRET');
     putenv('UNIT_FIT_GATEWAY_SECRET=synthetic-secret');

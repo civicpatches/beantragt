@@ -14,6 +14,11 @@ load_secret BEANTRAGT_DOCGEN_TOKEN docgen-client
 
 load_secret NUXT_DRUPAL_SERVICE_PASSWORD nuxt
 
+# Drush migration and the web process use the same verified scratch.
+mkdir -p /tmp/drupal
+chmod 700 /tmp/drupal
+export TMPDIR=/tmp/drupal
+
 if [ "$1" = php-fpm ]; then
   if [ "${BEANTRAGT_MAIL_MODE:-mailpit}" = smtp ]; then
     : "${SMTP_HOST:?Self-host SMTP requires SMTP_HOST.}"
@@ -38,6 +43,8 @@ if [ "$1" = php-fpm ]; then
       ;;
   esac
   /bin/bash deploy/selfhost/install.sh
+  # Prove the same persistent mount and key before opening FPM or cron.
+  drush php:eval '\Drupal::service("beantragt_private_files.migration")->selfhostPreflight();'
   exec /docker-entrypoint.sh "$@"
 fi
 

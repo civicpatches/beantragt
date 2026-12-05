@@ -7,6 +7,9 @@ namespace Drupal\beantragt_application\Service;
 use Drupal\beantragt_application\Entity\ApplicationAttachmentInterface;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_application\RevisionLog;
+use Drupal\beantragt_private_files\Paths;
+use Drupal\beantragt_private_files\PrivateFileException;
+use Drupal\beantragt_private_files\PrivateFileStore;
 use Drupal\beantragt_schema\Entity\FormSchemaInterface;
 use Drupal\beantragt_schema\Service\PublicFieldContract;
 use Drupal\Component\Datetime\TimeInterface;
@@ -43,6 +46,7 @@ final class PublicApplicationAttachmentClaimService {
     private readonly TimeInterface $time,
     private readonly LockBackendInterface $lock,
     private readonly ?AttachmentStorageQuota $attachmentStorageQuota = NULL,
+    private readonly ?PrivateFileStore $privateFiles = NULL,
   ) {
   }
 
@@ -144,7 +148,8 @@ final class PublicApplicationAttachmentClaimService {
         || !$attachment->get('field_application')->isEmpty()) {
         return $this->error('attachment.claim_invalid', 'Attachment claim is invalid.', ['attachmentId' => $attachment_uuid]);
       }
-      if (!$this->attachmentFileExists($attachment)) {
+      $file = $this->attachmentFile($attachment);
+      if ($file === NULL) {
         return $this->error('attachment.claim_invalid', 'Attachment claim is invalid.', ['attachmentId' => $attachment_uuid]);
       }
       if ($this->attachmentScanStatus($attachment) === AttachmentScanResult::STATUS_QUARANTINED) {
@@ -162,7 +167,8 @@ final class PublicApplicationAttachmentClaimService {
         return $this->error('attachment.claim_invalid', 'Attachment claim is invalid.', ['attachmentId' => $attachment_uuid]);
       }
 
-      $size = (int) ($attachment->get('field_size')->value ?? 0);
+      $recorded_size = $attachment->get('field_size')->value;
+      $size = (int) ($recorded_size ?? 0);
       $field_max_size = $this->fileFieldMaxBytes($file_fields[$field_id]);
       if ($size > $field_max_size) {
         return $this->error(
@@ -175,6 +181,20 @@ final class PublicApplicationAttachmentClaimService {
           Response::HTTP_REQUEST_ENTITY_TOO_LARGE,
         );
       }
+
+      try {
+        $bytes = $this->privateFiles?->read($file, $field_max_size);
+      }
+      catch (PrivateFileException) {
+        $bytes = NULL;
+      }
+      if ($bytes === NULL
+        || ($recorded_size !== NULL && $size !== strlen($bytes))
+        || !AttachmentFileIntegrity::matchesOriginal($attachment, $bytes)) {
+        return $this->error('attachment.claim_invalid', 'Attachment claim is invalid.', ['attachmentId' => $attachment_uuid]);
+      }
+      $size = strlen($bytes);
+      unset($bytes);
       $total_size += max(0, $size);
       if ($max_total_size > 0 && $total_size > $max_total_size) {
         return $this->error('attachment.total_size_exceeded', 'Total attachment size exceeds the application limit.', ['limit' => $max_total_size], Response::HTTP_REQUEST_ENTITY_TOO_LARGE);
@@ -443,18 +463,21 @@ final class PublicApplicationAttachmentClaimService {
   }
 
   /**
-   * Returns TRUE when the claimed file entity and private file still exist.
+   * Resolves an available claimed file without opening its payload yet.
    */
-  private function attachmentFileExists(ApplicationAttachmentInterface $attachment): bool {
+  private function attachmentFile(ApplicationAttachmentInterface $attachment): ?FileInterface {
     if ($attachment->get('field_file')->isEmpty()) {
-      return FALSE;
+      return NULL;
     }
     $file = $this->entityTypeManager->getStorage('file')->load($attachment->get('field_file')->target_id);
-    if (!$file instanceof FileInterface) {
-      return FALSE;
+    try {
+      return $file instanceof FileInterface
+        && Paths::protected((string) $file->getFileUri())
+        && $this->privateFiles?->exists($file) ? $file : NULL;
     }
-    $uri = (string) $file->getFileUri();
-    return $uri !== '' && is_file($uri);
+    catch (PrivateFileException) {
+      return NULL;
+    }
   }
 
   /**

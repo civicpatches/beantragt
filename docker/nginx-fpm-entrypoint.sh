@@ -6,6 +6,10 @@
 # nginx runs unprivileged and /etc/nginx stays read-only.
 set -eu
 
+if [ "${1:-}" = nginx ]; then
+  (umask 077; mkdir -p /tmp/nginx)
+fi
+
 case "${PHP_FPM_TRANSPORT:-tcp}" in
   tcp) exec /docker-entrypoint.sh "$@" ;;
   socket) ;;

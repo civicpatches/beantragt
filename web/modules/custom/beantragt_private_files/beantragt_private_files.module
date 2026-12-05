@@ -1,0 +1,75 @@
+<?php
+
+/**
+ * @file
+ * Generic access restrictions for protected case payloads.
+ */
+
+use Drupal\beantragt_private_files\EventSubscriber\JsonApiWriteSubscriber;
+use Drupal\beantragt_private_files\Paths;
+use Drupal\beantragt_private_files\Plugin\Field\FieldType\PrivateFileUriItem;
+use Drupal\beantragt_private_files\PrivateFileException;
+use Drupal\beantragt_private_files\Scratch;
+use Drupal\Core\Access\AccessResult;
+use Drupal\Core\Field\FieldDefinitionInterface;
+use Drupal\Core\Field\FieldItemListInterface;
+use Drupal\Core\Session\AccountInterface;
+
+/**
+ * Implements hook_file_download().
+ */
+function beantragt_private_files_file_download($uri) {
+  if (Paths::protected($uri)) {
+    return -1;
+  }
+  if (str_starts_with($uri, 'private://')) {
+    // Core can normalize aliases before opening the native private file.
+    $path = \Drupal::service('file_system')->realpath($uri);
+    try {
+      $root = Paths::root() . '/';
+      if (is_string($path) && str_starts_with($path, $root) && Paths::protected('private://' . substr($path, strlen($root)))) {
+        return -1;
+      }
+    }
+    catch (PrivateFileException) {
+      // An unusable private root cannot serve downloads safely.
+      return -1;
+    }
+  }
+  return NULL;
+}
+
+/**
+ * Implements hook_field_info_alter().
+ */
+function beantragt_private_files_field_info_alter(array &$definitions): void {
+  if (isset($definitions['file_uri'])) {
+    $definitions['file_uri']['class'] = PrivateFileUriItem::class;
+  }
+}
+
+/**
+ * Implements hook_entity_field_access().
+ */
+function beantragt_private_files_entity_field_access(string $operation, FieldDefinitionInterface $field_definition, AccountInterface $account, ?FieldItemListInterface $items = NULL) {
+  $type = $field_definition->getTargetEntityTypeId();
+  $name = $field_definition->getName();
+  $protected_field = in_array($name, JsonApiWriteSubscriber::FIELDS[$type] ?? [], TRUE) || ($type === 'file' && $name === 'uri');
+  $route = \Drupal::routeMatch()->getRouteName();
+  if ($operation === 'edit' && $protected_field && $route !== NULL && str_starts_with($route, 'jsonapi.')) {
+    return AccessResult::forbidden('Use the case attachment workflow.');
+  }
+  return AccessResult::neutral();
+}
+
+/**
+ * Implements hook_cron().
+ */
+function beantragt_private_files_cron(): void {
+  try {
+    Scratch::recover(\Drupal::time()->getCurrentTime(), TRUE);
+  }
+  catch (PrivateFileException) {
+    \Drupal::logger('beantragt_private_files')->warning('Private scratch cleanup could not be completed.');
+  }
+}

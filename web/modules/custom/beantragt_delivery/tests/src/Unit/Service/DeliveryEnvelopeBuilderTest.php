@@ -33,7 +33,7 @@ final class DeliveryEnvelopeBuilderTest extends UnitTestCase {
 
     $manager = $this->createMock(EntityTypeManagerInterface::class);
     $protection = new ApplicationDataProtectionService($manager, new NullLogger());
-    $builder = new DeliveryEnvelopeBuilder(new TransferAttachmentSelector($manager, $protection));
+    $builder = new DeliveryEnvelopeBuilder(new TransferAttachmentSelector($manager, $protection, NULL));
     $envelope = $builder->build($application);
 
     $this->assertSame(2, $envelope->fieldCount);

@@ -366,7 +366,7 @@ final class TransferPlannerTest extends KernelTestBase {
     $scope_access = new ScopeAccess($manager);
     $this->integrations = new IntegrationRepository($database, new Php(), $time, $manager, $scope_access, $profiles, $registry, $rules);
     $protection = new ApplicationDataProtectionService($manager, new NullLogger());
-    $this->envelopeBuilder = new DeliveryEnvelopeBuilder(new TransferAttachmentSelector($manager, $protection));
+    $this->envelopeBuilder = new DeliveryEnvelopeBuilder(new TransferAttachmentSelector($manager, $protection, NULL));
     $this->logs = new DeliveryLogRepository($database, new Php(), $time, new NullLogger());
     $purger = new ApplicationDeliveryPurger($database, $manager,
       (new \ReflectionClass(ExternalResponseService::class))->newInstanceWithoutConstructor(),
@@ -1062,7 +1062,7 @@ final class TransferPlannerTest extends KernelTestBase {
       new FitConnectSubmissionMetadataBuilder(), new FitConnectSubmissionApiClient($http),
       new FitConnectMetadataDocumentBuilder(), new FitConnectJweEncrypter(), $this->manager,
       $this->logs, new ApplicationDataProtectionService($this->manager, new NullLogger()),
-      NULL, $this->planner,
+      NULL, NULL, $this->planner,
     );
   }
 

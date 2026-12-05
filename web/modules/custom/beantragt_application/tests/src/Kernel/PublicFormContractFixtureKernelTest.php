@@ -12,8 +12,8 @@ use Drupal\beantragt_application\Service\ProtectedAccessLog;
 use Drupal\beantragt_schema\Controller\PublicFormApiController;
 use Drupal\beantragt_schema\Entity\FormSchemaInterface;
 use Drupal\beantragt_schema\Service\PublicFieldContract;
+use Drupal\Core\File\FileExists;
 use Drupal\Core\DependencyInjection\ContainerBuilder;
-use Drupal\Core\File\FileSystemInterface;
 use Drupal\Core\Session\AnonymousUserSession;
 use Drupal\Core\StreamWrapper\PrivateStream;
 use Drupal\group\Entity\GroupInterface;
@@ -37,6 +37,8 @@ use Symfony\Component\Yaml\Yaml;
 #[Group('beantragt_application')]
 final class PublicFormContractFixtureKernelTest extends GroupKernelTestBase {
 
+  use NativePrivateFilesTrait;
+
   /**
    * {@inheritdoc}
    */
@@ -44,7 +46,7 @@ final class PublicFormContractFixtureKernelTest extends GroupKernelTestBase {
     'basic_auth', 'datetime', 'file', 'jsonapi', 'json_form_widget',
     'serialization', 'beantragt_schema', 'beantragt_workflow',
     'beantragt_workflow_status', 'beantragt_application', 'beantragt_group',
-    'beantragt_roles_api',
+    'beantragt_roles_api', 'beantragt_private_files',
   ];
 
   /**
@@ -98,7 +100,6 @@ final class PublicFormContractFixtureKernelTest extends GroupKernelTestBase {
    */
   protected function setUp(): void {
     foreach ([
-      'BEANTRAGT_APPLICATION_DATA_ENCRYPTION_KEY' => str_repeat('k', 32),
       'NUXT_DRUPAL_SERVICE_USER' => 'nuxt_service',
       'NUXT_DRUPAL_SERVICE_PASSWORD' => 'test-secret',
     ] as $name => $value) {
@@ -106,7 +107,7 @@ final class PublicFormContractFixtureKernelTest extends GroupKernelTestBase {
       putenv($name . '=' . $value);
     }
     parent::setUp();
-    $this->setSetting('file_private_path', $this->siteDirectory . '/private');
+    $this->prepareNativePrivateFiles();
     $this->container->get('stream_wrapper_manager')->register();
     $this->installConfig(['user', 'beantragt_group', 'beantragt_application']);
     foreach (['file', 'form_schema', 'workflow_status', 'application', 'application_attachment'] as $type) {
@@ -168,6 +169,7 @@ final class PublicFormContractFixtureKernelTest extends GroupKernelTestBase {
    * {@inheritdoc}
    */
   protected function tearDown(): void {
+    $this->cleanNativePrivateFiles();
     foreach ($this->originalEnv as $name => $value) {
       putenv($value === FALSE ? $name : $name . '=' . $value);
     }
@@ -689,17 +691,11 @@ final class PublicFormContractFixtureKernelTest extends GroupKernelTestBase {
    */
   private function attachment(string $field_id, int $size): ApplicationAttachmentInterface {
     $directory = 'private://application_attachments';
-    $this->assertTrue($this->container->get('file_system')->prepareDirectory($directory, FileSystemInterface::CREATE_DIRECTORY));
     $this->requestCount++;
     $filename = 'fixture-' . $this->requestCount . '.txt';
     $uri = $directory . '/' . $filename;
-    $this->assertSame($size, file_put_contents($uri, str_repeat('x', $size)));
-    $file = $this->entityTypeManager()->getStorage('file')->create([
-      'filename' => $filename,
-      'uri' => $uri,
-      'filemime' => 'text/plain',
-      'status' => 0,
-    ]);
+    $file = $this->container->get('beantragt_private_files.store')->write(str_repeat('x', $size), $uri, FileExists::Error);
+    $file->setTemporary();
     $file->save();
     $attachment = $this->entityTypeManager()->getStorage('application_attachment')->create([
       'field_file' => $file->id(),

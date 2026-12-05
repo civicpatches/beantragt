@@ -30,6 +30,7 @@ abstract class StaffApiKernelTestBase extends GroupKernelTestBase {
     'file',
     'json_form_widget',
     'beantragt_application',
+    'beantragt_private_files',
     'beantragt_group',
     'beantragt_roles_api',
     'beantragt_schema',

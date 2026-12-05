@@ -59,8 +59,9 @@ final class JsonApiReadGateRouteCoverageKernelTest extends GroupKernelTestBase {
     'beantragt_content', 'beantragt_delivery',
     'beantragt_docgen', 'beantragt_form_schema_group', 'beantragt_group',
     'beantragt_maintenance', 'beantragt_nachreichung',
-    'beantragt_notification', 'beantragt_passwordless', 'beantragt_roles',
-    'beantragt_roles_api', 'beantragt_schema', 'beantragt_sso',
+    'beantragt_notification', 'beantragt_passwordless',
+    'beantragt_private_files', 'beantragt_roles', 'beantragt_roles_api',
+    'beantragt_schema', 'beantragt_sso',
     'beantragt_status', 'beantragt_workflow', 'beantragt_workflow_status',
   ];
 
