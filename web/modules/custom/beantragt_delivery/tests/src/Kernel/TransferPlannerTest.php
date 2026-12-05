@@ -1100,6 +1100,66 @@ final class TransferPlannerTest extends KernelTestBase {
   }
 
   /**
+   * A destination contract block resumes and then sends with the same payload.
+   *
+   * Regression for the cp3 Wohngeld demo (04.12.2026): the destination lacked
+   * the bound schema, staff added it and resumed, and the next dispatch failed
+   * with fit_connect.package_failed instead of sending.
+   */
+  public function testDestinationContractBlockResumesAndSends(string $mode = 'automatic'): void {
+    $this->assignment(1, $mode);
+    $application = $this->application(1, 1);
+    $row = $this->logs->load($this->planner->plan($application));
+    if ($mode === 'approval') {
+      $this->planner->approve($application, $row['uuid'], 7);
+    }
+    $token = [
+      'access_token' => 'synthetic-token',
+      'expires_in' => 1800,
+      'token_type' => 'Bearer',
+    ];
+    $foreign = $this->destinationMetadata($row);
+    $foreign['publicServices'][0]['submissionSchemas'][0]['schemaUri'] = 'urn:synthetic:foreign';
+    $blocked_result = $this->dispatcher($this->gateway([
+      $this->jsonResponse($token),
+      $this->jsonResponse($foreign),
+    ]))->dispatchLog($row['id']);
+    self::assertSame('integration.destination_contract_mismatch', $blocked_result->errorCode);
+    $blocked = $this->logs->load($row['id']);
+    self::assertSame('blocked', $blocked['status']);
+    self::assertTrue($this->planner->canResume($blocked));
+
+    $resumed = $this->planner->resume($application, $row['uuid'], 7);
+    self::assertSame('queued', $resumed['status']);
+
+    $key = JWKFactory::createRSAKey(4096, ['kid' => 'synthetic-key', 'alg' => 'RSA-OAEP-256']);
+    $public = $key->toPublic()->all();
+    $public['key_ops'] = ['wrapKey'];
+    $this->requests = [];
+    $result = $this->dispatcher($this->gateway([
+      $this->jsonResponse($token),
+      $this->jsonResponse($this->destinationMetadata($row)),
+      $this->jsonResponse($public),
+      $this->jsonResponse([
+        'submissionId' => 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+        'caseId' => 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+      ], 201),
+      $this->jsonResponse([]),
+      $this->jsonResponse(['events' => []]),
+    ]))->dispatchLog($row['id']);
+    $diagnosis = array_intersect_key($result->metadata, array_flip(['exceptionClass', 'exceptionAt']));
+    self::assertTrue($result->isAccepted(), $result->errorCode . ' ' . json_encode($diagnosis));
+    self::assertSame('accepted', $this->logs->load($row['id'])['status']);
+  }
+
+  /**
+   * The same block, resume and send with staff approval of the dispatch.
+   */
+  public function testDestinationContractBlockResumesAndSendsWithApproval(): void {
+    $this->testDestinationContractBlockResumesAndSends('approval');
+  }
+
+  /**
    * Human retry survives exhausted automatic attempts and deduplicates items.
    */
   public function testManualRetryBudgetIsIndependentAndQueueIsDeduplicated(): void {

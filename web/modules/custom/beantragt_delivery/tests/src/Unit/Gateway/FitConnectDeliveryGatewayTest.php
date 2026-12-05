@@ -488,6 +488,36 @@ final class FitConnectDeliveryGatewayTest extends UnitTestCase {
   }
 
   /**
+   * An unexpected exception is logged by class and location, never by message.
+   */
+  public function testUnexpectedExceptionIsLoggedWithoutItsMessage(): void {
+    $config = $this->createMock(ImmutableConfig::class);
+    $config->method('get')->with('fit_connect')->willReturn($this->completeConfig());
+    $factory = $this->createMock(ConfigFactoryInterface::class);
+    $factory->method('get')->with('beantragt_delivery.settings')->willReturn($config);
+    $manager = $this->createMock(EntityTypeManagerInterface::class);
+    $manager->method('getStorage')->willThrowException(new \RuntimeException('Erika Mustermann, Hauptstrasse 5'));
+    $logged = [];
+    $logger = $this->createMock(LoggerInterface::class);
+    $logger->expects($this->once())->method('error')->willReturnCallback(function (string $message, array $context) use (&$logged): void {
+      $logged = [$message, $context];
+    });
+    $http = new Client(['handler' => HandlerStack::create(new MockHandler([]))]);
+    $gateway = new FitConnectDeliveryGateway($factory, new FitConnectAccessTokenClient($http), new FitConnectSubmissionMetadataBuilder(), new FitConnectSubmissionApiClient($http), new FitConnectMetadataDocumentBuilder(), new FitConnectJweEncrypter(), $manager, $this->repository(), new ApplicationDataProtectionService($manager, $this->createMock(LoggerInterface::class)), logger: $logger);
+
+    $result = $gateway->deliver($this->envelope(), 8);
+
+    $this->assertSame('fit_connect.package_failed', $result->errorCode);
+    $this->assertSame(\RuntimeException::class, $result->metadata['exceptionClass']);
+    $this->assertMatchesRegularExpression('/^[A-Za-z]+\.php:\d+$/', $result->metadata['exceptionAt']);
+    $this->assertSame(\RuntimeException::class, $logged[1]['@class']);
+    $this->assertSame(8, $logged[1]['@log']);
+    $flat = json_encode([$logged, $result->metadata], JSON_THROW_ON_ERROR);
+    $this->assertStringNotContainsString('Erika', $flat);
+    $this->assertStringNotContainsString('Hauptstrasse', $flat);
+  }
+
+  /**
    * Mocks the scalar and target values used by attachment provenance.
    */
   private function field(array $values): FieldItemListInterface {

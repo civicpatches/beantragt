@@ -1,6 +1,28 @@
 #!/bin/sh
 set -e
 
+# PHP-FPM listens on TCP 9000 (default) or, with PHP_FPM_TRANSPORT=socket, on a
+# Unix socket in /run/php-fpm, a volume shared only with nginx. The pool file
+# docker/php-fpm-transport.conf reads PHP_FPM_LISTEN.
+case "${PHP_FPM_TRANSPORT:-tcp}" in
+  tcp)
+    export PHP_FPM_LISTEN="${PHP_FPM_LISTEN:-9000}"
+    ;;
+  socket)
+    if [ ! -d /run/php-fpm ] || [ ! -w /run/php-fpm ]; then
+      echo "ERROR: PHP_FPM_TRANSPORT=socket needs a writable /run/php-fpm volume." >&2
+      exit 1
+    fi
+    # PHP-FPM replaces a stale socket itself and refuses a live one, so a
+    # second container on the same volume can never remove the live socket.
+    export PHP_FPM_LISTEN=/run/php-fpm/php-fpm.sock
+    ;;
+  *)
+    echo "ERROR: PHP_FPM_TRANSPORT must be tcp or socket (got '${PHP_FPM_TRANSPORT}')." >&2
+    exit 1
+    ;;
+esac
+
 load_secret_environment() {
   [ -n "${BEANTRAGT_SECRET_ENV_NAMES:-}" ] || return 0
 

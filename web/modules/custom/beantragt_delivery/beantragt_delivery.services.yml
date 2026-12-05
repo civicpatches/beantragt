@@ -84,8 +84,8 @@ services:
       - '@beantragt_application.data_protection'
       - '@beantragt_delivery.fit_connect_case_repository'
       - '@beantragt_delivery.transfer_planner'
-
       - '@beantragt_delivery.transfer_attachment_selector'
+      - '@logger.channel.beantragt_delivery'
 
   beantragt_delivery.dispatcher:
     class: Drupal\beantragt_delivery\Service\DeliveryDispatcher

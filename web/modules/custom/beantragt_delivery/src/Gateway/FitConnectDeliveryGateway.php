@@ -25,6 +25,7 @@ use Drupal\beantragt_delivery\Service\FitConnectCaseRepository;
 use Drupal\beantragt_delivery\Service\TransferPlanner;
 use Drupal\beantragt_delivery\Service\TransferAttachmentSelector;
 use Drupal\beantragt_delivery\Exception\IntegrationException;
+use Psr\Log\LoggerInterface;
 
 /**
  * Encrypts and delivers applications to the FIT-Connect TEST Submission API.
@@ -47,6 +48,7 @@ final class FitConnectDeliveryGateway implements DeliveryGatewayInterface {
     private readonly ?FitConnectCaseRepository $caseRepository = NULL,
     private readonly ?TransferPlanner $transferPlanner = NULL,
     private readonly ?TransferAttachmentSelector $transferAttachments = NULL,
+    private readonly ?LoggerInterface $logger = NULL,
   ) {}
 
   /**
@@ -271,8 +273,19 @@ final class FitConnectDeliveryGateway implements DeliveryGatewayInterface {
     catch (FitConnectTransportException $e) {
       return DeliveryResult::failed($e->errorCode, $e->getMessage(), [...$metadata, 'statusCode' => $e->statusCode]);
     }
-    catch (\Throwable) {
-      return DeliveryResult::failed('fit_connect.package_failed', 'FIT-Connect could not prepare or persist the submission.', $metadata);
+    catch (\Throwable $e) {
+      // Class and code location only: the message can carry applicant data.
+      $at = basename($e->getFile()) . ':' . $e->getLine();
+      $this->logger?->error('FIT-Connect package failed for delivery @log: @class at @at', [
+        '@log' => $log_id,
+        '@class' => $e::class,
+        '@at' => $at,
+      ]);
+      return DeliveryResult::failed('fit_connect.package_failed', 'FIT-Connect could not prepare or persist the submission.', [
+        ...$metadata,
+        'exceptionClass' => $e::class,
+        'exceptionAt' => $at,
+      ]);
     }
   }
 

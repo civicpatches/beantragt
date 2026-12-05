@@ -2,6 +2,14 @@
 
 Changes of the open edition. Earlier releases were not published.
 
+## 0.12.1 (2026-12-05)
+
+### Bug Fixes
+
+* **delivery:** log the class and location of unexpected FIT-Connect package failures
+* **deploy:** drain socket workers, keep the rehearsal on TCP and refuse images without socket support
+* **deps:** update web-token/jwt-library to 4.2.10 for three JWE advisories
+
 ## 0.12.0 (2026-12-04)
 
 ### Features

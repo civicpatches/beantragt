@@ -107,6 +107,11 @@ RUN { \
 RUN test ! -e private \
     && test ! -e web/sites/default/files \
     && adduser -D -u 1000 app \
+    && addgroup -g 29000 php-fpm \
+    && addgroup app php-fpm \
+    && mkdir -p /run/php-fpm \
+    && chown app:php-fpm /run/php-fpm \
+    && chmod 2770 /run/php-fpm \
     && mkdir -p web/sites/default/files config/sync /app/data/private /tmp/drupal \
     && touch web/sites/default/services.yml \
     && chown app:app web/sites/default/services.yml config/sync \
@@ -144,10 +149,17 @@ RUN set -eux; \
         "* * * * * cd /app/data && { [ ! -d web/modules/custom/beantragt_bulk ] || /app/data/vendor/bin/drush beantragt:bulk:work --queue=unpack --time-limit=55 2>&1 | tee -a /proc/1/fd/1; }" \
         > /etc/crontab
 
+# PHP-FPM listens on TCP 9000 by default. PHP_FPM_TRANSPORT=socket switches to
+# a Unix socket in /run/php-fpm (see docker/php-fpm-transport.conf).
+COPY docker/php-fpm-transport.conf /usr/local/etc/php-fpm.d/zzz-transport.conf
+ENV PHP_FPM_TRANSPORT=tcp \
+    PHP_FPM_LISTEN=9000
+LABEL ai.beantragt.php-fpm.transports="tcp socket"
+
 EXPOSE 9000
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=1m --retries=3 \
-    CMD php-fpm -t && kill -0 1 || exit 1
+    CMD [ "${PHP_FPM_TRANSPORT:-tcp}" != socket ] || [ -S /run/php-fpm/php-fpm.sock ] || exit 1; php-fpm -t && kill -0 1 || exit 1
 
 USER app
 
