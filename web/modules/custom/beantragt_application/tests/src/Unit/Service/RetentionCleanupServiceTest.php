@@ -12,6 +12,7 @@ use Drupal\Core\Entity\EntityInterface;
 use Drupal\Core\Entity\EntityStorageInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Entity\FieldableEntityInterface;
+use Drupal\Core\Entity\Query\ConditionInterface;
 use Drupal\Core\Entity\Query\QueryInterface;
 use Drupal\Core\Field\FieldItemListInterface;
 use Drupal\Core\Lock\LockBackendInterface;
@@ -148,17 +149,24 @@ final class RetentionCleanupServiceTest extends UnitTestCase {
   /**
    * Expired upload cleanup includes application-bound comment reservations.
    */
-  public function testExpiredAttachmentCleanupSelectsCleanUploadedReservations(): void {
+  public function testExpiredAttachmentCleanupSelectsCleanAndUnboundQuarantinedReservations(): void {
     $conditions = [];
     $query = $this->createMock(QueryInterface::class);
     $query->method('accessCheck')->with(FALSE)->willReturnSelf();
     $query->method('condition')->willReturnCallback(
-      static function (string $field, mixed $value = NULL, ?string $operator = NULL) use (&$conditions, $query): QueryInterface {
+      static function (string|ConditionInterface $field, mixed $value = NULL, ?string $operator = NULL) use (&$conditions, $query): QueryInterface {
         $conditions[] = [$field, $value, $operator];
         return $query;
       },
     );
     $query->expects($this->never())->method('notExists');
+    $quarantine = $this->createMock(ConditionInterface::class);
+    $quarantine->expects($this->once())->method('condition')->with('field_scan_status', 'quarantined')->willReturnSelf();
+    $quarantine->expects($this->once())->method('notExists')->with('field_application')->willReturnSelf();
+    $query->method('andConditionGroup')->willReturn($quarantine);
+    $eligible = $this->createMock(ConditionInterface::class);
+    $eligible->expects($this->exactly(2))->method('condition')->willReturnSelf();
+    $query->method('orConditionGroup')->willReturn($eligible);
     $query->method('range')->with(0, 100)->willReturnSelf();
     $query->method('execute')->willReturn([]);
 
@@ -185,7 +193,7 @@ final class RetentionCleanupServiceTest extends UnitTestCase {
 
     $this->assertContains(['field_upload_status', 'uploaded', NULL], $conditions);
     $this->assertContains(['field_claim_expires', 1781678735, '<'], $conditions);
-    $this->assertContains(['field_scan_status', 'clean', NULL], $conditions);
+    $this->assertContains([$eligible, NULL, NULL], $conditions);
   }
 
   /**
@@ -637,12 +645,17 @@ final class RetentionCleanupServiceTest extends UnitTestCase {
     $query = $this->createMock(QueryInterface::class);
     $query->method('accessCheck')->with(FALSE)->willReturnSelf();
     $query->method('condition')
-      ->willReturnCallback(static function (string $field, mixed $value = NULL, ?string $operator = NULL) use (&$conditions, $query): QueryInterface {
+      ->willReturnCallback(static function (string|ConditionInterface $field, mixed $value = NULL, ?string $operator = NULL) use (&$conditions, $query): QueryInterface {
         if ($conditions !== NULL) {
           $conditions[] = [$field, $value, $operator];
         }
         return $query;
       });
+    $group = $this->createMock(ConditionInterface::class);
+    $group->method('condition')->willReturnSelf();
+    $group->method('notExists')->willReturnSelf();
+    $query->method('andConditionGroup')->willReturn($group);
+    $query->method('orConditionGroup')->willReturn($group);
     $query->method('notExists')
       ->willReturnCallback(static function (string $field) use (&$notExists, $query): QueryInterface {
         if ($notExists !== NULL) {

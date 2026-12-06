@@ -19,6 +19,7 @@ final class AttachmentScanResult {
     private readonly string $status,
     private readonly string $message = '',
     private readonly bool $verifiedClean = FALSE,
+    private readonly bool $scannerUnavailable = FALSE,
   ) {}
 
   /**
@@ -47,6 +48,13 @@ final class AttachmentScanResult {
    */
   public function isQuarantined(): bool {
     return $this->status === self::STATUS_QUARANTINED;
+  }
+
+  /**
+   * Distinguishes scanner failure from a positive quarantine verdict.
+   */
+  public function isScannerUnavailable(): bool {
+    return $this->scannerUnavailable;
   }
 
 }

@@ -13,6 +13,7 @@ use Drupal\Core\Database\Transaction;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Language\LanguageManagerInterface;
 use Drupal\Core\Mail\MailManagerInterface;
+use Drupal\Core\Session\AccountInterface;
 use Drupal\Core\Session\AccountProxyInterface;
 use Drupal\Core\Session\AnonymousUserSession;
 use Drupal\Core\Session\SessionManagerInterface;
@@ -210,19 +211,14 @@ class OtpService {
     $code_lifetime = $config->get('code_lifetime') ?? 600;
 
     if (!$this->shouldIssueCode($email)) {
-      $this->logger->notice('Passwordless code request suppressed for identity @identity because auto-registration is disabled.', [
+      $this->logger->notice('Passwordless code request suppressed for identity @identity.', [
         '@identity' => $this->emailLogIdentifier($email),
       ]);
       // Dummy bcrypt to equalize timing against the legitimate path that
       // calls password_hash() below. Prevents email enumeration via
       // response time differences.
       password_verify('000000', self::DUMMY_HASH);
-      return [
-        'success' => TRUE,
-        'message' => 'Verification code sent to your email',
-        'expiresIn' => $code_lifetime,
-        'codeLength' => $this->getCodeLength(),
-      ];
+      return $this->codeRequestAcknowledgement((int) $code_lifetime);
     }
 
     $code = $this->generateCode();
@@ -263,21 +259,20 @@ class OtpService {
       ];
     }
 
-    // Send the plaintext code via email (user needs to read it).
-    $sent = $this->sendCode($email, $code, $code_lifetime, $langcode, $jurisdiction_slug);
+    // Keep transport outcomes internal while the request is acknowledged.
+    $this->sendCode($email, $code, $code_lifetime, $langcode, $jurisdiction_slug);
+    return $this->codeRequestAcknowledgement((int) $code_lifetime);
+  }
 
-    if ($sent) {
-      return [
-        'success' => TRUE,
-        'message' => 'Verification code sent to your email',
-        'expiresIn' => $code_lifetime,
-        'codeLength' => $this->getCodeLength(),
-      ];
-    }
-
+  /**
+   * Returns the same acknowledgement for delivered and suppressed requests.
+   */
+  private function codeRequestAcknowledgement(int $code_lifetime): array {
     return [
-      'success' => FALSE,
-      'error' => 'Failed to send verification email',
+      'success' => TRUE,
+      'message' => 'Verification code sent to your email',
+      'expiresIn' => $code_lifetime,
+      'codeLength' => $this->getCodeLength(),
     ];
   }
 
@@ -286,9 +281,7 @@ class OtpService {
    */
   private function shouldIssueCode(string $email): bool {
     $config = $this->configFactory->get('beantragt_passwordless.settings');
-    $users = $this->entityTypeManager
-      ->getStorage('user')
-      ->loadByProperties(['mail' => $email]);
+    $users = $this->loadUsersByEmail($email);
     if (!empty($users)) {
       return $this->hasActiveUser($users);
     }
@@ -297,17 +290,36 @@ class OtpService {
   }
 
   /**
-   * Returns TRUE when at least one loaded user account is active.
+   * Loads user accounts with the given email address.
+   *
+   * @return \Drupal\user\Entity\User[]
+   *   Matching accounts.
+   */
+  protected function loadUsersByEmail(string $email): array {
+    return $this->entityTypeManager->getStorage('user')
+      ->loadByProperties(['mail' => strtolower($email)]);
+  }
+
+  /**
+   * Returns TRUE for service and agent accounts excluded from mail login.
+   */
+  public static function isNonInteractiveAccount(AccountInterface $account): bool {
+    return BeantragtRoles::isServiceAccount($account)
+      || in_array('bulk_agent', $account->getRoles(), TRUE);
+  }
+
+  /**
+   * Returns TRUE when at least one account is eligible for mail login.
    *
    * @param array<mixed> $users
    *   Loaded user entities.
    *
    * @return bool
-   *   TRUE when an active account was found.
+   *   TRUE when an eligible account was found.
    */
   private function hasActiveUser(array $users): bool {
     foreach ($users as $user) {
-      if ($user instanceof UserInterface && $user->isActive()) {
+      if ($user instanceof UserInterface && $user->isActive() && !self::isNonInteractiveAccount($user)) {
         return TRUE;
       }
     }
@@ -431,7 +443,7 @@ class OtpService {
       $failed_transaction->rollBack();
       return [
         'success' => FALSE,
-        'error' => 'Failed to authenticate user',
+        'error' => 'Invalid verification code',
       ];
     }
     catch (\Throwable $e) {
@@ -494,13 +506,14 @@ class OtpService {
    *   The user entity or NULL on failure.
    */
   protected function authenticateUser(string $email, bool $finalize_login = TRUE): ?User {
-    $users = $this->entityTypeManager
-      ->getStorage('user')
-      ->loadByProperties(['mail' => $email]);
+    $users = $this->loadUsersByEmail($email);
 
     if (!empty($users)) {
       /** @var \Drupal\user\Entity\User $user */
       $user = reset($users);
+      if (self::isNonInteractiveAccount($user)) {
+        return NULL;
+      }
       if (!$user->isActive()) {
         $this->logger->notice('Login attempt for blocked user @uid.', [
           '@uid' => $user->id(),
@@ -669,6 +682,7 @@ class OtpService {
       'expires_in' => (int) ($code_lifetime / 60),
       'platform_name' => $this->configFactory->get('system.site')->get('name') ?: 'beantragt.ai',
       'jurisdiction_slug' => $jurisdiction_slug,
+      '_error_message' => FALSE,
     ];
 
     try {
@@ -682,9 +696,12 @@ class OtpService {
         TRUE
       );
 
-      return $result['result'] ?? FALSE;
+      if (($result['result'] ?? NULL) === FALSE) {
+        $this->logger->error('OTP email delivery failed.');
+      }
+      return ($result['result'] ?? NULL) === TRUE;
     }
-    catch (\Exception $e) {
+    catch (\Throwable $e) {
       $this->logger->error('Failed to send OTP email: @class', [
         '@class' => $e::class,
       ]);

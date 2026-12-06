@@ -3,6 +3,8 @@ type: module
 description: 'Authenticated storage for private case payloads.'
 core_version_requirement: ^11
 package: Beantragt
+# Set up strict mode before dependent modules create their entity tables.
+container_rebuild_required: true
 dependencies:
   - drupal:file
   - beantragt_schema:beantragt_schema

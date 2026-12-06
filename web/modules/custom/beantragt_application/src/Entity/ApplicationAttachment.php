@@ -127,6 +127,11 @@ class ApplicationAttachment extends ContentEntityBase implements ApplicationAtta
       ->setDescription(t('One-time token hash used to bind this upload to an application.'))
       ->setSetting('max_length', 64);
 
+    $fields['field_upload_sender_hash'] = BaseFieldDefinition::create('string')
+      ->setLabel(t('Internal upload sender hash'))
+      ->setSetting('max_length', 64)
+      ->setInternal(TRUE);
+
     $fields['field_claim_expires'] = BaseFieldDefinition::create('timestamp')
       ->setLabel(t('Claim token expires'))
       ->setDescription(t('Unix timestamp when the upload claim token expires.'));

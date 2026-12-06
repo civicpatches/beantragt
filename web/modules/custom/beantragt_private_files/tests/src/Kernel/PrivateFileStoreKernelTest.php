@@ -16,6 +16,7 @@ use Drupal\beantragt_private_files\PrivateFileException;
 use Drupal\Core\Entity\EntityStorageException;
 use Drupal\Core\Entity\EntityStorageInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
+use Drupal\Core\Extension\Requirement\RequirementSeverity;
 use Drupal\Core\File\FileExists;
 use Drupal\file\Entity\File;
 use Drupal\file\FileInterface;
@@ -386,18 +387,28 @@ final class PrivateFileStoreKernelTest extends KernelTestBase {
   }
 
   /**
-   * Initializes a fresh site's strict flag and preserves it on reinstallation.
+   * Runtime requirements return Drupal severity enums.
    */
-  public function testInstallTransition(): void {
-    $state = $this->container->get('state');
+  public function testRuntimeRequirementSeverities(): void {
     $this->container->get('module_handler')->loadInclude('beantragt_private_files', 'install');
-    beantragt_private_files_install();
-    self::assertFalse($state->get(PrivateFileStore::LEGACY_STATE));
-    self::assertTrue($state->get('beantragt_private_files.fresh_pending'));
-    $state->delete('beantragt_private_files.fresh_pending');
-    beantragt_private_files_install();
-    self::assertFalse($state->get(PrivateFileStore::LEGACY_STATE));
-    self::assertNull($state->get('beantragt_private_files.fresh_pending'));
+    $state = $this->container->get('state');
+    $state->set(PrivateFileStore::LEGACY_STATE, TRUE);
+    $state->set(PrivateFileStore::KEY_CHECK_STATE, 'invalid');
+
+    $requirements = beantragt_private_files_requirements('runtime');
+    self::assertSame(RequirementSeverity::Error, $requirements['beantragt_private_files_key']['severity']);
+    self::assertSame(RequirementSeverity::Warning, $requirements['beantragt_private_files_transition']['severity']);
+    self::assertSame(RequirementSeverity::Warning, $requirements['beantragt_private_files_verification']['severity']);
+
+    $state->set(Migration::RESULT_STATE, [
+      'ok' => TRUE,
+      'complete' => TRUE,
+      'mode' => 'check',
+      'timestamp' => $this->container->get('datetime.time')->getRequestTime(),
+      'counts' => [],
+    ]);
+    $requirements = beantragt_private_files_requirements('runtime');
+    self::assertSame(RequirementSeverity::OK, $requirements['beantragt_private_files_verification']['severity']);
   }
 
   /**

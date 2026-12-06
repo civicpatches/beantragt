@@ -14,6 +14,7 @@ use Drupal\beantragt_schema\Entity\FormSchemaInterface;
 use Drupal\beantragt_schema\Service\PublicFieldContract;
 use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Core\Config\ConfigFactoryInterface;
+use Drupal\Core\Database\Connection;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Entity\RevisionableStorageInterface;
 use Drupal\Core\Entity\RevisionLogInterface;
@@ -28,7 +29,7 @@ use Symfony\Component\HttpFoundation\Response;
 final class PublicApplicationAttachmentClaimService {
 
   private const MAX_ATTACHMENTS = 20;
-  private const DEFAULT_MAX_ATTACHMENT_BYTES_PER_APPLICATION = 52428800;
+  public const DEFAULT_MAX_ATTACHMENT_BYTES_PER_APPLICATION = 52428800;
   private const UUID_PATTERN = '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i';
   private const CLAIM_TOKEN_PATTERN = '/^[A-Za-z0-9_-]{32,96}$/';
 
@@ -45,6 +46,7 @@ final class PublicApplicationAttachmentClaimService {
     private readonly ConfigFactoryInterface $configFactory,
     private readonly TimeInterface $time,
     private readonly LockBackendInterface $lock,
+    private readonly Connection $database,
     private readonly ?AttachmentStorageQuota $attachmentStorageQuota = NULL,
     private readonly ?PrivateFileStore $privateFiles = NULL,
   ) {
@@ -306,10 +308,16 @@ final class PublicApplicationAttachmentClaimService {
    *   Newly created application entity.
    * @param bool $original_submission
    *   TRUE only at the original public submission call site after first save.
+   *
+   * @return bool
+   *   FALSE if a claim was lost. The caller must roll back the transaction.
    */
-  public function claim(array $attachments, ApplicationInterface $application, bool $original_submission = FALSE): void {
+  public function claim(array $attachments, ApplicationInterface $application, bool $original_submission = FALSE): bool {
     if ($attachments === []) {
-      return;
+      return TRUE;
+    }
+    if (!$this->database->inTransaction()) {
+      throw new \LogicException('Attachment claims require a database transaction.');
     }
     $submission_revision = 0;
     if ($original_submission && $application->getCreatedTime() >= $this->time->getRequestTime()) {
@@ -317,11 +325,24 @@ final class PublicApplicationAttachmentClaimService {
     }
     $file_storage = $this->entityTypeManager->getStorage('file');
     foreach ($attachments as $attachment) {
+      // The write takes a row lock until the caller's transaction ends, even
+      // if the advisory lock expired after the claim was validated.
+      $bound = $this->database->update('application_attachment')
+        ->fields(['field_upload_status' => 'claimed'])
+        ->condition('id', (int) $attachment->id())
+        ->condition('field_upload_status', 'uploaded')
+        ->isNull('field_application')
+        ->execute();
+      if ($bound !== 1) {
+        return FALSE;
+      }
+
       $attachment->set('field_application', ['target_id' => (int) $application->id()]);
       $attachment->set('field_upload_status', 'claimed');
       $attachment->set('field_submission_revision_id', $submission_revision ?: NULL);
       $attachment->set('field_claim_token_hash', NULL);
       $attachment->set('field_claim_expires', NULL);
+      $attachment->set('field_upload_sender_hash', NULL);
       $attachment->setOwnerId((int) $application->getOwnerId());
 
       if (!$attachment->get('field_file')->isEmpty()) {
@@ -334,6 +355,7 @@ final class PublicApplicationAttachmentClaimService {
       }
       $attachment->save();
     }
+    return TRUE;
   }
 
   /**

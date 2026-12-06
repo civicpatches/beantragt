@@ -2,6 +2,12 @@
 
 Changes of the open edition. Earlier releases were not published.
 
+## 0.13.1 (2026-12-06)
+
+### Bug Fixes
+
+* **security:** keep machine accounts out of mail login and bound open uploads, quarantine cleanup and claims
+
 ## 0.13.0 (2026-12-05)
 
 ### Features

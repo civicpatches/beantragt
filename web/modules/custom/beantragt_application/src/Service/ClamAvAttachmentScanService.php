@@ -40,10 +40,7 @@ final class ClamAvAttachmentScanService implements AttachmentScanServiceInterfac
 
     $socket = $this->openSocket();
     if (!is_resource($socket)) {
-      return new AttachmentScanResult(
-        AttachmentScanResult::STATUS_QUARANTINED,
-        self::UNAVAILABLE_MESSAGE,
-      );
+      return $this->unavailableResult();
     }
 
     try {
@@ -114,9 +111,17 @@ final class ClamAvAttachmentScanService implements AttachmentScanServiceInterfac
       );
     }
 
+    return $this->unavailableResult();
+  }
+
+  /**
+   * Creates the fail-closed verdict for an unavailable scanner.
+   */
+  private function unavailableResult(): AttachmentScanResult {
     return new AttachmentScanResult(
       AttachmentScanResult::STATUS_QUARANTINED,
       self::UNAVAILABLE_MESSAGE,
+      scannerUnavailable: TRUE,
     );
   }
 

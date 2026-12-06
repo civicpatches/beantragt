@@ -119,7 +119,7 @@ final class PublicApplicationApiController extends ControllerBase {
     $this->applicantProfileSwitch = $applicant_profile_switch ?? new ApplicantProfileSwitch();
     $this->submissionValidator = $submission_validator ?? new PublicApplicationSubmissionValidator();
     $this->idempotencyService = $idempotency_service ?? new PublicApplicationIdempotencyService($idempotencyStore, $lock, $time);
-    $this->attachmentClaims = $attachment_claims ?? new PublicApplicationAttachmentClaimService($entity_type_manager, $config_factory, $time, $lock, $attachmentStorageQuota);
+    $this->attachmentClaims = $attachment_claims ?? new PublicApplicationAttachmentClaimService($entity_type_manager, $config_factory, $time, $lock, $database, $attachmentStorageQuota);
     $this->emailConfirmationTokens = $email_confirmation_tokens ?? new EmailConfirmationTokenService(
       $entity_type_manager,
       $database,
@@ -411,7 +411,11 @@ final class PublicApplicationApiController extends ControllerBase {
         }
         $application->setSubmitStatusUrl($this->publicStatusFrontendUrl($form, $context, $status_token));
         $application->save();
-        $this->attachmentClaims->claim($this->attachmentClaims->visibleEntities($attachment_validation['entities'], $sanitized_data), $application, TRUE);
+        $visible_attachments = $this->attachmentClaims->visibleEntities($attachment_validation['entities'], $sanitized_data);
+        if (!$this->attachmentClaims->claim($visible_attachments, $application, TRUE)) {
+          $this->rollBack($transaction);
+          return $this->errorResponse('attachment.claim_in_progress', 'Attachment claim is already in progress.', Response::HTTP_CONFLICT);
+        }
         $reference_number = $application->getReferenceNumber();
         if ($reference_number === NULL || trim($reference_number) === '') {
           throw new EntityStorageException('Application reference number was not generated.');

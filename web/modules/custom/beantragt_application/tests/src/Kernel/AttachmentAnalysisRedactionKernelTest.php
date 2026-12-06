@@ -446,7 +446,9 @@ final class AttachmentAnalysisRedactionKernelTest extends GroupKernelTestBase {
     $this->assertNull($claims['error']);
     $this->assertCount(1, $claims['entities']);
     $application = $this->application($claims['byField']);
-    $this->claims()->claim($claims['entities'], $application, TRUE);
+    $transaction = $this->container->get('database')->startTransaction();
+    self::assertTrue($this->claims()->claim($claims['entities'], $application, TRUE));
+    $transaction->commitOrRelease();
     return $application;
   }
 

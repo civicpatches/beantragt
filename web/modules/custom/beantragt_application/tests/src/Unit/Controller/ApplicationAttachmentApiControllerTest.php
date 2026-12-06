@@ -41,6 +41,7 @@ use Drupal\Core\Queue\QueueFactory;
 use Drupal\Core\Queue\QueueInterface;
 use Drupal\Core\Routing\UrlGeneratorInterface;
 use Drupal\Core\Session\AccountInterface;
+use Drupal\Core\Site\Settings;
 use Drupal\file\FileInterface;
 use Drupal\beantragt_private_files\PrivateFileException;
 use Drupal\beantragt_private_files\PrivateFileStore;
@@ -161,6 +162,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
    */
   protected function setUp(): void {
     parent::setUp();
+    new Settings(['hash_salt' => 'attachment-upload-unit-test']);
 
     $this->originalKey = getenv('BEANTRAGT_APPLICATION_DATA_ENCRYPTION_KEY');
     putenv('BEANTRAGT_APPLICATION_DATA_ENCRYPTION_KEY=' . str_repeat('k', 32));
@@ -242,6 +244,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
     $this->restoreEnv('NUXT_DRUPAL_SERVICE_USER', $this->originalServiceUser);
     $this->restoreEnv('NUXT_DRUPAL_SERVICE_PASSWORD', $this->originalServicePassword);
     date_default_timezone_set($this->originalTimezone);
+    new Settings([]);
     parent::tearDown();
   }
 
@@ -269,7 +272,6 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
     $this->userStorage->method('loadByProperties')
       ->with(['name' => 'nuxt_service'])
       ->willReturn([$service_user]);
-    $this->mockPendingUploadBytes(0);
 
     $file = $this->createMock(FileInterface::class);
     $file->expects($this->once())->method('setTemporary');
@@ -360,7 +362,6 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
     $this->userStorage->method('loadByProperties')
       ->with(['name' => 'nuxt_service'])
       ->willReturn([$service_user]);
-    $this->mockPendingUploadBytes(0);
 
     $file = $this->createMock(FileInterface::class);
     $file->method('id')->willReturn(321);
@@ -883,7 +884,6 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
     $this->userStorage->method('loadByProperties')
       ->with(['name' => 'nuxt_service'])
       ->willReturn([$service_user]);
-    $this->mockPendingUploadBytes(0);
 
     $file = $this->createMock(FileInterface::class);
     $file->method('id')->willReturn(321);
@@ -945,7 +945,6 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
     $this->userStorage->method('loadByProperties')
       ->with(['name' => 'nuxt_service'])
       ->willReturn([$service_user]);
-    $this->mockPendingUploadBytes(0);
 
     $file = $this->createMock(FileInterface::class);
     $file->method('id')->willReturn(321);
@@ -989,7 +988,6 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
     $this->userStorage->method('loadByProperties')
       ->with(['name' => 'nuxt_service'])
       ->willReturn([$service_user]);
-    $this->mockPendingUploadBytes(0);
 
     $file = $this->createMock(FileInterface::class);
     $file->expects($this->once())->method('setTemporary');
@@ -1070,25 +1068,124 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
   }
 
   /**
-   * Open pre-submit uploads are capped before writing another temporary file.
+   * A full pending upload for one applicant leaves the field open to others.
    */
-  public function testUploadAttachmentRejectsPendingAggregateQuota(): void {
+  public function testSecondApplicantCanUploadToTheSameField(): void {
+    $this->formStorage->method('loadByProperties')->willReturn([$this->mockForm($this->schemaJson())]);
+    $this->userStorage->method('loadByProperties')->with(['name' => 'nuxt_service'])
+      ->willReturn([$this->mockAccount(11, ['authenticated', 'service_account'])]);
+    $this->database->method('startTransaction')->willReturnCallback(fn(): Transaction => $this->transaction());
+
+    $file = $this->createMock(FileInterface::class);
+    $file->method('getFilename')->willReturn('scan.png');
+    $this->privateFiles->expects($this->exactly(2))->method('write')->willReturn($file);
+    $first = $this->createMock(ApplicationAttachmentInterface::class);
+    $first->method('uuid')->willReturn('9cf1ce03-5c64-4098-8b1c-a8322a62e073');
+    $second = $this->createMock(ApplicationAttachmentInterface::class);
+    $second->method('uuid')->willReturn('8cf1ce03-5c64-4098-8b1c-a8322a62e073');
+    $this->attachmentStorage->expects($this->exactly(2))->method('create')
+      ->with($this->callback(static fn(array $values): bool => $values['field_size'] === 68))
+      ->willReturnOnConsecutiveCalls($first, $second);
+    $this->attachmentStorage->expects($this->never())->method('getQuery');
+
+    $controller = new ApplicationAttachmentApiController(
+      $this->entityTypeManager, $this->flood, $this->logger,
+      $this->privateFiles, $this->time, new AttachmentScanService(),
+      $this->database, $this->lock, $this->configFactory(68),
+    );
+    $first_request = $this->uploadRequest($this->pngFile());
+    $second_request = $this->uploadRequest($this->pngFile());
+    $second_request->server->set('REMOTE_ADDR', '198.51.100.23');
+    $first_response = $controller->uploadAttachment($first_request);
+    $second_response = $controller->uploadAttachment($second_request);
+    $this->assertSame(Response::HTTP_CREATED, $first_response->getStatusCode());
+    $this->assertSame(Response::HTTP_CREATED, $second_response->getStatusCode());
+    $first_payload = json_decode((string) $first_response->getContent(), TRUE, flags: JSON_THROW_ON_ERROR);
+    $second_payload = json_decode((string) $second_response->getContent(), TRUE, flags: JSON_THROW_ON_ERROR);
+    $this->assertNotSame($first_payload['data']['id'], $second_payload['data']['id']);
+    $this->assertNotSame($first_payload['data']['claimToken'], $second_payload['data']['claimToken']);
+  }
+
+  /**
+   * The pending-byte check uses the trusted sender even across fields.
+   */
+  public function testUploadRejectsPendingBytesForFloodSenderUnderTenantLock(): void {
     $form = $this->mockForm($this->schemaJson());
+    $jurisdiction = $this->mockGroup('jur', 3);
     $this->formStorage->method('loadByProperties')->willReturn([$form]);
-    $service_user = $this->mockAccount(11, ['authenticated', 'service_account']);
-    $this->userStorage->method('loadByProperties')
-      ->with(['name' => 'nuxt_service'])
-      ->willReturn([$service_user]);
-    $this->mockPendingUploadBytes(52428790);
+    $this->userStorage->method('loadByProperties')->with(['name' => 'nuxt_service'])
+      ->willReturn([$this->mockAccount(11, ['authenticated', 'service_account'])]);
+    $this->database->expects($this->never())->method('startTransaction');
     $this->privateFiles->expects($this->never())->method('write');
     $this->attachmentStorage->expects($this->never())->method('create');
 
-    $response = $this->controller->uploadAttachment($this->uploadRequest($this->pngFile()));
-    $payload = json_decode((string) $response->getContent(), TRUE, 512, JSON_THROW_ON_ERROR);
+    $locked = FALSE;
+    $lock = $this->createMock(LockBackendInterface::class);
+    $lock->expects($this->once())->method('acquire')->with('beantragt_application.attachment_storage_quota.3', 30.0)
+      ->willReturnCallback(static function () use (&$locked): bool {
+        $locked = TRUE;
+        return TRUE;
+      });
+    $lock->expects($this->once())->method('release')->with('beantragt_application.attachment_storage_quota.3');
+    $sender = 'proxy:' . str_repeat('a', 32);
+    $this->flood->expects($this->exactly(2))->method('register')
+      ->willReturnCallback(static function (string $name, int $window, string $identifier) use ($sender): void {
+        if ($name === 'beantragt_application.attachment_upload') {
+          self::assertSame($sender, $identifier);
+        }
+      });
+    $quota = $this->createMock(AttachmentStorageQuota::class);
+    $quota->method('jurisdictionForForm')->with($form)->willReturn($jurisdiction);
+    $quota->expects($this->once())->method('pendingUploadBytesForJurisdiction')
+      ->with($jurisdiction, hash_hmac('sha256', 'attachment-upload:' . $sender, Settings::getHashSalt()))
+      ->willReturnCallback(static function () use (&$locked): int {
+        self::assertTrue($locked);
+        return 40;
+      });
+    $controller = new ApplicationAttachmentApiController(
+      $this->entityTypeManager, $this->flood, $this->logger,
+      $this->privateFiles, $this->time, new AttachmentScanService(), $this->database,
+      $lock, $this->configFactory(200, 100), $quota,
+    );
+    $request = $this->uploadRequest($this->pngFile(), trusted_proxy: TRUE);
+    $request->headers->set('X-Beantragt-Rate-Limit-Identifier', str_repeat('a', 32));
 
+    $response = $controller->uploadAttachment($request);
+    $payload = json_decode((string) $response->getContent(), TRUE, flags: JSON_THROW_ON_ERROR);
     $this->assertSame(Response::HTTP_REQUEST_ENTITY_TOO_LARGE, $response->getStatusCode());
-    $this->assertSame('attachment.total_size_exceeded', $payload['error']['code']);
-    $this->assertSame(52428800, $payload['error']['details']['limit']);
+    $this->assertSame('attachment.pending_upload_quota_exceeded', $payload['error']['code']);
+  }
+
+  /**
+   * Scanner unavailability stops the write and releases the quota lock.
+   */
+  public function testUnavailableScannerLeavesNoUpload(): void {
+    $form = $this->mockForm($this->schemaJson());
+    $this->formStorage->method('loadByProperties')->willReturn([$form]);
+    $this->userStorage->method('loadByProperties')->with(['name' => 'nuxt_service'])
+      ->willReturn([$this->mockAccount(11, ['authenticated', 'service_account'])]);
+    $this->database->expects($this->never())->method('startTransaction');
+    $this->privateFiles->expects($this->never())->method('write');
+    $this->attachmentStorage->expects($this->never())->method('create');
+
+    $quota = $this->createMock(AttachmentStorageQuota::class);
+    $quota->method('jurisdictionForForm')->with($form)->willReturn($this->mockGroup('jur', 3));
+    $this->lock->expects($this->once())->method('release')->with('beantragt_application.attachment_storage_quota.3');
+    $scanner = $this->createMock(AttachmentScanServiceInterface::class);
+    $scanner->expects($this->once())->method('scan')->willReturn(new AttachmentScanResult(
+      AttachmentScanResult::STATUS_QUARANTINED,
+      scannerUnavailable: TRUE,
+    ));
+    $controller = new ApplicationAttachmentApiController(
+      $this->entityTypeManager, $this->flood, $this->logger,
+      $this->privateFiles, $this->time, $scanner, $this->database,
+      $this->lock, $this->configFactory(), $quota,
+    );
+
+    $response = $controller->uploadAttachment($this->uploadRequest($this->pngFile()));
+    $payload = json_decode((string) $response->getContent(), TRUE, flags: JSON_THROW_ON_ERROR);
+    $this->assertSame(Response::HTTP_INTERNAL_SERVER_ERROR, $response->getStatusCode());
+    $this->assertSame('attachment.save_failed', $payload['error']['code']);
   }
 
   /**
@@ -1101,7 +1198,6 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
     $this->userStorage->method('loadByProperties')
       ->with(['name' => 'nuxt_service'])
       ->willReturn([$service_user]);
-    $this->mockPendingUploadBytes(0);
 
     $quota = $this->createMock(AttachmentStorageQuota::class);
     $quota->method('jurisdictionForForm')->with($form)->willReturn($this->mockGroup('jur', 3));
@@ -3360,7 +3456,6 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
     $this->formStorage->method('loadByProperties')->willReturn([$form]);
     $service_user = $this->mockAccount(11, ['authenticated', 'service_account']);
     $this->userStorage->method('loadByProperties')->willReturn([$service_user]);
-    $this->mockPendingUploadBytes(0);
     $file = $this->createMock(FileInterface::class);
     $file->method('id')->willReturn(321);
     $file->method('getFilename')->willReturn('scan.png');
@@ -3613,11 +3708,12 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
   /**
    * Builds config factory mock with attachment quota defaults.
    */
-  private function configFactory(int|string|null $attachment_max_total_bytes = 52428800): ConfigFactoryInterface {
+  private function configFactory(int|string|null $attachment_max_total_bytes = 52428800, ?int $pending_bytes = NULL): ConfigFactoryInterface {
     $application_config = $this->createMock(ImmutableConfig::class);
     $application_config->method('get')->willReturnCallback(
       static fn(string $key): mixed => match ($key) {
         'attachment_max_total_bytes_per_application' => $attachment_max_total_bytes,
+        'attachment_max_pending_bytes_per_sender' => $pending_bytes,
         default => NULL,
       },
     );
@@ -3627,33 +3723,6 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
       ->with('beantragt_application.settings')
       ->willReturn($application_config);
     return $factory;
-  }
-
-  /**
-   * Mocks the open pre-submit byte sum for the current upload target.
-   */
-  private function mockPendingUploadBytes(int $bytes): void {
-    $ids = $bytes > 0 ? [91] : [];
-
-    $query = $this->createMock(QueryInterface::class);
-    $query->method('accessCheck')->with(FALSE)->willReturnSelf();
-    $query->method('condition')->willReturnSelf();
-    $query->method('execute')->willReturn($ids);
-
-    $this->attachmentStorage->method('getQuery')->willReturn($query);
-
-    if ($bytes <= 0) {
-      $this->attachmentStorage->method('loadMultiple')->with([])->willReturn([]);
-      return;
-    }
-
-    $attachment = $this->createMock(ApplicationAttachmentInterface::class);
-    $attachment->method('get')->willReturnCallback(fn(string $field): FieldItemListInterface => match ($field) {
-      'field_application' => $this->emptyField(),
-      'field_size' => $this->fieldValue($bytes),
-      default => $this->emptyField(),
-    });
-    $this->attachmentStorage->method('loadMultiple')->with($ids)->willReturn([91 => $attachment]);
   }
 
   /**

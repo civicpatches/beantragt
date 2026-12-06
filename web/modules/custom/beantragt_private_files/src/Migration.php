@@ -361,6 +361,9 @@ class Migration {
               continue;
             }
             foreach ($entity->get($field) as $item) {
+              if ($item->isEmpty()) {
+                continue;
+              }
               $file = $item instanceof EntityReferenceItem ? $item->get('entity')->getValue() : NULL;
               if (!$file instanceof FileInterface || !Paths::protected($file->getFileUri())) {
                 $counts['unresolved']++;

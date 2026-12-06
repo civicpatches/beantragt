@@ -8,6 +8,9 @@ beantragt_application.settings:
     attachment_max_total_bytes_per_application:
       type: integer
       label: 'Maximum total attachment bytes per application'
+    attachment_max_pending_bytes_per_sender:
+      type: integer
+      label: 'Maximum pending attachment bytes per sender and jurisdiction'
     confirmation_token_ttl_hours:
       type: integer
       label: 'Email confirmation token lifetime in hours'

@@ -193,7 +193,7 @@ final class TransferAttachmentSelectorTest extends GroupKernelTestBase {
     $reply = $this->attachment($form, 'reply_document', 'external_responses');
     $reply->set('field_application', $application->id())->save();
     $late = $this->attachment($form);
-    $this->container->get('beantragt_application.public_attachment_claims')->claim([$late], $application);
+    $this->claimAttachment($late, $application);
     $this->assertTrue($late->get('field_submission_revision_id')->isEmpty());
     $application->setNewRevision(TRUE);
     $files = [$original, $comment, $reply, $late];
@@ -204,7 +204,7 @@ final class TransferAttachmentSelectorTest extends GroupKernelTestBase {
     $application->save();
     // Even an explicit call cannot turn a subsequent application revision into
     // the original submission. Replan intersects current and original data.
-    $this->container->get('beantragt_application.public_attachment_claims')->claim([$late], $application, TRUE);
+    $this->claimAttachment($late, $application, TRUE);
     $this->assertTrue($late->get('field_submission_revision_id')->isEmpty());
     $this->assertSame($manifest, $this->selector->select($application, $revision, TRUE));
     $this->assertSame($manifest, $this->container->get('beantragt_delivery.envelope_builder')->buildTransfer($application, $revision, TRUE)->attachmentManifest);
@@ -232,9 +232,8 @@ final class TransferAttachmentSelectorTest extends GroupKernelTestBase {
    */
   public function testFollowUpEventWithChangedDataBreaksSubmissionProof(): void {
     [$form, $application, $original] = $this->submission();
-    $claims = $this->container->get('beantragt_application.public_attachment_claims');
     $bound = $this->attachment($form);
-    $claims->claim([$bound], $application, TRUE);
+    $this->claimAttachment($bound, $application, TRUE);
     $this->assertFalse($bound->get('field_submission_revision_id')->isEmpty());
 
     $data = json_encode(['proof' => [['attachmentId' => $original->uuid()]]], JSON_THROW_ON_ERROR);
@@ -247,7 +246,7 @@ final class TransferAttachmentSelectorTest extends GroupKernelTestBase {
     $this->assertSame(['label_generated'], $log['events']);
 
     $late = $this->attachment($form);
-    $claims->claim([$late], $application, TRUE);
+    $this->claimAttachment($late, $application, TRUE);
     $this->assertTrue($late->get('field_submission_revision_id')->isEmpty());
   }
 
@@ -269,7 +268,7 @@ final class TransferAttachmentSelectorTest extends GroupKernelTestBase {
     $comment = $this->attachment($form, 'comment_attachment', 'application_comments');
     $comment->set('field_application', $application->id())->save();
     $late = $this->attachment($form);
-    $this->container->get('beantragt_application.public_attachment_claims')->claim([$late], $application);
+    $this->claimAttachment($late, $application);
     $data = $this->container->get('beantragt_application.data_protection')->revealData(json_decode($application->getData(), TRUE));
     $data['proof'][] = ['attachmentId' => $comment->uuid()];
     $data['proof'][] = ['attachmentId' => $late->uuid()];
@@ -422,6 +421,7 @@ final class TransferAttachmentSelectorTest extends GroupKernelTestBase {
       'size' => strlen($this->pdf()),
       'mimeType' => 'application/pdf',
     ];
+    /** @var \Drupal\beantragt_application\Entity\ApplicationInterface $application */
     $application = $this->entityTypeManager()->getStorage('application')->create([
       'uid' => $this->container->get('current_user')->id(),
       'field_schema' => $form->id(),
@@ -433,8 +433,23 @@ final class TransferAttachmentSelectorTest extends GroupKernelTestBase {
       'created' => time(),
     ]);
     $application->save();
-    $this->container->get('beantragt_application.public_attachment_claims')->claim([$attachment], $application, TRUE);
+    $this->claimAttachment($attachment, $application, TRUE);
     return [$form, $application, $attachment];
+  }
+
+  /**
+   * Claims an attachment within the transaction required by the service.
+   */
+  private function claimAttachment(ApplicationAttachmentInterface $attachment, ApplicationInterface $application, bool $original_submission = FALSE): void {
+    $transaction = $this->container->get('database')->startTransaction();
+    try {
+      $this->container->get('beantragt_application.public_attachment_claims')->claim([$attachment], $application, $original_submission);
+    }
+    catch (\Throwable $exception) {
+      $transaction->rollBack();
+      throw $exception;
+    }
+    $transaction->commitOrRelease();
   }
 
   /**

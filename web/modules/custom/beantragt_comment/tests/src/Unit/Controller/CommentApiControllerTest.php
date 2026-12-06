@@ -6,6 +6,7 @@ namespace Drupal\Tests\beantragt_comment\Unit\Controller;
 
 use Drupal\beantragt_application\Entity\ApplicationAttachmentInterface;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
+use Drupal\beantragt_application\Service\AttachmentScanResult;
 use Drupal\beantragt_application\Service\AttachmentScanServiceInterface;
 use Drupal\beantragt_application\Service\AttachmentStorageQuota;
 use Drupal\beantragt_application\Service\TenantScopedEntityQuery;
@@ -1438,6 +1439,54 @@ final class CommentApiControllerTest extends UnitTestCase {
 
     $this->assertSame(Response::HTTP_REQUEST_ENTITY_TOO_LARGE, $response->getStatusCode(), (string) $response->getContent());
     $this->assertSame('attachment.tenant_storage_quota_exceeded', $payload['error']['code']);
+  }
+
+  /**
+   * A v1 comment upload cannot write anything when the scanner is unavailable.
+   */
+  public function testUploadV1DoesNotWriteDuringScannerOutage(): void {
+    $account = $this->account(7, ['authenticated'], [
+      'create application_comment entities',
+    ]);
+    $file_store = $this->createMock(PrivateFileStore::class);
+    $file_store->expects($this->never())->method('write');
+    $attachment_storage = $this->createMock(EntityStorageInterface::class);
+    $attachment_storage->expects($this->never())->method('create');
+    $database = $this->createMock(Connection::class);
+    $database->expects($this->never())->method('startTransaction');
+    $scanner = $this->createMock(AttachmentScanServiceInterface::class);
+    $scanner->expects($this->once())->method('scan')->willReturn(new AttachmentScanResult(
+      AttachmentScanResult::STATUS_QUARANTINED,
+      scannerUnavailable: TRUE,
+    ));
+    $this->installContainer(
+      $account,
+      $this->entityTypeManager(
+        $this->storageForApplication($this->applicationWithSchema()),
+        $this->createMock(EntityStorageInterface::class),
+        $this->groupStorage(),
+        $attachment_storage,
+      ),
+    );
+    $application_id = '9a67f32b-93cc-48c5-8899-9d5470f57f44';
+    $request = Request::create(
+      "/api/v1/applications/$application_id/comment-attachments?jurisdiction=musterstadt",
+      'POST',
+      [],
+      [],
+      ['file' => new UploadedFile($this->pngFile(), 'nachreichung.png', 'image/png', NULL, TRUE)],
+    );
+    $request->headers->set('X-CSRF-Token', 'valid-csrf');
+    $response = $this->controller(
+      $this->validCsrfToken(),
+      file_store: $file_store,
+      attachment_scanner: $scanner,
+      database: $database,
+    )->uploadV1($application_id, $request);
+
+    $payload = json_decode((string) $response->getContent(), TRUE, flags: JSON_THROW_ON_ERROR);
+    $this->assertSame(Response::HTTP_INTERNAL_SERVER_ERROR, $response->getStatusCode());
+    $this->assertSame('attachment.save_failed', $payload['error']['code']);
   }
 
   /**

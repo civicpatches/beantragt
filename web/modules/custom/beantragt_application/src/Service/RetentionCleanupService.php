@@ -7,11 +7,16 @@ namespace Drupal\beantragt_application\Service;
 use Drupal\beantragt_application\Entity\Application;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_group\Service\OrgHierarchyResolverInterface;
+use Drupal\beantragt_private_files\PrivateFileStore;
+use Drupal\beantragt_schema\Entity\FormSchemaInterface;
 use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Core\Config\ConfigFactoryInterface;
+use Drupal\Core\Database\Connection;
+use Drupal\Core\Entity\EntityStorageInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Entity\FieldableEntityInterface;
 use Drupal\Core\Lock\LockBackendInterface;
+use Drupal\file\FileInterface;
 use Drupal\group\Entity\GroupInterface;
 use Psr\Log\LoggerInterface;
 
@@ -45,6 +50,8 @@ final class RetentionCleanupService {
     private readonly LoggerInterface $logger,
     private readonly LockBackendInterface $lock,
     private readonly ?OrgHierarchyResolverInterface $orgHierarchy = NULL,
+    private readonly ?PrivateFileStore $privateFiles = NULL,
+    private readonly ?Connection $database = NULL,
   ) {}
 
   /**
@@ -740,11 +747,17 @@ final class RetentionCleanupService {
     }
 
     $attachmentStorage = $this->entityTypeManager->getStorage('application_attachment');
-    $attachmentIds = $attachmentStorage->getQuery()
-      ->accessCheck(FALSE)
+    $query = $attachmentStorage->getQuery()->accessCheck(FALSE);
+    $unclaimed_quarantine = $query->andConditionGroup()
+      ->condition('field_scan_status', AttachmentScanResult::STATUS_QUARANTINED)
+      ->notExists('field_application');
+    $eligible = $query->orConditionGroup()
+      ->condition('field_scan_status', AttachmentScanResult::STATUS_CLEAN)
+      ->condition($unclaimed_quarantine);
+    $attachmentIds = $query
       ->condition('field_upload_status', 'uploaded')
       ->condition('field_claim_expires', $this->time->getRequestTime(), '<')
-      ->condition('field_scan_status', 'clean')
+      ->condition($eligible)
       ->range(0, 100)
       ->execute();
     if (empty($attachmentIds)) {
@@ -781,7 +794,7 @@ final class RetentionCleanupService {
         $attachmentStorage->resetCache([$attachment_id]);
         $current = $attachmentStorage->load($attachment_id);
         if (!$current instanceof FieldableEntityInterface
-          || !$this->isExpiredCleanUploadReservation($current)) {
+          || !$this->isExpiredUploadReservation($current)) {
           continue;
         }
 
@@ -795,7 +808,7 @@ final class RetentionCleanupService {
             $attachmentStorage->resetCache([$attachment_id]);
             $reloaded = $attachmentStorage->load($attachment_id);
             if (!$reloaded instanceof FieldableEntityInterface
-              || !$this->isExpiredCleanUploadReservation($reloaded)) {
+              || !$this->isExpiredUploadReservation($reloaded)) {
               continue;
             }
             $current = $reloaded;
@@ -807,8 +820,15 @@ final class RetentionCleanupService {
           ...$original_file_ids,
           ...$this->fileIdsFromEntities([$current], 'field_guard_derivative'),
         ]));
-        $attachmentStorage->delete([$current]);
-        $this->deleteFiles($original_file_ids);
+        if ($current->get('field_scan_status')->value === AttachmentScanResult::STATUS_QUARANTINED) {
+          if (!$this->deleteExpiredQuarantine($attachmentStorage, $current)) {
+            continue;
+          }
+        }
+        else {
+          $attachmentStorage->delete([$current]);
+          $this->deleteFiles($original_file_ids);
+        }
         $deleted_attachments++;
         $deleted_files += count($current_file_ids);
       }
@@ -829,10 +849,116 @@ final class RetentionCleanupService {
   /**
    * Revalidates one upload reservation after acquiring its claim lock.
    */
-  private function isExpiredCleanUploadReservation(FieldableEntityInterface $attachment): bool {
-    return (string) ($attachment->get('field_upload_status')->value ?? '') === 'uploaded'
+  private function isExpiredUploadReservation(FieldableEntityInterface $attachment): bool {
+    $scan_status = $attachment->get('field_scan_status')->value;
+    return $attachment->get('field_upload_status')->value === 'uploaded'
       && (int) ($attachment->get('field_claim_expires')->value ?? 0) < $this->time->getRequestTime()
-      && (string) ($attachment->get('field_scan_status')->value ?? '') === 'clean';
+      && ($scan_status === AttachmentScanResult::STATUS_CLEAN
+        || ($scan_status === AttachmentScanResult::STATUS_QUARANTINED && $attachment->get('field_application')->isEmpty()));
+  }
+
+  /**
+   * Stages expired quarantine payloads and deletes their references together.
+   *
+   * @param \Drupal\Core\Entity\EntityStorageInterface $attachment_storage
+   *   Attachment entity storage.
+   * @param \Drupal\Core\Entity\FieldableEntityInterface $attachment
+   *   The expired attachment reservation.
+   */
+  private function deleteExpiredQuarantine(EntityStorageInterface $attachment_storage, FieldableEntityInterface $attachment): bool {
+    if ($this->database === NULL || $this->privateFiles === NULL) {
+      return FALSE;
+    }
+
+    $file_storage = $this->entityTypeManager->getStorage('file');
+    $original_id = (int) $attachment->get('field_file')->target_id;
+    $derivative_id = (int) $attachment->get('field_guard_derivative')->target_id;
+    $files = $file_storage->loadMultiple(array_filter([$original_id, $derivative_id]));
+    if (!$this->hasExclusiveQuarantineFiles($this->database, $attachment, $files, $original_id, $derivative_id)) {
+      $this->logger->warning('Expired quarantine @id retained because its file ownership or path could not be verified.', [
+        '@id' => $attachment->id(),
+      ]);
+      return FALSE;
+    }
+
+    $transaction = $this->database->startTransaction();
+    try {
+      foreach ($files as $file) {
+        $this->privateFiles->stageExpiredPayloadDeletion($file);
+      }
+      $file_storage->delete($files);
+      $attachment_storage->delete([$attachment]);
+    }
+    catch (\Throwable $exception) {
+      $transaction->rollBack();
+      $this->logger->warning('Expired quarantine @id could not be removed: @class.', [
+        '@id' => $attachment->id(),
+        '@class' => $exception::class,
+      ]);
+      return FALSE;
+    }
+    $transaction->commitOrRelease();
+    return TRUE;
+  }
+
+  /**
+   * Verifies all payloads before any are staged for deletion.
+   *
+   * @param \Drupal\Core\Database\Connection $database
+   *   Active database connection.
+   * @param \Drupal\Core\Entity\FieldableEntityInterface $attachment
+   *   Expired quarantine reservation.
+   * @param \Drupal\Core\Entity\EntityInterface[] $files
+   *   Managed files keyed by ID.
+   * @param int $original_id
+   *   Expected original file ID.
+   * @param int $derivative_id
+   *   Expected derivative file ID or zero if absent.
+   */
+  private function hasExclusiveQuarantineFiles(Connection $database, FieldableEntityInterface $attachment, array $files, int $original_id, int $derivative_id): bool {
+    $form = $attachment->get('field_schema')->entity;
+    $field = (string) $attachment->get('field_field_id')->value;
+    if (!$form instanceof FormSchemaInterface || preg_match('/^[a-z][a-z0-9_]{0,127}$/D', $field) !== 1) {
+      return FALSE;
+    }
+
+    $context = preg_quote($form->uuid() . '/' . $field, '~');
+    $root = 'private://application_attachments/';
+    $original = $files[$original_id] ?? NULL;
+    if (!$original instanceof FileInterface || !preg_match("~^{$root}[0-9]{4}-[0-9]{2}/$context/[^/]+$~D", (string) $original->getFileUri())) {
+      return FALSE;
+    }
+    if ($derivative_id > 0) {
+      $derivative = $files[$derivative_id] ?? NULL;
+      $name = preg_quote((string) $attachment->uuid(), '~');
+      if (!$derivative instanceof FileInterface || !preg_match("~^{$root}derivatives/[0-9]{4}-[0-9]{2}/$context/$name\\.pdf$~D", (string) $derivative->getFileUri())) {
+        return FALSE;
+      }
+    }
+
+    $attachment_id = (int) $attachment->id();
+    $file_ids = array_keys($files);
+    // Inspect the actual attachment fields in addition to Drupal's usage
+    // bookkeeping, which can be incomplete for old or imported data.
+    $references = $database->select('application_attachment', 'attachment');
+    $references->addField('attachment', 'id');
+    $references->condition('id', $attachment_id, '<>')
+      ->condition($references->orConditionGroup()
+        ->condition('field_file__target_id', $file_ids, 'IN')
+        ->condition('field_guard_derivative__target_id', $file_ids, 'IN'));
+    if ($references->range(0, 1)->execute()->fetchField() !== FALSE) {
+      return FALSE;
+    }
+
+    $usage = $database->select('file_usage', 'usage');
+    $usage->addField('usage', 'fid');
+    $usage->condition('fid', $file_ids, 'IN')
+      ->condition('count', 0, '>')
+      ->condition($usage->orConditionGroup()
+        ->condition('module', 'file', '<>')
+        ->condition('type', 'application_attachment', '<>')
+        ->condition('id', (string) $attachment_id, '<>'));
+    return $usage->range(0, 1)->execute()->fetchField() === FALSE;
   }
 
   /**

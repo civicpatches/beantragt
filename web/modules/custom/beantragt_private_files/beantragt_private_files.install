@@ -10,6 +10,8 @@ declare(strict_types=1);
 use Drupal\beantragt_private_files\Migration;
 use Drupal\beantragt_private_files\PrivateFileStore;
 use Drupal\beantragt_private_files\Scratch;
+use Drupal\Core\Extension\Requirement\RequirementSeverity;
+use Drupal\Core\Installer\InstallerKernel;
 
 /**
  * Implements hook_install().
@@ -20,8 +22,9 @@ function beantragt_private_files_install(): void {
     return;
   }
   // Manual enable on an existing installation must enter the same transition
-  // as the application post-update. On fresh install the table is not present.
-  if (\Drupal::database()->schema()->tableExists('application')) {
+  // as the application post-update. The site installer can have installed
+  // the application table already before it reaches this module.
+  if (!InstallerKernel::installationAttempted() && \Drupal::database()->schema()->tableExists('application')) {
     $state->set(PrivateFileStore::LEGACY_STATE, TRUE);
     return;
   }
@@ -45,7 +48,7 @@ function beantragt_private_files_requirements(string $phase): array {
     $requirements['beantragt_private_files_key'] = [
       'title' => t('Private file key'),
       'value' => t('Missing, invalid or mismatched key'),
-      'severity' => REQUIREMENT_ERROR,
+      'severity' => RequirementSeverity::Error,
     ];
   }
   try {
@@ -55,7 +58,7 @@ function beantragt_private_files_requirements(string $phase): array {
     $requirements['beantragt_private_files_scratch'] = [
       'title' => t('Private file scratch'),
       'value' => t('PHP and Drupal must use writable RAM-backed temporary paths'),
-      'severity' => REQUIREMENT_ERROR,
+      'severity' => RequirementSeverity::Error,
     ];
   }
 
@@ -64,7 +67,7 @@ function beantragt_private_files_requirements(string $phase): array {
   $requirements['beantragt_private_files_verification'] = [
     'title' => t('Private file verification'),
     'value' => t('Unverified'),
-    'severity' => REQUIREMENT_WARNING,
+    'severity' => RequirementSeverity::Warning,
   ];
   if (is_array($result)) {
     $counts = [];
@@ -77,13 +80,13 @@ function beantragt_private_files_requirements(string $phase): array {
       '@timestamp' => gmdate('Y-m-d H:i:s', $result['timestamp']),
       '@counts' => implode(', ', $counts),
     ]);
-    $requirements['beantragt_private_files_verification']['severity'] = $result['ok'] && $result['complete'] ? REQUIREMENT_OK : REQUIREMENT_ERROR;
+    $requirements['beantragt_private_files_verification']['severity'] = $result['ok'] && $result['complete'] ? RequirementSeverity::OK : RequirementSeverity::Error;
   }
   if ($state->get(PrivateFileStore::LEGACY_STATE, FALSE)) {
     $requirements['beantragt_private_files_transition'] = [
       'title' => t('Private file transition'),
       'value' => t('Legacy plaintext reads are enabled'),
-      'severity' => REQUIREMENT_WARNING,
+      'severity' => RequirementSeverity::Warning,
     ];
   }
   return $requirements;

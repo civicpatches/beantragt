@@ -1274,6 +1274,22 @@ function beantragt_application_update_10043(): string {
 }
 
 /**
+ * Adds the internal sender hash for pending attachment reservations.
+ */
+function beantragt_application_update_10044(): string {
+  $name = 'field_upload_sender_hash';
+  $updates = \Drupal::entityDefinitionUpdateManager();
+  if (!$updates->getFieldStorageDefinition($name, 'application_attachment')) {
+    $field = BaseFieldDefinition::create('string')
+      ->setLabel(t('Internal upload sender hash'))
+      ->setSetting('max_length', 64)
+      ->setInternal(TRUE);
+    $updates->installFieldStorageDefinition($name, 'application_attachment', 'beantragt_application', $field);
+  }
+  return 'Installed the internal attachment upload sender hash.';
+}
+
+/**
  * Retries both storage tables for applications skipped by update 10042.
  *
  * @return array{updated: int, pending: int}

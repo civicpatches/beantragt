@@ -1084,6 +1084,17 @@ class ApplicationComments {
       if ($file_data === FALSE || strlen($file_data) > self::MAX_FILE_SIZE) {
         throw new \RuntimeException('Could not read uploaded file.');
       }
+      $scan_result = $this->scanAttachmentBytes($file_data, $actual_mime, $uploaded_file->getClientOriginalName());
+      if ($scan_result->isScannerUnavailable()) {
+        $this->logger->warning('Comment attachment scanner unavailable for application @id.', [
+          '@id' => $application->id(),
+        ]);
+        return $this->apiV1Error(
+          'attachment.save_failed',
+          'Attachment could not be saved.',
+          Response::HTTP_INTERNAL_SERVER_ERROR,
+        );
+      }
       $transaction = $this->database?->startTransaction();
       $file = $this->privateFileStore()->write(
         $file_data,
@@ -1094,7 +1105,6 @@ class ApplicationComments {
       $file->setOwnerId((int) $this->account->id());
       $file->save();
 
-      $scan_result = $this->scanAttachmentBytes($file_data, $actual_mime, $uploaded_file->getClientOriginalName());
       if ($scan_result->isQuarantined()) {
         $attachment = $this->manager->getStorage('application_attachment')->create([
           'field_schema' => ['target_id' => $schema_id],

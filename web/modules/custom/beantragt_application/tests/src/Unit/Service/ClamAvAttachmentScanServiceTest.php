@@ -27,6 +27,7 @@ final class ClamAvAttachmentScanServiceTest extends TestCase {
 
     $this->assertSame(AttachmentScanResult::STATUS_QUARANTINED, $result->status());
     $this->assertSame('EICAR test signature detected.', $result->message());
+    $this->assertFalse($result->isScannerUnavailable());
   }
 
   /**
@@ -39,6 +40,7 @@ final class ClamAvAttachmentScanServiceTest extends TestCase {
 
     $this->assertSame(AttachmentScanResult::STATUS_QUARANTINED, $result->status());
     $this->assertSame('Attachment scanner unavailable.', $result->message());
+    $this->assertTrue($result->isScannerUnavailable());
     $this->assertFalse($result->isVerifiedClean());
   }
 
@@ -72,6 +74,7 @@ final class ClamAvAttachmentScanServiceTest extends TestCase {
 
     $this->assertSame(AttachmentScanResult::STATUS_QUARANTINED, $result->status());
     $this->assertSame('Attachment scanner unavailable.', $result->message());
+    $this->assertTrue($result->isScannerUnavailable());
     $this->assertFalse($result->isVerifiedClean());
   }
 

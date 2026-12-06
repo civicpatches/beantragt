@@ -149,6 +149,7 @@ services:
       - '@config.factory'
       - '@datetime.time'
       - '@lock'
+      - '@database'
       - '@beantragt_application.attachment_storage_quota'
       - '@?beantragt_private_files.store'
   beantragt_application.email_confirmation_tokens:
@@ -186,6 +187,8 @@ services:
       - '@logger.channel.beantragt_application'
       - '@lock'
       - '@?beantragt_group.org_hierarchy_resolver'
+      - '@?beantragt_private_files.store'
+      - '@database'
   beantragt_application.dependent_mutation_lock:
     class: Drupal\beantragt_application\Service\ApplicationDependentMutationLock
     arguments:

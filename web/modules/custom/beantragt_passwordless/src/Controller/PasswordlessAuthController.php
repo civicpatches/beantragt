@@ -763,6 +763,11 @@ class PasswordlessAuthController extends ControllerBase {
     }
 
     $user = reset($users);
+    // Machine accounts follow the neutral OTP denial through the regular
+    // request and verification paths, even when they also hold a staff role.
+    if (OtpService::isNonInteractiveAccount($user)) {
+      return FALSE;
+    }
     return $this->roleListHasRestrictedPublicAuthProfile($user->getRoles());
   }
 

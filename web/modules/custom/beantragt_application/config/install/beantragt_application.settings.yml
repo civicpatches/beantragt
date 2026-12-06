@@ -5,6 +5,8 @@ data_retention_days: 730
 # Maximum total size of claimed attachments per submitted application in bytes.
 # Set to 0 to disable this aggregate cap.
 attachment_max_total_bytes_per_application: 52428800
+# Use the application limit when unset or zero.
+attachment_max_pending_bytes_per_sender: 0
 # Email confirmation tokens expire after this many hours.
 confirmation_token_ttl_hours: 72
 # Unconfirmed public applications are purged after this many hours.

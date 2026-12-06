@@ -142,6 +142,80 @@ class PrivateFileStore {
   }
 
   /**
+   * Stages an expired payload until its reference deletion commits.
+   */
+  public function stageExpiredPayloadDeletion(FileInterface $file): void {
+    $uri = $file->getFileUri();
+    if (!$this->database->inTransaction() || !Paths::protected($uri)) {
+      throw new PrivateFileException('Expired private deletion requires a protected file and a transaction.');
+    }
+    try {
+      $path = Paths::payload($uri);
+    }
+    catch (MissingPrivatePathException) {
+      return;
+    }
+    $release = $this->claim($path);
+    try {
+      $journal = new PublicationJournal($this->lockPath($path) . '.pending');
+      if ($journal->load() !== NULL || $this->state->get($this->reconciliationKey($uri))) {
+        throw new PrivateFileException('The private deletion target requires reconciliation.');
+      }
+      $generation = Paths::statFile($path, TRUE);
+      if ($generation === NULL) {
+        return;
+      }
+
+      $stage = dirname($path) . '/.btf-stage-' . bin2hex(random_bytes(16));
+      $journal->save([
+        'owner' => NULL,
+        'dev' => $generation['dev'],
+        'ino' => $generation['ino'],
+        'stage' => basename($stage),
+      ]);
+      if (!$this->rename($path, $stage)) {
+        $journal->clear();
+        throw new PrivateFileException('Could not stage the expired private payload.');
+      }
+
+      $receipt = new Publication($uri, function (?bool $committed) use ($uri, $path, $stage, $generation, $release, $journal): void {
+        try {
+          if ($committed === NULL) {
+            $this->recordReconciliation($uri);
+            return;
+          }
+          if ($committed === FALSE
+            && (!$this->sameGeneration($generation, Paths::statFile($stage)) || !$this->link($stage, $path))) {
+            throw new PrivateFileException('Could not restore the staged private payload.');
+          }
+          $this->cleanJournalStage($stage, $generation, $uri);
+          $journal->clear();
+        }
+        catch (PrivateFileException $exception) {
+          $this->recordReconciliation($uri);
+          throw $exception;
+        }
+        finally {
+          $release();
+        }
+      });
+      $release = NULL;
+      try {
+        $this->finish($receipt);
+      }
+      catch (\Throwable $exception) {
+        $receipt->rollback();
+        throw $exception;
+      }
+    }
+    finally {
+      if ($release !== NULL) {
+        $release();
+      }
+    }
+  }
+
+  /**
    * Releases or rolls back ownership when the outer database transaction ends.
    */
   public function finish(Publication $receipt): void {

@@ -83,7 +83,8 @@ final class PrivateFileUpgradeKernelTest extends GroupKernelTestBase {
     $path = $this->nativePrivateRoot . '/application_attachments/case';
     mkdir($path, 0700, TRUE);
     file_put_contents($path . '/old-proof.pdf', 'old proof');
-    File::create(['uri' => self::URI, 'status' => 1, 'filesize' => 9])->save();
+    $file = File::create(['uri' => self::URI, 'status' => 1, 'filesize' => 9]);
+    $file->save();
     $state->set('system.maintenance_mode', TRUE);
 
     beantragt_application_post_update_enable_private_file_store();
@@ -112,12 +113,35 @@ final class PrivateFileUpgradeKernelTest extends GroupKernelTestBase {
     };
     self::assertTrue($migration->execute('dry-run', FALSE, $report)['ok'], implode("\n", $messages));
     self::assertTrue($migration->execute('run', TRUE, $report)['ok'], implode("\n", $messages));
+
+    $attachment_storage = \Drupal::entityTypeManager()->getStorage('application_attachment');
+    $attachment = $attachment_storage->create([
+      'field_file' => ['target_id' => $file->id()],
+      'field_field_id' => 'proof',
+      'field_schema' => ['target_id' => 1],
+    ]);
+    $attachment->save();
+    $id = $attachment->id();
+    $attachment = $attachment_storage->loadUnchanged($id);
+    $attachment->get('field_guard_derivative')->appendItem(['target_id' => NULL]);
+    self::assertTrue($attachment->get('field_guard_derivative')->first()->isEmpty());
+
     $result = $migration->execute('check', FALSE, $report);
     self::assertTrue($result['ok'], implode("\n", $messages));
     self::assertSame($result, $state->get(Migration::RESULT_STATE));
     self::assertFalse($state->get(PrivateFileStore::LEGACY_STATE));
     self::assertSame('old proof', $store->read(self::URI, 9));
     self::assertSame(98, filesize(Paths::payload(self::URI)));
+
+    \Drupal::database()->update('application_attachment')
+      ->fields(['field_guard_derivative__target_id' => 99999])
+      ->condition('id', $id)
+      ->execute();
+    $attachment_storage->resetCache([$id]);
+    $result = $migration->execute('check', FALSE, $report);
+    self::assertFalse($result['ok']);
+    self::assertSame(1, $result['counts']['unresolved']);
+    self::assertContains('Dangling attachment reference: application_attachment #' . $id, $messages);
   }
 
   /**

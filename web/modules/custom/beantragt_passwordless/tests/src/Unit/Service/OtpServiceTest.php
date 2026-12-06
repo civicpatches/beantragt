@@ -146,6 +146,7 @@ class OtpServiceTest extends UnitTestCase {
         }
         $user = $this->createMock(UserInterface::class);
         $user->method('isActive')->willReturn($this->existingUserEmails[$email]);
+        $user->method('getRoles')->willReturn(['authenticated']);
         return [$user];
       });
     $entityTypeManager->method('getStorage')
@@ -184,7 +185,7 @@ class OtpServiceTest extends UnitTestCase {
     $this->mailManager->expects($this->never())->method('mail');
 
     $this->logger->expects($this->once())->method('notice')->with(
-      'Passwordless code request suppressed for identity @identity because auto-registration is disabled.',
+      'Passwordless code request suppressed for identity @identity.',
       ['@identity' => hash_hmac('sha256', 'passwordless-email:unknown@example.com', 'passwordless-test-salt')],
     );
 
@@ -228,6 +229,7 @@ class OtpServiceTest extends UnitTestCase {
   public function testAuthenticateUserRejectsBlockedExistingUser(): void {
     $blocked = $this->createMock(User::class);
     $blocked->method('isActive')->willReturn(FALSE);
+    $blocked->method('getRoles')->willReturn(['authenticated']);
     $this->existingUserEntities = [
       'blocked@example.com' => $blocked,
     ];
@@ -881,7 +883,7 @@ class OtpServiceTest extends UnitTestCase {
   }
 
   /**
-   * Tests that requestCode() returns failure when email sending fails.
+   * Tests that requestCode() logs mail failures and responds neutrally.
    *
    * @covers ::requestCode
    */
@@ -902,12 +904,22 @@ class OtpServiceTest extends UnitTestCase {
     $insert->method('execute')->willReturn(1);
     $this->database->method('insert')->willReturn($insert);
 
-    $this->mailManager->method('mail')->willReturn(['result' => FALSE]);
+    $this->mailManager->expects($this->once())->method('mail')
+      ->with(
+        'beantragt_passwordless',
+        'verification_code',
+        'test@example.com',
+        $this->anything(),
+        $this->callback(static fn(array $params): bool => ($params['_error_message'] ?? NULL) === FALSE),
+      )
+      ->willReturn(['result' => FALSE]);
+    $this->logger->expects($this->once())->method('error')
+      ->with('OTP email delivery failed.');
 
     $result = $this->otpService->requestCode('test@example.com');
 
-    $this->assertFalse($result['success']);
-    $this->assertEquals('Failed to send verification email', $result['error']);
+    $this->assertTrue($result['success']);
+    $this->assertSame('Verification code sent to your email', $result['message']);
   }
 
   /**

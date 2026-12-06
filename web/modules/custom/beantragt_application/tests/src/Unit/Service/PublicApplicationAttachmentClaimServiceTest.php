@@ -12,6 +12,8 @@ use Drupal\beantragt_schema\Entity\FormSchemaInterface;
 use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Core\Config\ConfigFactoryInterface;
 use Drupal\Core\Config\ImmutableConfig;
+use Drupal\Core\Database\Connection;
+use Drupal\Core\Database\Query\Update;
 use Drupal\Core\Entity\EntityStorageInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Field\FieldItemListInterface;
@@ -87,8 +89,24 @@ final class PublicApplicationAttachmentClaimServiceTest extends UnitTestCase {
       $this->configFactory(),
       $this->time,
       $this->lock,
+      $this->claimDatabase(),
       privateFiles: $store,
     );
+  }
+
+  /**
+   * Provides the compare-and-set write used for binding a test claim.
+   */
+  private function claimDatabase(): Connection {
+    $update = $this->createMock(Update::class);
+    $update->method('fields')->willReturnSelf();
+    $update->method('condition')->willReturnSelf();
+    $update->method('isNull')->willReturnSelf();
+    $update->method('execute')->willReturn(1);
+    $database = $this->createMock(Connection::class);
+    $database->method('inTransaction')->willReturn(TRUE);
+    $database->method('update')->with('application_attachment')->willReturn($update);
+    return $database;
   }
 
   /**
@@ -186,6 +204,7 @@ final class PublicApplicationAttachmentClaimServiceTest extends UnitTestCase {
       $this->configFactory(1000),
       $this->time,
       $this->lock,
+      $this->claimDatabase(),
       privateFiles: $store,
     );
 

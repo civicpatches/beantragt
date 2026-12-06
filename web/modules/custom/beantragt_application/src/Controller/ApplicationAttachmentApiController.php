@@ -26,6 +26,7 @@ use Drupal\beantragt_application\Service\AttachmentFileIntegrity;
 use Drupal\beantragt_application\Service\AttachmentMimeSniffer;
 use Drupal\beantragt_application\Service\ProtectedAccessLog;
 use Drupal\beantragt_application\Service\ProtectedDataGate;
+use Drupal\beantragt_application\Service\PublicApplicationAttachmentClaimService;
 use Drupal\beantragt_application\Service\AttachmentStorageQuota;
 use Drupal\beantragt_application\Service\StaffAttachmentAnalysis;
 use Drupal\beantragt_private_files\Paths;
@@ -46,6 +47,7 @@ use Drupal\Core\Flood\FloodInterface;
 use Drupal\Core\Lock\LockBackendInterface;
 use Drupal\Core\Url;
 use Drupal\Core\Session\AccountInterface;
+use Drupal\Core\Site\Settings;
 use Drupal\file\FileInterface;
 use Drupal\group\Entity\GroupInterface;
 use Psr\Log\LoggerInterface;
@@ -72,7 +74,6 @@ final class ApplicationAttachmentApiController extends ControllerBase {
   private const CLAIM_TTL = 21600;
   private const ANALYSIS_LEASE_TTL = 300;
   private const MAX_FILE_SIZE = 10485760;
-  private const DEFAULT_MAX_ATTACHMENT_BYTES_PER_APPLICATION = 52428800;
   private const MAX_FILENAME_LENGTH = 180;
   private const MAX_ANALYSIS_METADATA_BYTES = 32768;
   private const MAX_ANALYSIS_METADATA_ITEMS = 80;
@@ -148,7 +149,8 @@ final class ApplicationAttachmentApiController extends ControllerBase {
    * Uploads one attachment before final application submission.
    */
   public function uploadAttachment(Request $request): JsonResponse {
-    $flood_response = $this->floodResponse($request, 'beantragt_application.attachment_upload');
+    $sender = $this->uploadSenderIdentifier($request);
+    $flood_response = $this->floodResponse($sender, 'beantragt_application.attachment_upload');
     if ($flood_response !== NULL) {
       return $flood_response;
     }
@@ -159,7 +161,7 @@ final class ApplicationAttachmentApiController extends ControllerBase {
       return $this->errorResponse('attachment.invalid_context', 'A valid formId and fieldId are required.', Response::HTTP_BAD_REQUEST);
     }
 
-    $target_flood_response = $this->targetFloodResponse($request, $form_uuid, $field_id);
+    $target_flood_response = $this->targetFloodResponse($sender, $form_uuid, $field_id);
     if ($target_flood_response !== NULL) {
       return $target_flood_response;
     }
@@ -197,11 +199,6 @@ final class ApplicationAttachmentApiController extends ControllerBase {
       );
     }
 
-    $pending_quota_response = $this->pendingUploadQuotaResponse($form, $field_id, (int) $uploaded_file->getSize());
-    if ($pending_quota_response !== NULL) {
-      return $pending_quota_response;
-    }
-
     $tenant_quota_lock_name = $this->acquireTenantQuotaLock($form);
     if ($tenant_quota_lock_name === FALSE) {
       return $this->errorResponse('attachment.tenant_storage_quota_locked', 'Tenant attachment storage quota is currently being checked.', Response::HTTP_CONFLICT);
@@ -215,6 +212,15 @@ final class ApplicationAttachmentApiController extends ControllerBase {
         return $tenant_quota_response;
       }
 
+      $sender_hash = NULL;
+      if (is_string($tenant_quota_lock_name)) {
+        $sender_hash = hash_hmac('sha256', 'attachment-upload:' . $sender, Settings::getHashSalt());
+        $pending_quota_response = $this->pendingUploadQuotaResponse($form, $sender_hash, (int) $uploaded_file->getSize());
+        if ($pending_quota_response !== NULL) {
+          return $pending_quota_response;
+        }
+      }
+
       $extension = strtolower($uploaded_file->getClientOriginalExtension());
       $actual_mime = $this->detectUploadedMime($uploaded_file) ?: (self::ALLOWED_MIMES[$extension] ?? 'application/octet-stream');
       $safe_name = $this->sanitizeFilename($uploaded_file->getClientOriginalName(), $extension);
@@ -225,6 +231,13 @@ final class ApplicationAttachmentApiController extends ControllerBase {
         throw new \RuntimeException('Could not read uploaded file.');
       }
       $scan_result = $this->attachmentScanner->scan($file_data, $safe_name, $actual_mime);
+      if ($scan_result->isScannerUnavailable()) {
+        $this->logger->warning('Application attachment scanner unavailable for form @form field @field.', [
+          '@form' => $form_uuid,
+          '@field' => $field_id,
+        ]);
+        return $this->errorResponse('attachment.save_failed', 'Attachment could not be saved.', Response::HTTP_INTERNAL_SERVER_ERROR);
+      }
       $transaction = $this->database->startTransaction();
       $file = $this->privateFiles->write(
         $file_data,
@@ -263,6 +276,7 @@ final class ApplicationAttachmentApiController extends ControllerBase {
         'field_file' => ['target_id' => (int) $file->id()],
         'field_claim_token_hash' => $quarantined ? NULL : hash('sha256', $claim_token),
         'field_claim_expires' => $expires_at,
+        'field_upload_sender_hash' => $sender_hash,
         'field_upload_status' => 'uploaded',
         'field_analysis_status' => $citizen_run_id !== NULL ? 'pending' : 'not_requested',
         'field_analysis_metadata' => json_encode($analysis_metadata, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
@@ -338,7 +352,7 @@ final class ApplicationAttachmentApiController extends ControllerBase {
    * Only the trusted Nuxt proxy receives the private file bytes for analysis.
    */
   public function consentAttachmentAnalysis(string $attachment_uuid, Request $request): Response {
-    $flood_response = $this->floodResponse($request, 'beantragt_application.attachment_analysis_consent');
+    $flood_response = $this->floodResponse($this->uploadSenderIdentifier($request), 'beantragt_application.attachment_analysis_consent');
     if ($flood_response !== NULL) {
       return $flood_response;
     }
@@ -2600,49 +2614,6 @@ final class ApplicationAttachmentApiController extends ControllerBase {
   }
 
   /**
-   * Returns an error when open uploads exceed the aggregate cap.
-   */
-  private function pendingUploadQuotaResponse(FormSchemaInterface $form, string $field_id, int $next_size): ?JsonResponse {
-    $max_total_size = $this->maxAttachmentBytesPerApplication();
-    if ($max_total_size <= 0) {
-      return NULL;
-    }
-
-    $pending_size = $this->pendingUploadBytes((int) $form->id(), $field_id);
-    if ($pending_size + max(0, $next_size) <= $max_total_size) {
-      return NULL;
-    }
-
-    return $this->errorResponse(
-      'attachment.total_size_exceeded',
-      'Total attachment size exceeds the application limit.',
-      Response::HTTP_REQUEST_ENTITY_TOO_LARGE,
-      ['limit' => $max_total_size],
-    );
-  }
-
-  /**
-   * Sums open, unclaimed upload bytes for the same form field.
-   */
-  private function pendingUploadBytes(int $form_id, string $field_id): int {
-    $ids = $this->entityTypeManager->getStorage('application_attachment')->getQuery()
-      ->accessCheck(FALSE)
-      ->condition('field_schema', $form_id)
-      ->condition('field_field_id', $field_id)
-      ->condition('field_upload_status', 'uploaded')
-      ->condition('field_claim_expires', $this->time->getRequestTime(), '>')
-      ->execute();
-
-    $total = 0;
-    foreach ($this->entityTypeManager->getStorage('application_attachment')->loadMultiple($ids) as $attachment) {
-      if ($attachment instanceof ApplicationAttachmentInterface && $attachment->get('field_application')->isEmpty()) {
-        $total += max(0, (int) ($attachment->get('field_size')->value ?? 0));
-      }
-    }
-    return $total;
-  }
-
-  /**
    * Returns an error when the tenant storage quota would be exceeded.
    */
   private function tenantStorageQuotaResponse(FormSchemaInterface $form, int $next_size): ?JsonResponse {
@@ -2656,6 +2627,33 @@ final class ApplicationAttachmentApiController extends ControllerBase {
       'Tenant attachment storage quota would be exceeded.',
       Response::HTTP_REQUEST_ENTITY_TOO_LARGE,
       $violation,
+    );
+  }
+
+  /**
+   * Checks pending reservations for this sender under the tenant quota lock.
+   */
+  private function pendingUploadQuotaResponse(FormSchemaInterface $form, string $sender_hash, int $next_size): ?JsonResponse {
+    $jurisdiction = $this->attachmentStorageQuota?->jurisdictionForForm($form);
+    if (!$jurisdiction instanceof GroupInterface) {
+      return NULL;
+    }
+
+    $config = $this->config('beantragt_application.settings');
+    $positive = ['options' => ['min_range' => 1]];
+    $limit = filter_var($config->get('attachment_max_pending_bytes_per_sender'), FILTER_VALIDATE_INT, $positive)
+      ?: filter_var($config->get('attachment_max_total_bytes_per_application'), FILTER_VALIDATE_INT, $positive)
+      ?: PublicApplicationAttachmentClaimService::DEFAULT_MAX_ATTACHMENT_BYTES_PER_APPLICATION;
+    $used = $this->attachmentStorageQuota->pendingUploadBytesForJurisdiction($jurisdiction, $sender_hash);
+    if ($used + $next_size <= $limit) {
+      return NULL;
+    }
+
+    return $this->errorResponse(
+      'attachment.pending_upload_quota_exceeded',
+      'Pending attachment uploads would exceed the sender byte limit.',
+      Response::HTTP_REQUEST_ENTITY_TOO_LARGE,
+      ['limit' => $limit],
     );
   }
 
@@ -2685,30 +2683,6 @@ final class ApplicationAttachmentApiController extends ControllerBase {
    */
   private function attachmentClaimLockName(ApplicationAttachmentInterface $attachment): string {
     return AttachmentAnalysisMetadataWriter::claimLockName($attachment);
-  }
-
-  /**
-   * Returns the aggregate attachment size cap for one application.
-   */
-  private function maxAttachmentBytesPerApplication(): int {
-    $configured = $this->configFactory
-      ->get('beantragt_application.settings')
-      ->get('attachment_max_total_bytes_per_application');
-    $value = $this->nonNegativeInteger($configured);
-    return $value ?? self::DEFAULT_MAX_ATTACHMENT_BYTES_PER_APPLICATION;
-  }
-
-  /**
-   * Normalizes a non-negative integer-like config value.
-   */
-  private function nonNegativeInteger(mixed $value): ?int {
-    if (is_int($value) && $value >= 0) {
-      return $value;
-    }
-    if (is_string($value) && preg_match('/^(0|[1-9][0-9]{0,11})$/', $value) === 1) {
-      return (int) $value;
-    }
-    return NULL;
   }
 
   /**
@@ -2758,9 +2732,7 @@ final class ApplicationAttachmentApiController extends ControllerBase {
   /**
    * Applies general flood protection.
    */
-  private function floodResponse(Request $request, string $name): ?JsonResponse {
-    $identifier = $this->trustedProxyFloodIdentifier($request)
-      ?? ($request->getClientIp() ?? 'unknown');
+  private function floodResponse(string $identifier, string $name): ?JsonResponse {
     if (!$this->flood->isAllowed($name, self::FLOOD_LIMIT, self::FLOOD_WINDOW, $identifier)) {
       return $this->errorResponse('rate_limit.exceeded', 'Too many requests. Please try again later.', Response::HTTP_TOO_MANY_REQUESTS);
     }
@@ -2771,14 +2743,20 @@ final class ApplicationAttachmentApiController extends ControllerBase {
   /**
    * Applies target-level flood protection.
    */
-  private function targetFloodResponse(Request $request, string $form_uuid, string $field_id): ?JsonResponse {
-    $target = $this->trustedProxyFloodIdentifier($request) ?? ($request->getClientIp() ?? 'unknown');
-    $identifier = hash('sha256', $form_uuid . ':' . $field_id . ':' . $target);
+  private function targetFloodResponse(string $sender, string $form_uuid, string $field_id): ?JsonResponse {
+    $identifier = hash('sha256', $form_uuid . ':' . $field_id . ':' . $sender);
     if (!$this->flood->isAllowed('beantragt_application.attachment_upload_target', self::TARGET_FLOOD_LIMIT, self::FLOOD_WINDOW, $identifier)) {
       return $this->errorResponse('rate_limit.exceeded', 'Too many requests. Please try again later.', Response::HTTP_TOO_MANY_REQUESTS);
     }
     $this->flood->register('beantragt_application.attachment_upload_target', self::FLOOD_WINDOW, $identifier);
     return NULL;
+  }
+
+  /**
+   * Identifies the sender for upload flooding and pending byte accounting.
+   */
+  private function uploadSenderIdentifier(Request $request): string {
+    return $this->trustedProxyFloodIdentifier($request) ?? ($request->getClientIp() ?? 'unknown');
   }
 
   /**

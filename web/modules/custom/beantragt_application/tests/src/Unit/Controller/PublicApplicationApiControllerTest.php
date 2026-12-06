@@ -205,7 +205,7 @@ final class PublicApplicationApiControllerTest extends UnitTestCase {
     $store = $this->createMock(PrivateFileStore::class);
     $store->method('exists')->willReturnCallback(static fn(FileInterface $file): bool => is_file(sys_get_temp_dir() . '/' . basename((string) $file->getFileUri())));
     $store->method('read')->willReturnCallback(static fn(FileInterface $file): string => (string) file_get_contents(sys_get_temp_dir() . '/' . basename((string) $file->getFileUri())));
-    return new PublicApplicationAttachmentClaimService($this->entityTypeManager, $config, $this->time, $this->lock, $quota, $store);
+    return new PublicApplicationAttachmentClaimService($this->entityTypeManager, $config, $this->time, $this->lock, $this->database, $quota, $store);
   }
 
   /**

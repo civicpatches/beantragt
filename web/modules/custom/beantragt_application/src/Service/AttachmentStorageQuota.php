@@ -142,7 +142,7 @@ class AttachmentStorageQuota {
   /**
    * Sums currently unclaimed upload bytes for forms in a jurisdiction.
    */
-  public function pendingUploadBytesForJurisdiction(GroupInterface $jurisdiction): int {
+  public function pendingUploadBytesForJurisdiction(GroupInterface $jurisdiction, ?string $senderHash = NULL): int {
     $jurisdiction_id = (int) $jurisdiction->id();
     if ($jurisdiction_id <= 0) {
       return 0;
@@ -181,6 +181,9 @@ class AttachmentStorageQuota {
         'COALESCE(SUM(CASE WHEN attachment.field_size > 0 THEN attachment.field_size ELSE 0 END), 0)',
         'pending_storage_bytes',
       );
+    if ($senderHash !== NULL) {
+      $query->condition('attachment.field_upload_sender_hash', $senderHash);
+    }
 
     return max(0, (int) $query->execute()->fetchField());
   }

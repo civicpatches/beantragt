@@ -6,7 +6,10 @@ namespace Drupal\Tests\beantragt_application\Kernel;
 
 use Drupal\beantragt_application\Service\AttachmentScanResult;
 use Drupal\beantragt_application\Service\AttachmentStorageQuota;
+use Drupal\beantragt_private_files\Paths;
 use Drupal\beantragt_private_files\PrivateFileStore;
+use Drupal\Core\File\FileExists;
+use Drupal\Core\Lock\DatabaseLockBackend;
 use Drupal\group\Entity\GroupInterface;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -20,6 +23,8 @@ use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 #[Group('beantragt_application')]
 #[RunTestsInSeparateProcesses]
 final class AttachmentStorageQuotaKernelTest extends GroupKernelTestBase {
+
+  use NativePrivateFilesTrait;
 
   /**
    * {@inheritdoc}
@@ -64,6 +69,140 @@ final class AttachmentStorageQuotaKernelTest extends GroupKernelTestBase {
     $this->installSchema('beantragt_application', ['beantragt_ref_sequence']);
 
     $this->quota = $this->container->get('beantragt_application.attachment_storage_quota');
+  }
+
+  /**
+   * {@inheritdoc}
+   */
+  protected function tearDown(): void {
+    $this->cleanNativePrivateFiles();
+    parent::tearDown();
+  }
+
+  /**
+   * Retention removes expired unsubmitted quarantine payloads and rows.
+   */
+  public function testRetentionRemovesExpiredUnsubmittedQuarantine(): void {
+    $this->prepareNativePrivateFiles();
+    $this->installSchema('file', ['file_usage']);
+    $this->config('beantragt_application.settings')->set('data_retention_days', 0)->save();
+    $this->insertForm(11, 7);
+    $this->insertApplication(101, 11, 7);
+
+    $store = $this->container->get('beantragt_private_files.store');
+    $now = $this->container->get('datetime.time')->getRequestTime();
+    $files = [];
+    foreach ([
+      1001 => [NULL, 'uploaded', $now - 1],
+      1002 => [NULL, 'uploaded', $now + 60],
+      1003 => [101, 'uploaded', $now - 1],
+      1004 => [101, 'claimed', $now - 1],
+    ] as $id => [$application, $status, $expires]) {
+      $file = $store->write('quarantine fixture', "private://application_attachments/2026-12/00000000-0000-4000-8000-000000000011/evidence/$id.pdf", FileExists::Error);
+      $files[$id] = $file;
+      $this->insertAttachment($id, 11, $application, 18, $status, AttachmentScanResult::STATUS_QUARANTINED, $expires, (int) $file->id());
+    }
+
+    $jurisdiction = $this->jurisdiction(7);
+    self::assertSame(36, $this->quota->pendingUploadBytesForJurisdiction($jurisdiction));
+    $retention = $this->container->get('beantragt_application.retention_cleanup');
+    $dry_run = $retention->run(TRUE)['unclaimedAttachmentUploads'];
+    self::assertSame(['matched' => 1, 'deleted' => 0], $dry_run['unclaimedAttachmentUploads']);
+    self::assertFileExists(Paths::payload($files[1001]->getFileUri()));
+
+    $transaction = $this->container->get('database')->startTransaction();
+    $retention->run();
+    self::assertFalse($store->exists($files[1001]));
+    $transaction->rollBack();
+    unset($transaction);
+
+    $attachment_storage = $this->entityTypeManager()->getStorage('application_attachment');
+    $file_storage = $this->entityTypeManager()->getStorage('file');
+    self::assertNotNull($attachment_storage->loadUnchanged(1001));
+    self::assertNotNull($file_storage->loadUnchanged($files[1001]->id()));
+    self::assertSame('quarantine fixture', $store->read($files[1001], 100));
+    self::assertSame(36, $this->quota->pendingUploadBytesForJurisdiction($jurisdiction));
+
+    $report = $retention->run()['unclaimedAttachmentUploads'];
+    self::assertSame(['matched' => 1, 'deleted' => 1], $report['unclaimedAttachmentUploads']);
+    self::assertSame(['matched' => 1, 'deleted' => 1], $report['unclaimedAttachmentFiles']);
+    self::assertNull($attachment_storage->loadUnchanged(1001));
+    self::assertNull($file_storage->loadUnchanged($files[1001]->id()));
+    self::assertFalse($store->exists($files[1001]));
+    self::assertSame(18, $this->quota->pendingUploadBytesForJurisdiction($jurisdiction));
+    foreach ([1002, 1003, 1004] as $id) {
+      self::assertNotNull($attachment_storage->loadUnchanged($id));
+      self::assertNotNull($file_storage->loadUnchanged($files[$id]->id()));
+      self::assertTrue($store->exists($files[$id]));
+    }
+  }
+
+  /**
+   * Retains expired quarantine when a file is shared or at a foreign path.
+   */
+  public function testRetentionPreservesAmbiguousQuarantineReferences(): void {
+    $this->prepareNativePrivateFiles();
+    $this->installSchema('file', ['file_usage']);
+    $this->config('beantragt_application.settings')->set('data_retention_days', 0)->save();
+    $this->insertForm(11, 7);
+    $this->insertApplication(101, 11, 7);
+    $store = $this->container->get('beantragt_private_files.store');
+    $expires = $this->container->get('datetime.time')->getRequestTime() - 1;
+    $directory = 'private://application_attachments/2026-12/00000000-0000-4000-8000-000000000011/evidence/';
+    $original = $store->write('shared original', $directory . 'shared.pdf', FileExists::Error);
+    $outside = $store->write('foreign path', 'private://application_comments/101/comment-attachments/foreign.pdf', FileExists::Error);
+    $derivative = $store->write('shared derivative', 'private://application_attachments/derivatives/2026-12/00000000-0000-4000-8000-000000000011/evidence/20000000-0000-4000-8000-000000001005.pdf', FileExists::Error);
+    $this->insertAttachment(1001, 11, NULL, 18, 'uploaded', AttachmentScanResult::STATUS_QUARANTINED, $expires, (int) $original->id());
+    $this->insertAttachment(1002, 11, 101, 18, 'claimed', fileId: (int) $original->id(), derivativeFileId: (int) $derivative->id());
+    $this->insertAttachment(1003, 11, NULL, 18, 'uploaded', AttachmentScanResult::STATUS_QUARANTINED, $expires, (int) $outside->id());
+    $unique_original = $store->write('unique original', $directory . 'unique.pdf', FileExists::Error);
+    $this->insertAttachment(1005, 11, NULL, 18, 'uploaded', AttachmentScanResult::STATUS_QUARANTINED, $expires, (int) $unique_original->id(), (int) $derivative->id());
+
+    $result = $this->container->get('beantragt_application.retention_cleanup')->run()['unclaimedAttachmentUploads'];
+
+    self::assertSame(['matched' => 3, 'deleted' => 0], $result['unclaimedAttachmentUploads']);
+    $attachment_storage = $this->entityTypeManager()->getStorage('application_attachment');
+    foreach ([1001, 1002, 1003, 1005] as $id) {
+      self::assertNotNull($attachment_storage->loadUnchanged($id));
+    }
+    foreach ([$original, $outside, $derivative, $unique_original] as $file) {
+      self::assertTrue($store->exists($file));
+    }
+  }
+
+  /**
+   * A claim snapshot cannot overwrite the winner after its lock has expired.
+   */
+  public function testStaleClaimCannotOverwriteBindingAfterLockExpiry(): void {
+    $this->insertForm(11, 7);
+    $this->insertApplication(101, 11, 7);
+    $this->insertApplication(102, 11, 7);
+    $this->insertAttachment(1001, 11, NULL, 18, 'uploaded');
+
+    $database = $this->container->get('database');
+    $this->container->set('lock', new DatabaseLockBackend($database));
+    $claims = $this->container->get('beantragt_application.public_attachment_claims');
+    $attachment_storage = $this->entityTypeManager()->getStorage('application_attachment');
+    $applications = $this->entityTypeManager()->getStorage('application');
+    $stale = $attachment_storage->load(1001);
+    $lock_names = $claims->acquireClaimLocks([$stale]);
+    self::assertNotNull($lock_names);
+    $database->update('semaphore')->fields(['expire' => 1])->condition('name', reset($lock_names))->execute();
+
+    $winner_lock = new DatabaseLockBackend($database);
+    self::assertTrue($winner_lock->acquire(reset($lock_names)));
+    $transaction = $database->startTransaction();
+    $claims->claim([$attachment_storage->loadUnchanged(1001)], $applications->load(101));
+    $transaction->commitOrRelease();
+    $winner_lock->release(reset($lock_names));
+
+    $transaction = $database->startTransaction();
+    $bound = $claims->claim([$stale], $applications->load(102));
+    $transaction->commitOrRelease();
+    $claims->releaseLocks($lock_names);
+
+    self::assertSame('101', (string) $attachment_storage->loadUnchanged(1001)->get('field_application')->target_id);
+    self::assertFalse($bound);
   }
 
   /**
@@ -187,6 +326,32 @@ final class AttachmentStorageQuotaKernelTest extends GroupKernelTestBase {
   }
 
   /**
+   * Counts open reservations for one sender across forms in one jurisdiction.
+   */
+  public function testPendingBytesAreScopedToTenantAndSender(): void {
+    $this->insertForm(11, 7);
+    $this->insertForm(12, 7);
+    $this->insertForm(21, 8);
+    $this->insertApplication(101, 11, 7);
+    $now = $this->container->get('datetime.time')->getRequestTime();
+    $sender = hash('sha256', 'sender one');
+    $other = hash('sha256', 'sender two');
+    $this->insertAttachment(1001, 11, NULL, 40, 'uploaded', claimExpires: $now + 60, senderHash: $sender);
+    $this->insertAttachment(1002, 12, NULL, 30, 'uploaded', claimExpires: $now + 60, senderHash: $sender);
+    $this->insertAttachment(1003, 11, NULL, 50, 'uploaded', claimExpires: $now + 60, senderHash: $other);
+    $this->insertAttachment(1004, 11, NULL, 60, 'uploaded', claimExpires: $now - 1, senderHash: $sender);
+    $this->insertAttachment(1005, 11, 101, 70, 'claimed', claimExpires: $now + 60, senderHash: $sender);
+    $this->insertAttachment(1006, 21, NULL, 80, 'uploaded', claimExpires: $now + 60, senderHash: $sender);
+    $this->insertAttachment(1007, 11, NULL, 90, 'uploaded', claimExpires: $now + 60);
+
+    $jurisdiction = $this->jurisdiction(7);
+    self::assertSame(70, $this->quota->pendingUploadBytesForJurisdiction($jurisdiction, $sender));
+    self::assertSame(50, $this->quota->pendingUploadBytesForJurisdiction($jurisdiction, $other));
+    self::assertSame(210, $this->quota->pendingUploadBytesForJurisdiction($jurisdiction));
+    self::assertSame(80, $this->quota->pendingUploadBytesForJurisdiction($this->jurisdiction(8), $sender));
+  }
+
+  /**
    * Inserts a minimal form schema row for an aggregate fixture.
    */
   private function insertForm(
@@ -195,9 +360,18 @@ final class AttachmentStorageQuotaKernelTest extends GroupKernelTestBase {
     ?int $organisationId = NULL,
     ?int $groupId = NULL,
   ): void {
-    $this->container->get('database')->insert('form_schema')
+    $database = $this->container->get('database');
+    $database->insert('form_schema_revision')->fields([
+      'id' => $id,
+      'revision_id' => $id,
+      'uid' => 0,
+      'status' => 1,
+      'label' => 'Quota form ' . $id,
+    ])->execute();
+    $database->insert('form_schema')
       ->fields([
         'id' => $id,
+        'revision_id' => $id,
         'uuid' => sprintf('00000000-0000-4000-8000-%012d', $id),
         'uid' => 0,
         'status' => 1,
@@ -230,9 +404,17 @@ final class AttachmentStorageQuotaKernelTest extends GroupKernelTestBase {
    * Inserts a minimal application row for an aggregate fixture.
    */
   private function insertApplication(int $id, int $schemaId, int $jurisdictionId): void {
-    $this->container->get('database')->insert('application')
+    $database = $this->container->get('database');
+    $database->insert('application_revision')->fields([
+      'id' => $id,
+      'revision_id' => $id,
+      'uid' => 0,
+      'status' => 1,
+    ])->execute();
+    $database->insert('application')
       ->fields([
         'id' => $id,
+        'revision_id' => $id,
         'uuid' => sprintf('10000000-0000-4000-8000-%012d', $id),
         'uid' => 0,
         'status' => 1,
@@ -255,6 +437,7 @@ final class AttachmentStorageQuotaKernelTest extends GroupKernelTestBase {
     ?int $claimExpires = NULL,
     ?int $fileId = NULL,
     ?int $derivativeFileId = NULL,
+    ?string $senderHash = NULL,
   ): void {
     $this->container->get('database')->insert('application_attachment')
       ->fields([
@@ -266,6 +449,7 @@ final class AttachmentStorageQuotaKernelTest extends GroupKernelTestBase {
         'field_application' => $applicationId,
         'field_field_id' => 'evidence',
         'field_claim_expires' => $claimExpires,
+        'field_upload_sender_hash' => $senderHash,
         'field_upload_status' => $uploadStatus,
         'field_analysis_status' => 'not_requested',
         'field_scan_status' => $scanStatus,
