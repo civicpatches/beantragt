@@ -6,15 +6,27 @@ namespace Drupal\Tests\beantragt_delivery\Unit\Controller;
 
 use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
+use Drupal\Component\Datetime\TimeInterface;
+use Drupal\Component\Uuid\UuidInterface;
 use Drupal\Core\Cache\Context\CacheContextsManager;
+use Drupal\Core\Database\Connection;
+use Drupal\Core\Database\Query\SelectInterface;
+use Drupal\Core\Database\StatementInterface;
 use Drupal\Core\DependencyInjection\ContainerBuilder;
+use Drupal\Core\Entity\EntityStorageInterface;
+use Drupal\Core\File\FileSystemInterface;
+use Drupal\Core\Lock\LockBackendInterface;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
+use Drupal\beantragt_application\Service\ApplicationDependentMutationLock;
+use Drupal\beantragt_application\Service\AttachmentScanServiceInterface;
 use Drupal\beantragt_delivery\Controller\DeliveryController;
 use Drupal\beantragt_delivery\Controller\ExternalResponseController;
 use Drupal\beantragt_delivery\Service\DeliveryDispatcher;
 use Drupal\beantragt_delivery\Service\DeliveryLogRepository;
+use Drupal\beantragt_delivery\Service\ExternalResponseRepository;
 use Drupal\beantragt_delivery\Service\ExternalResponseService;
 use Drupal\beantragt_delivery\Service\ScopeAccess;
+use Drupal\beantragt_notification\Service\NotificationMailer;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Access\AccessResult;
 use Drupal\Core\Session\AccountInterface;
@@ -101,6 +113,103 @@ final class ExternalResponseControllerTest extends UnitTestCase {
       'admin release' => [TRUE, ['administrator'], TRUE, TRUE, TRUE, TRUE, TRUE],
       'no update access' => [TRUE, ['administrator'], TRUE, FALSE, TRUE, TRUE, FALSE],
     ];
+  }
+
+  /**
+   * Release maps missing rows to 404 and domain or integrity failures to 409.
+   */
+  public function testReleaseMapsDomainAndIntegrityFailuresTo409(): void {
+    $account = $this->createMock(AccountInterface::class);
+    $account->method('isAuthenticated')->willReturn(TRUE);
+    $account->method('getRoles')->willReturn(['administrator']);
+    $account->method('hasPermission')->willReturn(TRUE);
+
+    $application = $this->createMock(ApplicationInterface::class);
+    $application->method('id')->willReturn(1);
+    $application->method('getCacheContexts')->willReturn([]);
+    $application->method('getCacheTags')->willReturn([]);
+    $application->method('getCacheMaxAge')->willReturn(0);
+    $application->method('access')->willReturnCallback(
+      static fn(string $op, mixed $user, bool $as_object = FALSE): mixed => $as_object ? AccessResult::allowed() : TRUE,
+    );
+
+    $stored_row = NULL;
+    $database = $this->createMock(Connection::class);
+    $database->method('select')->willReturnCallback(function (string $table) use (&$stored_row): SelectInterface {
+      $select = $this->createMock(SelectInterface::class);
+      $select->method('fields')->willReturnSelf();
+      $select->method('condition')->willReturnSelf();
+      $select->method('orderBy')->willReturnSelf();
+      $statement = $this->createMock(StatementInterface::class);
+      if ($table === 'beantragt_external_response') {
+        $statement->method('fetchAssoc')->willReturn($stored_row ?? FALSE);
+      }
+      else {
+        $statement->method('fetchAll')->willReturn([]);
+      }
+      $select->method('execute')->willReturn($statement);
+      return $select;
+    });
+
+    $app_storage = $this->createMock(EntityStorageInterface::class);
+    $app_storage->method('load')->with(1)->willReturn($application);
+    $manager = $this->createMock(EntityTypeManagerInterface::class);
+    $manager->method('getStorage')->willReturn($app_storage);
+    $lock = $this->createMock(LockBackendInterface::class);
+    $lock->method('acquire')->willReturn(TRUE);
+
+    $responses = new ExternalResponseService(
+      new ExternalResponseRepository($database),
+      $manager,
+      $this->createMock(FileSystemInterface::class),
+      NULL,
+      $this->createMock(AttachmentScanServiceInterface::class),
+      new ApplicationDependentMutationLock($manager, $lock),
+      $this->createMock(UuidInterface::class),
+      $this->createMock(TimeInterface::class),
+      $this->createMock(NotificationMailer::class),
+    );
+    $deliveries = new DeliveryController(
+      (new \ReflectionClass(DeliveryLogRepository::class))->newInstanceWithoutConstructor(),
+      (new \ReflectionClass(DeliveryDispatcher::class))->newInstanceWithoutConstructor(),
+      new ScopeAccess($this->createMock(EntityTypeManagerInterface::class)),
+    );
+    $controller = new ExternalResponseController($responses, $account, $deliveries);
+
+    try {
+      $controller->release($application, 'missing-id');
+      self::fail('Missing response should return 404.');
+    }
+    catch (NotFoundHttpException $exception) {
+      self::assertSame(404, $exception->getStatusCode());
+    }
+
+    $stored_row = [
+      'uuid' => 'receipt-id',
+      'application_id' => 1,
+      'kind' => ExternalResponseService::KIND_FILING_RECEIPT,
+    ];
+    $not_releasable = $controller->release($application, 'receipt-id');
+    self::assertSame(409, $not_releasable->getStatusCode());
+    self::assertSame(
+      ['error' => ['code' => 'response.not_releasable', 'details' => []]],
+      json_decode((string) $not_releasable->getContent(), TRUE, flags: JSON_THROW_ON_ERROR),
+    );
+
+    $stored_row = [
+      'uuid' => 'broken-id',
+      'application_id' => 1,
+      'kind' => ExternalResponseService::KIND_DECISION,
+      'source' => 'fit_connect',
+    ];
+    $integrity_failed = $controller->release($application, 'broken-id');
+    self::assertSame(409, $integrity_failed->getStatusCode());
+    self::assertSame('no-store, private', $integrity_failed->headers->get('Cache-Control'));
+    self::assertSame('nosniff', $integrity_failed->headers->get('X-Content-Type-Options'));
+    self::assertSame(
+      ['error' => ['code' => 'response.document_integrity_failed', 'details' => []]],
+      json_decode((string) $integrity_failed->getContent(), TRUE, flags: JSON_THROW_ON_ERROR),
+    );
   }
 
 }

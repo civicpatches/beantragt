@@ -13,7 +13,10 @@ use Drupal\Core\Database\Transaction;
  */
 final class ExternalResponseRepository {
 
-  public function __construct(private readonly Connection $database) {}
+  public function __construct(
+    private readonly Connection $database,
+    private readonly ?FitConnectReplyVerifier $replyVerifier = NULL,
+  ) {}
 
   /**
    * Defines response and document tables for install and update hooks.
@@ -74,6 +77,9 @@ final class ExternalResponseRepository {
           // Handed over to the mail room: when and by whom (uid).
           'postal_handed_over_at' => $timestamp,
           'postal_handed_over_by' => ['type' => 'int', 'unsigned' => TRUE, 'not null' => FALSE],
+          // Ordered SHA-512 digests of the complete imported document set (JSON
+          // list), verified before acknowledging, replaying or releasing.
+          'expected_documents' => ['type' => 'text', 'size' => 'normal', 'not null' => FALSE],
         ],
         'primary key' => ['uuid'],
         'unique keys' => ['external_identity' => ['source', 'external_id_hash']],
@@ -176,6 +182,34 @@ final class ExternalResponseRepository {
    */
   public function documents(string $uuid): array {
     return $this->database->select('beantragt_external_response_document', 'd')->fields('d')->condition('response_uuid', $uuid)->orderBy('file_id')->execute()->fetchAll(FetchAs::Associative);
+  }
+
+  /**
+   * Resolves the expected attachment count of a legacy FIT-Connect reply.
+   */
+  public function fitConnectExpectedDocumentCount(int $application_id, string $external_id_hash): ?int {
+    if (!$this->database->schema()->tableExists('beantragt_fit_reply_ack')) {
+      return NULL;
+    }
+    $rows = $this->database->select('beantragt_fit_reply_ack', 'a')
+      ->fields('a', ['reply_id', 'tags'])
+      ->condition('application_id', $application_id)
+      ->execute()
+      ->fetchAll(FetchAs::Associative);
+    foreach ($rows as $ack) {
+      if (!is_string($ack['reply_id'] ?? NULL) || !hash_equals($external_id_hash, hash('sha256', $ack['reply_id']))) {
+        continue;
+      }
+      $verifier = $this->replyVerifier ?? new FitConnectReplyVerifier();
+      try {
+        $tags = $verifier->parseAuthenticationTags((string) ($ack['tags'] ?? ''));
+      }
+      catch (\Throwable) {
+        return NULL;
+      }
+      return count($tags['attachments']);
+    }
+    return NULL;
   }
 
   /**

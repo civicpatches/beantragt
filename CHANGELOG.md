@@ -2,6 +2,12 @@
 
 Changes of the open edition. Earlier releases were not published.
 
+## 0.13.2 (2026-12-06)
+
+### Bug Fixes
+
+* **delivery:** verify complete document sets before reply acks (#277)
+
 ## 0.13.1 (2026-12-06)
 
 ### Bug Fixes

@@ -180,6 +180,30 @@ final class FitConnectReplyVerifier {
   }
 
   /**
+   * Parses and validates persisted authentication tags before acknowledgement.
+   *
+   * @return array{metadata: string, data: string, attachments: array<string, string>}
+   *   Validated authentication tag map with one to MAX_DOCUMENTS attachments.
+   */
+  public function parseAuthenticationTags(string $encoded): array {
+    try {
+      $decoded = json_decode($encoded, TRUE, 8, JSON_THROW_ON_ERROR);
+    }
+    catch (\Throwable) {
+      $this->fail();
+    }
+    if (!is_array($decoded)) {
+      $this->fail();
+    }
+    $canonical = $this->canonicalTags($decoded);
+    if ($canonical['attachments'] === [] || count($canonical['attachments']) > self::MAX_DOCUMENTS) {
+      $this->fail();
+    }
+    /** @var array{metadata: string, data: string, attachments: array<string, string>} $decoded */
+    return $decoded;
+  }
+
+  /**
    * Validates fixed SET claims and a signature from the trusted JWKS only.
    */
   private function verifySet(string $set, array $jwks, FitConnectSettings $settings, string $reply_id, string $case_id): array {

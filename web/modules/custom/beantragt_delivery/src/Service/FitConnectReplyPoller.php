@@ -201,12 +201,13 @@ final class FitConnectReplyPoller {
             $result['skipped']++;
             continue;
           }
-          $this->responses->verifyImport($application, 'fit_connect', $ack['reply_id']);
+          $tags = $this->verifier->parseAuthenticationTags((string) $ack['tags']);
+          $this->responses->verifyImport($application, 'fit_connect', $ack['reply_id'], count($tags['attachments']));
           $accepted_set = NULL;
           // A previous accept may have succeeded while its response was lost.
           foreach ($this->api->events($settings, $token, $ack['reply_id']) as $event) {
             try {
-              $this->verifier->verifyAcceptance($event, $jwks, $settings, $ack['reply_id'], $ack['case_id'], json_decode($ack['tags'], TRUE, flags: JSON_THROW_ON_ERROR));
+              $this->verifier->verifyAcceptance($event, $jwks, $settings, $ack['reply_id'], $ack['case_id'], $tags);
               $accepted_set = $event;
               break;
             }
@@ -215,8 +216,8 @@ final class FitConnectReplyPoller {
             }
           }
           if ($accepted_set === NULL) {
-            $accepted_set = $this->api->accept($settings, $token, $ack['reply_id'], json_decode($ack['tags'], TRUE, flags: JSON_THROW_ON_ERROR));
-            $this->verifier->verifyAcceptance($accepted_set, $jwks, $settings, $ack['reply_id'], $ack['case_id'], json_decode($ack['tags'], TRUE, flags: JSON_THROW_ON_ERROR));
+            $accepted_set = $this->api->accept($settings, $token, $ack['reply_id'], $tags);
+            $this->verifier->verifyAcceptance($accepted_set, $jwks, $settings, $ack['reply_id'], $ack['case_id'], $tags);
           }
           $this->cases->accepted($ack['reply_id'], $accepted_set);
           $result['accepted']++;

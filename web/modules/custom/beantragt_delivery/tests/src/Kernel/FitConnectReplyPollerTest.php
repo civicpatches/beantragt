@@ -6,6 +6,7 @@ namespace Drupal\Tests\beantragt_delivery\Kernel;
 
 use Drupal\beantragt_application\Service\ApplicationDataProtectionService;
 use Drupal\beantragt_delivery\Service\ProtectedResponseAccessException;
+use Drupal\beantragt_private_files\PrivateFileException;
 use Drupal\Core\Session\AccountInterface;
 use Psr\Log\LoggerInterface;
 use Drupal\beantragt_delivery\Exception\FitConnectTransportException;
@@ -70,6 +71,7 @@ final class FitConnectReplyPollerTest extends KernelTestBase {
   private const REPLY = '11111111-1111-4111-8111-111111111111';
   private const CASE_ID = '22222222-2222-4222-8222-222222222222';
   private const ATTACHMENT = '33333333-3333-4333-8333-333333333333';
+  private const ATTACHMENT_TWO = '55555555-5555-4555-8555-555555555555';
   private const EVENT = 'https://schema.fitko.de/fit-connect/events/';
   /**
    * Repository test fixture.
@@ -121,6 +123,16 @@ final class FitConnectReplyPollerTest extends KernelTestBase {
    * Whether the operator trusts the case system's release flag.
    */
   private bool $trustRelease = FALSE;
+
+  /**
+   * Whether the reply fixture carries two PDF attachments.
+   */
+  private bool $twoAttachments = FALSE;
+
+  /**
+   * Whether `/v2/replies` lists the fixture reply on subsequent polls.
+   */
+  private bool $listReplies = TRUE;
 
   /**
    * {@inheritdoc}
@@ -238,6 +250,142 @@ final class FitConnectReplyPollerTest extends KernelTestBase {
     self::assertSame(0, $result['accepted']);
     self::assertGreaterThan(0, $result['failed']);
     self::assertCount(1, $this->cases->pendingAcks());
+    self::assertSame(1, $this->acceptCalls);
+  }
+
+  /**
+   * A complete two-document reply imports and acknowledges both PDFs.
+   */
+  public function testCompleteMultiDocumentReplyImportsAndAcknowledges(): void {
+    $this->twoAttachments = TRUE;
+    $protection = new ApplicationDataProtectionService(
+      $this->createMock(EntityTypeManagerInterface::class), new NullLogger(),
+    );
+    $service = $this->service(TRUE, FALSE, 0, protection: $protection);
+    $result = $this->poller($service)->poll();
+    self::assertSame(1, $result['imported']);
+    self::assertSame(1, $result['accepted']);
+    self::assertSame(0, $result['failed']);
+    self::assertSame(2, $this->attachmentCalls);
+    self::assertSame(1, $this->acceptCalls);
+    self::assertSame([], $this->cases->pendingAcks());
+    $stored = $service->listForApplication($this->application, TRUE)[0];
+    self::assertCount(2, $stored['documents']);
+    self::assertSame(['bescheid.pdf', 'anlage.pdf'], array_column($stored['documents'], 'filename'));
+
+    // Pre-10018 row with matching ack count succeeds on download and release,
+    // and update 10018 backfills expected_documents for complete rows.
+    $row = $this->repository->findExternal('fit_connect', self::REPLY);
+    $expected = $row['expected_documents'];
+    $this->container->get('database')
+      ->update('beantragt_external_response')
+      ->fields(['expected_documents' => NULL])
+      ->condition('uuid', $row['uuid'])
+      ->execute();
+    $reader = $this->createMock(AccountInterface::class);
+    $reader->method('id')->willReturn(99);
+    $reader->method('getRoles')->willReturn([]);
+    $reader->method('hasPermission')
+      ->with(ExternalResponseService::PROTECTED_PERMISSION)
+      ->willReturn(TRUE);
+    $downloaded = $service->downloadContents(
+      $this->application, $row['uuid'], $stored['documents'][1]['id'], TRUE, $reader,
+    );
+    self::assertSame($stored['documents'][1]['sha512'], hash('sha512', $downloaded['bytes']));
+    self::assertSame('released', $service->release($this->application, $row['uuid'])['status']);
+
+    beantragt_delivery_update_10018();
+    self::assertSame($expected, $this->repository->findExternal('fit_connect', self::REPLY)['expected_documents']);
+  }
+
+  /**
+   * Missing one document row of a multi-document reply blocks acknowledgement.
+   */
+  public function testIncompleteMultiDocumentReplyBlocksPendingAcknowledgement(): void {
+    $this->twoAttachments = TRUE;
+    $logger = $this->createMock(LoggerInterface::class);
+    $logger->expects(self::never())->method('notice');
+    $protection = new ApplicationDataProtectionService(
+      $this->createMock(EntityTypeManagerInterface::class), $logger,
+    );
+    $service = $this->service(TRUE, FALSE, 0, protection: $protection);
+    $poller = $this->poller($service, reject_first_accept: TRUE);
+    $first = $poller->poll();
+    self::assertSame(1, $first['imported']);
+    self::assertSame(0, $first['accepted']);
+    self::assertSame(1, $first['failed']);
+    self::assertCount(1, $this->cases->pendingAcks());
+    self::assertSame(1, $this->acceptCalls);
+
+    // Delete one of the two document rows while the remaining row and its
+    // encrypted file remain completely authentic.
+    $response = $this->repository->findExternal('fit_connect', self::REPLY);
+    $documents = $this->repository->documents($response['uuid']);
+    self::assertCount(2, $documents);
+    $this->container->get('database')
+      ->delete('beantragt_external_response_document')
+      ->condition('uuid', $documents[1]['uuid'])
+      ->execute();
+
+    // Exercise both replay + pendingAcks while /v2/replies still lists it.
+    $replay_poll = $poller->poll();
+    self::assertSame(0, $replay_poll['imported']);
+    self::assertSame(0, $replay_poll['accepted']);
+    self::assertSame(2, $replay_poll['failed']);
+    self::assertSame(1, $this->acceptCalls);
+
+    // Exercise pendingAcks directly without re-downloading /v2/replies.
+    $this->listReplies = FALSE;
+    $second = $poller->poll();
+    self::assertSame(0, $second['accepted']);
+    self::assertSame(1, $second['failed']);
+    self::assertCount(1, $this->cases->pendingAcks());
+    self::assertSame(1, $this->acceptCalls);
+
+    // Even a pre-10018 row without expected_documents is blocked on ack,
+    // update backfill, release and download by the signed attachment tags.
+    $database = $this->container->get('database');
+    $database->update('beantragt_external_response')
+      ->fields(['expected_documents' => NULL])
+      ->condition('uuid', $response['uuid'])
+      ->execute();
+    beantragt_delivery_update_10018();
+    self::assertNull($this->repository->findExternal('fit_connect', self::REPLY)['expected_documents']);
+    $third = $poller->poll();
+    self::assertSame(0, $third['accepted']);
+    self::assertSame(1, $third['failed']);
+    self::assertCount(1, $this->cases->pendingAcks());
+    self::assertSame(1, $this->acceptCalls);
+    $reader = $this->createMock(AccountInterface::class);
+    $reader->method('id')->willReturn(99);
+    $reader->method('getRoles')->willReturn([]);
+    $reader->method('hasPermission')->willReturn(TRUE);
+    foreach ([
+      fn() => $service->release($this->application, $response['uuid']),
+      fn() => $service->downloadContents(
+        $this->application, $response['uuid'], $documents[0]['uuid'], TRUE, $reader,
+      ),
+    ] as $blocked_operation) {
+      try {
+        $blocked_operation();
+        self::fail('Incomplete legacy FIT-Connect reply passed.');
+      }
+      catch (PrivateFileException) {
+        $this->addToAssertionCount(1);
+      }
+    }
+
+    // Malformed persisted tags fail before any /accept HTTP call is made and
+    // are never accepted as a count source by update 10018.
+    $database->update('beantragt_fit_reply_ack')
+      ->fields(['tags' => '{"metadata":"bad","data":"bad","attachments":["not-a-map"]}'])
+      ->condition('reply_id', self::REPLY)
+      ->execute();
+    beantragt_delivery_update_10018();
+    self::assertNull($this->repository->findExternal('fit_connect', self::REPLY)['expected_documents']);
+    $fourth = $poller->poll();
+    self::assertSame(0, $fourth['accepted']);
+    self::assertSame(1, $fourth['failed']);
     self::assertSame(1, $this->acceptCalls);
   }
 
@@ -558,7 +706,7 @@ final class FitConnectReplyPollerTest extends KernelTestBase {
   /**
    * Poller.
    */
-  private function poller(ExternalResponseService $responses, bool $tamper = FALSE, bool $lose_acceptance = FALSE, ?callable $mutate_envelope = NULL, bool $wrong_acceptance_tags = FALSE, ?IntegrationRepository $integrations = NULL): FitConnectReplyPoller {
+  private function poller(ExternalResponseService $responses, bool $tamper = FALSE, bool $lose_acceptance = FALSE, ?callable $mutate_envelope = NULL, bool $wrong_acceptance_tags = FALSE, ?IntegrationRepository $integrations = NULL, bool $reject_first_accept = FALSE): FitConnectReplyPoller {
     $fixture = $this->fixture();
     if ($tamper) {
       $fixture['envelope']['encryptedData'] .= 'x';
@@ -573,8 +721,9 @@ final class FitConnectReplyPollerTest extends KernelTestBase {
     }
     $acceptance = $this->sign($acceptance_claims);
     $remote_accepted = FALSE;
+    $first_accept_rejected = FALSE;
     $http = $this->createMock(ClientInterface::class);
-    $http->method('request')->willReturnCallback(function (string $method, string $url, array $options) use ($fixture, $acceptance, $lose_acceptance, &$remote_accepted): Response {
+    $http->method('request')->willReturnCallback(function (string $method, string $url, array $options) use ($fixture, $acceptance, $lose_acceptance, $reject_first_accept, &$remote_accepted, &$first_accept_rejected): Response {
       $path = parse_url($url, PHP_URL_PATH);
       $json = static fn(array $value): Response => new Response(200, ['Content-Type' => 'application/json'], json_encode($value, JSON_THROW_ON_ERROR));
       $page = static fn(string $key, array $rows): array => [
@@ -591,7 +740,7 @@ final class FitConnectReplyPollerTest extends KernelTestBase {
         return $json($fixture['jwks']);
       }
       if (str_ends_with($path, '/v2/replies')) {
-        return $json($page('replies', [['replyId' => self::REPLY, 'caseId' => self::CASE_ID]]));
+        return $json($page('replies', $this->listReplies ? [['replyId' => self::REPLY, 'caseId' => self::CASE_ID]] : []));
       }
       if (str_contains($path, '/v2/cases/')) {
         return $json(['caseId' => self::CASE_ID, 'destinationId' => self::CASE_ID]);
@@ -603,12 +752,17 @@ final class FitConnectReplyPollerTest extends KernelTestBase {
         self::assertNotEmpty($this->repository->findExternal('fit_connect', self::REPLY));
         self::assertSame($fixture['tags'], $options['json']['authenticationTags']);
         $this->acceptCalls++;
+        if ($reject_first_accept && !$first_accept_rejected) {
+          $first_accept_rejected = TRUE;
+          return new Response(503);
+        }
         $remote_accepted = TRUE;
         return $lose_acceptance ? new Response(500) : new Response(200, ['Content-Type' => 'application/jose'], $acceptance);
       }
       if (str_contains($path, '/attachments/')) {
         $this->attachmentCalls++;
-        return new Response(200, ['Content-Type' => 'application/jose'], $fixture['attachments'][self::ATTACHMENT]);
+        $attachment_id = basename($path);
+        return new Response(200, ['Content-Type' => 'application/jose'], $fixture['attachments'][$attachment_id]);
       }
       if (str_ends_with($path, '/v2/replies/' . self::REPLY)) {
         return $json($fixture['envelope']);
@@ -689,19 +843,33 @@ final class FitConnectReplyPollerTest extends KernelTestBase {
         $metadata['contentStructure']['attachments'][0]['hash']['content'] = hash('sha512', $pdf);
       }
     }
+    $pdf_two = "%PDF-1.7\nSynthetic attachment two\n%%EOF\n";
+    if ($this->twoAttachments) {
+      $metadata['contentStructure']['attachments'][] = [
+        'attachmentId' => self::ATTACHMENT_TWO,
+        'purpose' => 'attachment',
+        'filename' => 'anlage.pdf',
+        'mimeType' => 'application/pdf',
+        'hash' => ['type' => 'sha512', 'content' => hash('sha512', $pdf_two)],
+      ];
+    }
     $encrypter = new FitConnectJweEncrypter();
+    $attachment_ids = $this->twoAttachments ? [self::ATTACHMENT, self::ATTACHMENT_TWO] : [self::ATTACHMENT];
     $envelope = [
       'replyId' => self::REPLY,
       'caseId' => self::CASE_ID,
-      'attachments' => [self::ATTACHMENT],
+      'attachments' => $attachment_ids,
       'encryptedMetadata' => $encrypter->encrypt(json_encode($metadata, JSON_THROW_ON_ERROR), $public),
       'encryptedData' => $encrypter->encrypt(json_encode($data, JSON_THROW_ON_ERROR), $public),
     ];
     $attachments = [self::ATTACHMENT => $encrypter->encrypt($pdf, $public, 'application/pdf')];
+    if ($this->twoAttachments) {
+      $attachments[self::ATTACHMENT_TWO] = $encrypter->encrypt($pdf_two, $public, 'application/pdf');
+    }
     $tags = [
       'metadata' => explode('.', $envelope['encryptedMetadata'])[4],
       'data' => explode('.', $envelope['encryptedData'])[4],
-      'attachments' => [self::ATTACHMENT => explode('.', $attachments[self::ATTACHMENT])[4]],
+      'attachments' => array_map(static fn(string $jwe): string => explode('.', $jwe)[4], $attachments),
     ];
     $claims = [
       '$schema' => 'https://schema.fitko.de/fit-connect/set-payload/1.2.2/set-payload.schema.json',

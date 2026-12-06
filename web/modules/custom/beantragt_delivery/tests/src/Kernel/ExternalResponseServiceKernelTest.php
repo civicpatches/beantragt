@@ -6,6 +6,7 @@ namespace Drupal\Tests\beantragt_delivery\Kernel;
 
 use Drupal\Core\Entity\Query\QueryInterface;
 use Drupal\Core\Field\FieldItemListInterface;
+use Drupal\Core\Session\AccountInterface;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_application\Service\ApplicationDependentMutationLock;
 use Drupal\beantragt_application\Service\AttachmentScanResult;
@@ -263,42 +264,327 @@ final class ExternalResponseServiceKernelTest extends KernelTestBase {
   }
 
   /**
+   * Multi-document responses store their expected set and reject missing rows.
+   */
+  public function testIncompleteMultiDocumentSetBlocksImportVerificationReplayAndRelease(): void {
+    $service = $this->service(TRUE, FALSE, 0);
+    $first = $this->document('bescheid.pdf', 'first');
+    $second = $this->document('rechtsbehelf.pdf', 'second');
+    $documents_input = [$first, $second];
+    $response = $service->ingest(
+      $this->application, 'fit_connect', 'reply-multi', 'case-multi', 'Bescheid mit Anlage', $documents_input,
+    );
+    $stored = $this->repository->find(['uuid' => $response['id']]);
+    self::assertSame(
+      [$first['sha512'], $second['sha512']],
+      json_decode((string) $stored['expected_documents'], TRUE, flags: JSON_THROW_ON_ERROR),
+    );
+
+    // Complete set passes import verification and rejects invalid tag counts.
+    $service->verifyImport($this->application, 'fit_connect', 'reply-multi', 2);
+    foreach ([0, 3, 11] as $bad_count) {
+      try {
+        $service->verifyImport($this->application, 'fit_connect', 'reply-multi', $bad_count);
+        self::fail('Invalid expected count should fail import verification.');
+      }
+      catch (PrivateFileException) {
+        $this->addToAssertionCount(1);
+      }
+    }
+
+    // Incomplete, reordered or substituted replay payloads are rejected while
+    // both stored rows remain intact.
+    $third = $this->document('ersatz.pdf', 'third');
+    $bad_replays = [
+      [$first],
+      [$second, $first],
+      [$first, $third],
+    ];
+    foreach ($bad_replays as $bad_payload) {
+      try {
+        $service->ingest(
+          $this->application, 'fit_connect', 'reply-multi', 'case-multi', 'Bescheid mit Anlage', $bad_payload,
+        );
+        self::fail('Mismatched replay payload should fail verification.');
+      }
+      catch (PrivateFileException) {
+        $this->addToAssertionCount(1);
+      }
+    }
+
+    // Unknown document UUID on an intact set fails with OutOfBoundsException.
+    try {
+      $service->downloadContents($this->application, $response['id'], 'unknown-doc-uuid', TRUE);
+      self::fail('Unknown document UUID should throw OutOfBoundsException.');
+    }
+    catch (\OutOfBoundsException) {
+      $this->addToAssertionCount(1);
+    }
+
+    // Mutating stored document digests or expected_documents fails closed.
+    $documents = $this->repository->documents($response['id']);
+    self::assertCount(2, $documents);
+    $database = $this->container->get('database');
+    $database->update('beantragt_external_response_document')
+      ->fields(['sha512' => $documents[1]['sha512']])
+      ->condition('uuid', $documents[0]['uuid'])
+      ->execute();
+    try {
+      $service->verifyImport($this->application, 'fit_connect', 'reply-multi', 2);
+      self::fail('Tampered document row sha512 was accepted.');
+    }
+    catch (PrivateFileException) {
+      $this->addToAssertionCount(1);
+    }
+    $database->update('beantragt_external_response_document')
+      ->fields(['sha512' => $documents[0]['sha512']])
+      ->condition('uuid', $documents[0]['uuid'])
+      ->execute();
+
+    $malformed_sets = [
+      '',
+      'null',
+      '[]',
+      '{"a":"' . $first['sha512'] . '"}',
+      json_encode([strtoupper($first['sha512']), $second['sha512']], JSON_THROW_ON_ERROR),
+      json_encode([$second['sha512'], $first['sha512']], JSON_THROW_ON_ERROR),
+    ];
+    foreach ($malformed_sets as $bad_expected) {
+      $database->update('beantragt_external_response')
+        ->fields(['expected_documents' => $bad_expected])
+        ->condition('uuid', $response['id'])
+        ->execute();
+      try {
+        $service->verifyImport($this->application, 'fit_connect', 'reply-multi', 2);
+        self::fail('Malformed or reordered expected_documents was accepted.');
+      }
+      catch (PrivateFileException) {
+        $this->addToAssertionCount(1);
+      }
+    }
+    $database->update('beantragt_external_response')
+      ->fields(['expected_documents' => $stored['expected_documents']])
+      ->condition('uuid', $response['id'])
+      ->execute();
+
+    // An extra third document row when two are expected fails closed across
+    // import verification, release, download and replay.
+    $database->insert('beantragt_external_response_document')
+      ->fields([
+        'uuid' => 'extra-doc-uuid',
+        'response_uuid' => $response['id'],
+        'file_id' => (int) $documents[1]['file_id'] + 100,
+        'sha512' => $third['sha512'],
+      ])
+      ->execute();
+    foreach ([
+      fn() => $service->verifyImport($this->application, 'fit_connect', 'reply-multi', 2),
+      fn() => $service->verifyImport($this->application, 'fit_connect', 'reply-multi'),
+      fn() => $service->release($this->application, $response['id']),
+      fn() => $service->downloadContents($this->application, $response['id'], $documents[0]['uuid'], TRUE),
+      fn() => $service->ingest(
+        $this->application, 'fit_connect', 'reply-multi', 'case-multi', 'Bescheid mit Anlage', $documents_input,
+      ),
+    ] as $extra_row_operation) {
+      try {
+        $extra_row_operation();
+        self::fail('Extra stored document row was accepted.');
+      }
+      catch (PrivateFileException) {
+        $this->addToAssertionCount(1);
+      }
+    }
+    $database->delete('beantragt_external_response_document')
+      ->condition('uuid', 'extra-doc-uuid')
+      ->execute();
+
+    // Remove the second document row while keeping the first row intact.
+    $database->delete('beantragt_external_response_document')
+      ->condition('uuid', $documents[1]['uuid'])
+      ->execute();
+
+    $applicant = $this->createMock(AccountInterface::class);
+    $applicant->method('id')->willReturn(7);
+    foreach ([
+      fn() => $service->verifyImport($this->application, 'fit_connect', 'reply-multi', 2),
+      fn() => $service->verifyImport($this->application, 'fit_connect', 'reply-multi'),
+      fn() => $service->release($this->application, $response['id']),
+      fn() => $service->downloadContents($this->application, $response['id'], $documents[0]['uuid'], TRUE),
+      fn() => $service->ingest(
+        $this->application, 'fit_connect', 'reply-multi', 'case-multi', 'Bescheid mit Anlage', $documents_input,
+      ),
+    ] as $operation) {
+      try {
+        $operation();
+        self::fail('Incomplete stored document set was accepted.');
+      }
+      catch (PrivateFileException) {
+        $this->addToAssertionCount(1);
+      }
+    }
+
+    // Even an already-released response refuses partial downloads and never
+    // records applicant retrieval evidence when a sibling row is missing.
+    $database->update('beantragt_external_response')
+      ->fields(['released' => 1000, 'available' => 1000])
+      ->condition('uuid', $response['id'])
+      ->execute();
+    try {
+      $service->downloadContents($this->application, $response['id'], $documents[0]['uuid'], FALSE, $applicant);
+      self::fail('Applicant received a partial multi-document notice.');
+    }
+    catch (PrivateFileException) {
+      self::assertNull($this->repository->find(['uuid' => $response['id']])['retrieved']);
+    }
+  }
+
+  /**
+   * Update 10018 is idempotent and legacy rows require an expected tag count.
+   */
+  public function testUpdate10018AddsExpectedDocumentsAndLegacyRowsRequireTagCount(): void {
+    require_once dirname(__DIR__, 3) . '/beantragt_delivery.install';
+    $database = $this->container->get('database');
+    $database->schema()->dropTable('beantragt_external_response');
+    $legacy_schema = ExternalResponseRepository::schema()['beantragt_external_response'];
+    unset($legacy_schema['fields']['expected_documents']);
+    $database->schema()->createTable('beantragt_external_response', $legacy_schema);
+    self::assertFalse($database->schema()->fieldExists('beantragt_external_response', 'expected_documents'));
+
+    beantragt_delivery_update_10018();
+    beantragt_delivery_update_10018();
+    self::assertTrue($database->schema()->fieldExists('beantragt_external_response', 'expected_documents'));
+
+    $service = $this->service(TRUE, TRUE, 1);
+    $response = $service->ingest($this->application, 'fit_connect', 'reply-legacy-set', 'case-legacy', 'Bescheid', [$this->document()]);
+    $database->update('beantragt_external_response')
+      ->fields(['expected_documents' => NULL])
+      ->condition('uuid', $response['id'])
+      ->execute();
+
+    foreach ([
+      fn() => $service->verifyImport($this->application, 'fit_connect', 'reply-legacy-set'),
+      fn() => $service->release($this->application, $response['id']),
+      fn() => $service->downloadContents(
+        $this->application, $response['id'], $response['documents'][0]['id'], TRUE,
+      ),
+    ] as $legacy_operation) {
+      try {
+        $legacy_operation();
+        self::fail('Legacy FIT-Connect row without stored set or ack tags passed.');
+      }
+      catch (PrivateFileException) {
+        $this->addToAssertionCount(1);
+      }
+    }
+
+    try {
+      $service->verifyImport($this->application, 'fit_connect', 'reply-legacy-set', 2);
+      self::fail('Legacy row with one document passed expected count of two.');
+    }
+    catch (PrivateFileException) {
+      $this->addToAssertionCount(1);
+    }
+
+    $service->verifyImport($this->application, 'fit_connect', 'reply-legacy-set', 1);
+
+    // Multi-document docgen responses replay cleanly when complete, fail closed
+    // when expected_documents is NULL, and are backfilled by update 10018.
+    $doc_one = $this->document('brief.pdf', 'docgen-one');
+    $doc_two = $this->document('deckblatt.pdf', 'docgen-two');
+    $docgen = $service->ingest(
+      $this->application, 'docgen', 'docgen-legacy', '', 'Schreiben', [$doc_one, $doc_two], FALSE, isDecision: FALSE,
+    );
+    $docgen_replay = $service->ingest(
+      $this->application, 'docgen', 'docgen-legacy', '', 'Schreiben', [$doc_one, $doc_two], FALSE, isDecision: FALSE,
+    );
+    self::assertSame($docgen['id'], $docgen_replay['id']);
+    foreach ([[$doc_one], [$doc_two, $doc_one]] as $bad_docgen_replay) {
+      try {
+        $service->ingest(
+          $this->application, 'docgen', 'docgen-legacy', '', 'Schreiben', $bad_docgen_replay, FALSE, isDecision: FALSE,
+        );
+        self::fail('Incomplete or reordered multi-document docgen replay passed.');
+      }
+      catch (PrivateFileException) {
+        $this->addToAssertionCount(1);
+      }
+    }
+
+    $database->update('beantragt_external_response')
+      ->fields(['expected_documents' => NULL])
+      ->condition('uuid', $docgen['id'])
+      ->execute();
+    foreach ([
+      fn() => $service->verifyImport($this->application, 'docgen', 'docgen-legacy'),
+      fn() => $service->release($this->application, $docgen['id']),
+    ] as $unbackfilled_docgen_op) {
+      try {
+        $unbackfilled_docgen_op();
+        self::fail('Docgen row with NULL expected_documents passed before backfill.');
+      }
+      catch (PrivateFileException) {
+        $this->addToAssertionCount(1);
+      }
+    }
+
+    beantragt_delivery_update_10018();
+    self::assertSame(
+      [$doc_one['sha512'], $doc_two['sha512']],
+      json_decode((string) $this->repository->find(['uuid' => $docgen['id']])['expected_documents'], TRUE, flags: JSON_THROW_ON_ERROR),
+    );
+    self::assertSame('released', $service->release($this->application, $docgen['id'])['status']);
+  }
+
+  /**
    * Builds the service under test with scanner, file, mailer and lock doubles.
    */
   private function service(bool $clean, bool $sent, int $notifications, ?SemanticStatusChanger $changer = NULL, ?Publication $firstPublication = NULL): ExternalResponseService {
-    $file = $this->createMock(FileInterface::class);
-    $file->method('id')->willReturn(12);
-    $file->method('getFilename')->willReturn('bescheid.pdf');
-    $uri = '';
-    $file->method('getFileUri')->willReturnCallback(static function () use (&$uri): string {
-      return $uri;
-    });
-    $file->method('setPermanent')->willReturnCallback(function () use ($file): FileInterface {
-      self::assertNotEmpty($this->repository->documents('uuid-1'));
-      self::assertTrue($this->container->get('database')->inTransaction());
-      return $file;
-    });
+    $files = [];
+    $next_id = 12;
     $file_storage = $this->createMock(EntityStorageInterface::class);
     $query = $this->createMock(QueryInterface::class);
     $query->method('accessCheck')->willReturnSelf();
     $query->method('condition')->willReturnSelf();
     $query->method('execute')->willReturn([]);
     $file_storage->method('getQuery')->willReturn($query);
-    $file_storage->method('load')->with(12)->willReturn($file);
+    $file_storage->method('load')->willReturnCallback(static function (int|string $id) use (&$files): ?FileInterface {
+      return $files[(int) $id]['file'] ?? NULL;
+    });
     $app_storage = $this->createMock(EntityStorageInterface::class);
     $app_storage->method('load')->with(1)->willReturn($this->application);
     $manager = $this->createMock(EntityTypeManagerInterface::class);
     $manager->method('getStorage')->willReturnMap([['application', $app_storage], ['file', $file_storage]]);
-    $bytes = $this->document()['bytes'];
     $store = $this->createMock(PrivateFileStore::class);
     $store->method('exists')->willReturn(TRUE);
-    $store->method('read')->willReturn($bytes);
-    $store->method('plaintextSize')->willReturn(strlen($bytes));
-    $store->method('writeWithReceipt')->willReturnCallback(function (string $plaintext, string $destination) use ($file, &$uri, $firstPublication): array {
-      if ($firstPublication !== NULL && $uri !== '') {
+    $store->method('read')->willReturnCallback(static function (FileInterface $file) use (&$files): string {
+      return $files[(int) $file->id()]['bytes'] ?? '';
+    });
+    $store->method('plaintextSize')->willReturnCallback(static function (FileInterface $file) use (&$files): int {
+      return strlen($files[(int) $file->id()]['bytes'] ?? '');
+    });
+    $store->method('writeWithReceipt')->willReturnCallback(function (string $plaintext, string $destination) use (&$files, &$next_id, $firstPublication): array {
+      if ($firstPublication !== NULL && $files !== []) {
         throw new PrivateFileException('Simulated second write failure.');
       }
-      $uri = $destination;
+      $id = $next_id++;
+      $filename = 'bescheid.pdf';
+      $file = $this->createMock(FileInterface::class);
+      $file->method('id')->willReturn($id);
+      $file->method('getFileUri')->willReturn($destination);
+      $file->method('setFilename')->willReturnCallback(static function (string $name) use (&$filename, $file): FileInterface {
+        $filename = $name;
+        return $file;
+      });
+      $file->method('getFilename')->willReturnCallback(static function () use (&$filename): string {
+        return $filename;
+      });
+      $response_uuid = basename(dirname($destination));
+      $file->method('setPermanent')->willReturnCallback(function () use ($file, $response_uuid): FileInterface {
+        self::assertNotEmpty($this->repository->documents($response_uuid));
+        self::assertTrue($this->container->get('database')->inTransaction());
+        return $file;
+      });
+      $files[$id] = ['file' => $file, 'bytes' => $plaintext];
       return [$file, $firstPublication ?? $this->createMock(Publication::class)];
     });
     if (!$clean) {
@@ -325,11 +611,11 @@ final class ExternalResponseServiceKernelTest extends KernelTestBase {
   /**
    * Returns a valid PDF document payload for ingestion.
    */
-  private function document(): array {
-    $bytes = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF";
+  private function document(string $filename = 'bescheid.pdf', string $marker = 'default'): array {
+    $bytes = "%PDF-1.4\n% " . $marker . "\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF";
     return [
       'bytes' => $bytes,
-      'filename' => 'bescheid.pdf',
+      'filename' => $filename,
       'mimeType' => 'application/pdf',
       'sha512' => hash('sha512', $bytes),
     ];

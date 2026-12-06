@@ -30,6 +30,7 @@ final class HistoricalUpdateSchemaTest extends UnitTestCase {
       10014 => 'a601ffa38865cab7cdd56b2b346ef98d2b480f4aa0e2d06ca569434aef54fe83',
       10015 => 'eff9b7b419ed75d337d770887d1aadc672b6142f0c1555e795b2afb8eeb38669',
       10016 => '6c87c960f0fba88ec6db31c944ccf27795211afd2ec255dd3edf192eda240b2d',
+      10018 => '04329d6f62c1b586944cce76e53e5300d550a120fd0091a7d6c95199fe50b101',
     ];
     $source = file($module . '/beantragt_delivery.install');
     foreach ($hashes as $update => $hash) {
@@ -56,6 +57,8 @@ final class HistoricalUpdateSchemaTest extends UnitTestCase {
     self::assertSame(64, _beantragt_delivery_update_schema(10015)['external_response_fields']['outcome_label']['length']);
     self::assertSame('', _beantragt_delivery_update_schema(10016)['external_response_fields']['delivery_route']['default']);
     self::assertSame(0, _beantragt_delivery_update_schema(10016)['external_response_fields']['is_decision']['default']);
+    self::assertSame('text', _beantragt_delivery_update_schema(10018)['external_response_fields']['expected_documents']['type']);
+    self::assertFalse(_beantragt_delivery_update_schema(10018)['external_response_fields']['expected_documents']['not null']);
   }
 
 }

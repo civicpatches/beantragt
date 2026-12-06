@@ -108,7 +108,9 @@ services:
 
   beantragt_delivery.external_response_repository:
     class: Drupal\beantragt_delivery\Service\ExternalResponseRepository
-    arguments: ['@database']
+    arguments:
+      - '@database'
+      - '@beantragt_delivery.fit_connect_reply_verifier'
 
   beantragt_delivery.external_response_service:
     class: Drupal\beantragt_delivery\Service\ExternalResponseService

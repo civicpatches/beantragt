@@ -490,7 +490,7 @@ function _beantragt_delivery_normalize_keys_10006(): void {
  * These versioned snapshots must not be edited when hook_schema evolves.
  */
 function _beantragt_delivery_update_schema(int $update): array {
-  if (!in_array($update, [10004, 10005, 10006, 10007, 10008, 10009, 10013, 10014, 10015, 10016], TRUE)) {
+  if (!in_array($update, [10004, 10005, 10006, 10007, 10008, 10009, 10013, 10014, 10015, 10016, 10018], TRUE)) {
     throw new UpdateException('Unknown historical delivery schema update.');
   }
   return json_decode((string) file_get_contents(__DIR__ . '/updates/schema-' . $update . '.json'), TRUE, 128, JSON_THROW_ON_ERROR);
@@ -822,4 +822,121 @@ function beantragt_delivery_update_10017(): string {
     ->condition('contains_protected', 0)
     ->execute();
   return sprintf('Protected %d existing FIT-Connect responses.', $count);
+}
+
+/**
+ * Parses a persisted FIT-Connect authentication tag map for update 10018.
+ */
+function _beantragt_delivery_ack_attachment_count_10018(string $encoded): ?int {
+  if ($encoded === '' || strlen($encoded) > 16384) {
+    return NULL;
+  }
+  try {
+    $decoded = json_decode($encoded, TRUE, 8, JSON_THROW_ON_ERROR);
+  }
+  catch (\Throwable) {
+    return NULL;
+  }
+  if (!is_array($decoded) || array_is_list($decoded)) {
+    return NULL;
+  }
+  $keys = array_keys($decoded);
+  sort($keys);
+  if ($keys !== ['attachments', 'data', 'metadata']
+    || !is_array($decoded['attachments'])
+    || array_is_list($decoded['attachments'])
+    || count($decoded['attachments']) > 10) {
+    return NULL;
+  }
+  foreach ([$decoded['metadata'], $decoded['data'], ...array_values($decoded['attachments'])] as $tag) {
+    if (!is_string($tag) || !preg_match('/^[A-Za-z0-9_-]{22}$/D', $tag)) {
+      return NULL;
+    }
+  }
+  foreach (array_keys($decoded['attachments']) as $attachment_id) {
+    if (!is_string($attachment_id)
+      || !preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iD', $attachment_id)) {
+      return NULL;
+    }
+  }
+  return count($decoded['attachments']);
+}
+
+/**
+ * Adds and backfills the expected document set column on external responses.
+ *
+ * Pre-existing FIT-Connect responses are backfilled only when their stored
+ * document rows match the authenticated attachment tags; non-FIT responses are
+ * backfilled from their stored document rows; incomplete rows stay NULL and
+ * fail closed on acknowledgement, release and download.
+ */
+function beantragt_delivery_update_10018(): string {
+  $database = \Drupal::database();
+  $schema = $database->schema();
+  if (!$schema->tableExists('beantragt_external_response')) {
+    return 'No external responses table.';
+  }
+  foreach (_beantragt_delivery_update_schema(10018)['external_response_fields'] as $name => $definition) {
+    if (!$schema->fieldExists('beantragt_external_response', $name)) {
+      $schema->addField('beantragt_external_response', $name, $definition);
+    }
+  }
+  if (!$schema->tableExists('beantragt_external_response_document')) {
+    return 'Added the expected document set to external responses.';
+  }
+  $acks_by_key = [];
+  if ($schema->tableExists('beantragt_fit_reply_ack')) {
+    foreach ($database->select('beantragt_fit_reply_ack', 'a')->fields('a', ['reply_id', 'application_id', 'tags'])->execute() as $ack) {
+      if (!is_string($ack->reply_id ?? NULL)) {
+        continue;
+      }
+      $count = _beantragt_delivery_ack_attachment_count_10018((string) ($ack->tags ?? ''));
+      if ($count !== NULL) {
+        $acks_by_key[(int) $ack->application_id . ':' . hash('sha256', $ack->reply_id)] = $count;
+      }
+    }
+  }
+  $backfilled = 0;
+  $responses = $database->select('beantragt_external_response', 'r')
+    ->fields('r', ['uuid', 'source', 'application_id', 'external_id_hash'])
+    ->isNull('expected_documents')
+    ->execute();
+  foreach ($responses as $response) {
+    $digests = array_map(
+      'strtolower',
+      $database->select('beantragt_external_response_document', 'd')
+        ->fields('d', ['sha512'])
+        ->condition('response_uuid', $response->uuid)
+        ->orderBy('file_id')
+        ->execute()
+        ->fetchCol(),
+    );
+    if ((string) $response->source === 'fit_connect') {
+      $expected_count = $acks_by_key[(int) $response->application_id . ':' . (string) $response->external_id_hash] ?? NULL;
+      if ($expected_count === NULL || count($digests) !== $expected_count) {
+        continue;
+      }
+    }
+    elseif ($digests === [] || count($digests) > 10) {
+      continue;
+    }
+    $valid = TRUE;
+    foreach ($digests as $digest) {
+      if (!preg_match('/^[a-f0-9]{128}$/D', $digest)) {
+        $valid = FALSE;
+        break;
+      }
+    }
+    if ($valid) {
+      $updated = $database->update('beantragt_external_response')
+        ->fields(['expected_documents' => json_encode($digests, JSON_THROW_ON_ERROR)])
+        ->condition('uuid', $response->uuid)
+        ->isNull('expected_documents')
+        ->execute();
+      if ($updated > 0) {
+        $backfilled++;
+      }
+    }
+  }
+  return sprintf('Added the expected document set to external responses (backfilled %d complete response(s)).', $backfilled);
 }

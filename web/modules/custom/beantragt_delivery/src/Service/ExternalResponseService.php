@@ -182,7 +182,12 @@ final class ExternalResponseService {
         if ((int) $existing['application_id'] !== (int) $application->id()) {
           throw new \UnexpectedValueException('External response is assigned to another application.');
         }
-        $this->verifyResponseDocuments($application, $existing);
+        $this->validateDocuments($documents);
+        $replay_digests = array_values(array_map(
+          static fn(array $document): string => strtolower($document['sha512']),
+          $documents,
+        ));
+        $this->verifyResponseDocuments($application, $existing, count($replay_digests), $replay_digests);
         return [$this->serialize($application, $existing), FALSE];
       }
       $this->validateDocuments($documents);
@@ -231,6 +236,10 @@ final class ExternalResponseService {
         'delivery_route' => '',
         'route_reason' => NULL,
         'postal_due_at' => NULL,
+        'expected_documents' => json_encode(
+          array_map(static fn(array $document_row): string => $document_row['sha512'], $rows),
+          JSON_THROW_ON_ERROR,
+        ),
       ];
       if ($released) {
         // Provisioning fixes the route for the lifetime of the response.
@@ -282,14 +291,20 @@ final class ExternalResponseService {
   }
 
   /**
-   * Requires a durable and readable import before acknowledging a reply.
+   * Requires a durable, complete and readable import before acknowledging.
    */
-  public function verifyImport(ApplicationInterface $application, string $source, string $external_id): void {
+  public function verifyImport(ApplicationInterface $application, string $source, string $external_id, ?int $expected_count = NULL): void {
+    if ($expected_count !== NULL && ($expected_count < 1 || $expected_count > 10)) {
+      throw new PrivateFileException('External response expected document count is invalid.');
+    }
     $row = $this->repository->findExternal($source, $external_id);
     if ($row === NULL || (int) $row['application_id'] !== (int) $application->id()) {
       throw new \OutOfBoundsException('External response not found.');
     }
-    $this->verifyResponseDocuments($application, $row);
+    if ($expected_count === NULL && ($row['expected_documents'] ?? NULL) === NULL) {
+      throw new PrivateFileException('External response expected document set is missing.');
+    }
+    $this->verifyResponseDocuments($application, $row, $expected_count);
   }
 
   /**
@@ -400,25 +415,21 @@ final class ExternalResponseService {
     if ($protected && ($reader === NULL || !$reader->hasPermission(self::PROTECTED_PERMISSION) || !$this->dataProtection instanceof ApplicationDataProtectionService)) {
       throw new ProtectedResponseAccessException('Protected external response requires the protected-data permission.');
     }
-    foreach ($this->repository->documents($response_uuid) as $document) {
-      if ($document['uuid'] !== $file_uuid) {
-        continue;
-      }
-      $file = $this->loadDocument($application, $response_uuid, $document);
-      if ($protected) {
-        $this->dataProtection->logProtectedReveal($application, $reader, 'external_response_download');
-      }
-      $bytes = $this->readDocument($file, $document, $row['source']);
-      // Retrieval evidence: only the positively identified applicant of a
-      // released response (pending ones are refused above for non-staff),
-      // never staff, the service account or a bulk case.
-      if (!$staff && $reader !== NULL && $this->isApplicant($application, $reader)) {
-        $this->confirmedMailbox?->auditRead($application, $reader);
-        $this->repository->retrieved($response_uuid, $this->time->getCurrentTime());
-      }
-      return ['file' => $file, 'bytes' => $bytes];
+    $selected = $this->verifyResponseDocuments($application, $row, requested_uuid: $file_uuid);
+    if ($selected === NULL) {
+      throw new \OutOfBoundsException('External response document not found.');
     }
-    throw new \OutOfBoundsException('External response document not found.');
+    if ($protected) {
+      $this->dataProtection->logProtectedReveal($application, $reader, 'external_response_download');
+    }
+    // Retrieval evidence: only the positively identified applicant of a
+    // released response (pending ones are refused above for non-staff),
+    // never staff, the service account or a bulk case.
+    if (!$staff && $reader !== NULL && $this->isApplicant($application, $reader)) {
+      $this->confirmedMailbox?->auditRead($application, $reader);
+      $this->repository->retrieved($response_uuid, $this->time->getCurrentTime());
+    }
+    return $selected;
   }
 
   /**
@@ -446,20 +457,129 @@ final class ExternalResponseService {
   }
 
   /**
-   * Checks all referenced PDFs before confirming a replay or provision.
+   * Checks the complete expected PDF set before replay, ack, release or read.
+   *
+   * @param \Drupal\beantragt_application\Entity\ApplicationInterface $application
+   *   Application owning the response.
+   * @param array<string, mixed> $row
+   *   Stored external response row.
+   * @param int|null $expected_count
+   *   Expected document count from authenticated tags or replay input.
+   * @param list<string>|null $expected_digests
+   *   Expected ordered lowercase SHA-512 digests when verifying a replay.
+   * @param string|null $requested_uuid
+   *   Single document UUID to retain in memory when serving a download.
+   *
+   * @return array{file: \Drupal\file\FileInterface, bytes: string}|null
+   *   The requested verified document when $requested_uuid is set, else NULL.
    */
-  private function verifyResponseDocuments(ApplicationInterface $application, array $row): void {
+  private function verifyResponseDocuments(
+    ApplicationInterface $application,
+    array $row,
+    ?int $expected_count = NULL,
+    ?array $expected_digests = NULL,
+    ?string $requested_uuid = NULL,
+  ): ?array {
     $documents = $this->repository->documents($row['uuid']);
     $limit = $row['source'] === 'fit_connect' ? FitConnectReplyVerifier::MAX_TOTAL_DOCUMENT_BYTES : self::MAX_TOTAL_BYTES;
     if ($documents === [] || count($documents) > 10) {
       throw new PrivateFileException('External response document set is incomplete.');
     }
+    $stored_expected = $this->decodeExpectedDocuments($row['expected_documents'] ?? NULL);
+    if ($stored_expected === NULL && $expected_count === NULL) {
+      if (($row['source'] ?? '') === 'fit_connect') {
+        $expected_count = $this->repository->fitConnectExpectedDocumentCount(
+          (int) $row['application_id'],
+          (string) $row['external_id_hash'],
+        );
+      }
+      if ($expected_count === NULL) {
+        throw new PrivateFileException('External response expected document set is missing.');
+      }
+    }
+    if ($expected_count !== NULL && count($documents) !== $expected_count) {
+      throw new PrivateFileException('External response document set is incomplete.');
+    }
+    if ($stored_expected !== NULL) {
+      if ($expected_count !== NULL && count($stored_expected) !== $expected_count) {
+        throw new PrivateFileException('External response document set is incomplete.');
+      }
+      $this->assertDocumentDigestsMatch($stored_expected, $documents);
+    }
+    if ($expected_digests !== NULL) {
+      $this->assertDocumentDigestsMatch($expected_digests, $documents);
+    }
+    if ($requested_uuid !== NULL) {
+      $known_uuids = array_map(static fn(array $doc): string => (string) $doc['uuid'], $documents);
+      if (!in_array($requested_uuid, $known_uuids, TRUE)) {
+        throw new \OutOfBoundsException('External response document not found.');
+      }
+    }
     $total = 0;
+    $selected = NULL;
     foreach ($documents as $document) {
       $file = $this->loadDocument($application, $row['uuid'], $document);
-      $total += strlen($this->readDocument($file, $document, $row['source']));
+      $bytes = $this->readDocument($file, $document, $row['source']);
+      $total += strlen($bytes);
       if ($total > $limit) {
         throw new PrivateFileException('External response document set exceeds its size limit.');
+      }
+      if ($requested_uuid !== NULL && (string) $document['uuid'] === $requested_uuid) {
+        $selected = ['file' => $file, 'bytes' => $bytes];
+      }
+    }
+    return $selected;
+  }
+
+  /**
+   * Decodes the persisted ordered list of expected SHA-512 digests.
+   *
+   * @return list<string>|null
+   *   Lowercase SHA-512 digests, or NULL for legacy rows without stored set.
+   */
+  private function decodeExpectedDocuments(mixed $encoded): ?array {
+    if ($encoded === NULL) {
+      return NULL;
+    }
+    if (!is_string($encoded)) {
+      throw new PrivateFileException('External response expected document set is invalid.');
+    }
+    try {
+      $decoded = json_decode($encoded, TRUE, 4, JSON_THROW_ON_ERROR);
+    }
+    catch (\JsonException $exception) {
+      throw new PrivateFileException('External response expected document set is invalid.', 0, $exception);
+    }
+    if (!is_array($decoded) || !array_is_list($decoded) || $decoded === [] || count($decoded) > 10) {
+      throw new PrivateFileException('External response expected document set is invalid.');
+    }
+    $digests = [];
+    foreach ($decoded as $digest) {
+      if (!is_string($digest) || !preg_match('/^[a-f0-9]{128}$/D', $digest)) {
+        throw new PrivateFileException('External response expected document set is invalid.');
+      }
+      $digests[] = $digest;
+    }
+    return $digests;
+  }
+
+  /**
+   * Compares the ordered stored document rows against an expected digest list.
+   *
+   * @param list<string> $expected
+   *   Ordered lowercase SHA-512 digests.
+   * @param array<int, array<string, mixed>> $documents
+   *   Stored document rows ordered by file_id.
+   */
+  private function assertDocumentDigestsMatch(array $expected, array $documents): void {
+    if (count($documents) !== count($expected)) {
+      throw new PrivateFileException('External response document set is incomplete.');
+    }
+    $values = array_values($documents);
+    foreach ($expected as $index => $expected_digest) {
+      $actual = strtolower((string) ($values[$index]['sha512'] ?? ''));
+      if (!hash_equals($expected_digest, $actual)) {
+        throw new PrivateFileException('External response document set is incomplete.');
       }
     }
   }

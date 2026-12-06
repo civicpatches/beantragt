@@ -105,6 +105,13 @@ final class ExternalResponseController extends ControllerBase {
         ['Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff'],
       );
     }
+    catch (PrivateFileException) {
+      return new JsonResponse(
+        ['error' => ['code' => 'response.document_integrity_failed', 'details' => []]],
+        409,
+        ['Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff'],
+      );
+    }
   }
 
   /**

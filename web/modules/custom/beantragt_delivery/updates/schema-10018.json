@@ -1,0 +1,9 @@
+{
+    "external_response_fields": {
+        "expected_documents": {
+            "type": "text",
+            "size": "normal",
+            "not null": false
+        }
+    }
+}
