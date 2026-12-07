@@ -471,7 +471,161 @@ function beantragt_starter_dog_tax_reduction_options_en(): array {
 }
 
 /**
- * Returns exactly four bilingual starter form definitions.
+ * Returns the canonical FIM S05000039 dog tax registration sections.
+ *
+ * @return array<int, array<string, mixed>>
+ *   FormSchema sections for dog tax registration with reduction.
+ */
+function beantragt_starter_dog_tax_reduction_sections(): array {
+  return [
+    beantragt_starter_fim_applicant_section(),
+    beantragt_starter_section(
+      'dog',
+      'Angaben zum Hund',
+      'Dog details',
+      'Bitte machen Sie die Angaben zum anzumeldenden Hund. Pro Antrag wird ein Hund angemeldet. Wird der Hund an einer anderen Anschrift gehalten, fragt die Stadtkasse die Anschrift gesondert bei Ihnen an.',
+      'Please provide details about the dog being registered. Each application registers one dog. If the dog is kept at a different address, the city treasury will ask you for that address separately.',
+      [
+        beantragt_starter_field('dog_name', 'text', 'Name des Hundes', 'Name of the dog', TRUE, [
+          'privacy' => ['kind' => 'not_personal'],
+          'validation' => ['maxLength' => 120],
+        ]),
+        beantragt_starter_field('dog_breed', 'text', 'Rasse', 'Breed', TRUE, [
+          'privacy' => ['kind' => 'not_personal'],
+          'validation' => ['maxLength' => 160],
+        ]),
+        beantragt_starter_field('dog_birthdate', 'date', 'Geburtsdatum des Hundes', 'Date of birth of the dog', FALSE, [
+          'privacy' => ['kind' => 'not_personal'],
+        ]),
+        beantragt_starter_field('dog_chip_number', 'text', 'Mikrochip-Nummer', 'Microchip number', FALSE, [
+          'privacy' => ['kind' => 'not_personal'],
+          'validation' => ['maxLength' => 40],
+        ]),
+        // No keeping-start date: FIM S05000039 has no field for it, so
+        // the value would never reach the tax procedure (data minimisation).
+        beantragt_starter_field('dogs_registered', 'number', 'Anzahl der mit diesem Antrag angemeldeten Hunde', 'Number of dogs registered with this application', TRUE, [
+          'privacy' => ['kind' => 'not_personal'],
+          // One dog per application; FIM rule R05000237 would require a
+          // repeated dog group for more.
+          'validation' => ['min' => 1, 'max' => 1, 'step' => 1],
+          'defaultValue' => 1,
+        ]),
+        beantragt_starter_field('dogs_in_household', 'number', 'Anzahl aller Hunde im Haushalt (einschließlich dieses Hundes)', 'Number of all dogs in the household (including this dog)', TRUE, [
+          'privacy' => ['kind' => 'not_personal'],
+          'validation' => ['min' => 1, 'max' => 20, 'step' => 1],
+        ]),
+        beantragt_starter_field(
+          'dog_kept_elsewhere',
+          'select',
+          'Wird der Hund an einer anderen Anschrift gehalten?',
+          'Is the dog kept at a different address?',
+          TRUE,
+          [
+            'privacy' => ['kind' => 'not_personal'],
+            'options' => ['Nein', 'Ja'],
+          ],
+          ['options' => ['Nein' => 'No', 'Ja' => 'Yes']],
+        ),
+      ],
+    ),
+    beantragt_starter_section(
+      'reduction',
+      'Ermäßigung oder Befreiung',
+      'Reduction or exemption',
+      'Geben Sie den Grund für die Ermäßigung oder Befreiung und die Bezeichnung Ihres Nachweises an.',
+      'State the reason for the reduction or exemption and enter the name of your supporting document.',
+      [
+        beantragt_starter_field(
+          'reduction_reason',
+          'select',
+          'Grund für die Ermäßigung oder Befreiung',
+          'Reason for the reduction or exemption',
+          TRUE,
+          [
+            // One option reveals a disability, another social benefits.
+            'privacy' => ['kind' => 'special_category'],
+            'sensitive' => TRUE,
+            'options' => beantragt_starter_dog_tax_reduction_options(),
+          ],
+          ['options' => beantragt_starter_dog_tax_reduction_options_en()],
+        ),
+        beantragt_starter_field('reduction_reason_other', 'text', 'Anderer Grund', 'Other reason', TRUE, [
+          'privacy' => ['kind' => 'special_category'],
+          'sensitive' => TRUE,
+          // 250 characters stay below the 1024-byte transfer bound.
+          'validation' => ['maxLength' => 250],
+          'conditionalOn' => ['fieldId' => 'reduction_reason', 'value' => 'Anderer Grund'],
+        ]),
+        beantragt_starter_field('reduction_documents', 'text', 'Bezeichnung des Nachweises (Textangabe)', 'Name of supporting document (text entry)', TRUE, [
+          'privacy' => ['kind' => 'special_category'],
+          'sensitive' => TRUE,
+          'placeholder' => 'Zum Beispiel: Abgabevertrag des Tierheims',
+          'validation' => ['maxLength' => 250],
+        ], ['placeholder' => 'For example: adoption contract from the animal shelter']),
+      ],
+    ),
+    beantragt_starter_section(
+      'consent',
+      'Einwilligungen',
+      'Consents',
+      'Ohne diese Einwilligungen kann der Antrag nicht bearbeitet werden.',
+      'The application cannot be processed without these consents.',
+      [
+        beantragt_starter_field(
+          'privacy_consent',
+          'radio',
+          'Einwilligung in die Verarbeitung personenbezogener Daten',
+          'Consent to the processing of personal data',
+          TRUE,
+          [
+            'privacy' => ['kind' => 'not_personal'],
+            'options' => ['Ich stimme zu.'],
+          ],
+          ['options' => ['Ich stimme zu.' => 'I agree.']],
+        ),
+        beantragt_starter_field(
+          'transfer_consent',
+          'radio',
+          'Einwilligung in die Weiterleitung Ihrer Angaben an das Steuerverfahren der Stadtkasse',
+          'Consent to forwarding your details to the tax procedure of the city treasury',
+          TRUE,
+          [
+            'privacy' => ['kind' => 'not_personal'],
+            'options' => ['Ich stimme zu.'],
+          ],
+          ['options' => ['Ich stimme zu.' => 'I agree.']],
+        ),
+      ],
+    ),
+  ];
+}
+
+/**
+ * Returns the previous four-form Golden Master dog tax definition for claiming.
+ *
+ * @return array<string, mixed>
+ *   Legacy Golden Master dog registration definition.
+ */
+function beantragt_starter_legacy_dog_registration_definition(): array {
+  return [
+    'key' => 'dog-tax-registration',
+    'organisation' => 'stadtkasse',
+    'title' => 'Hund zur Hundesteuer anmelden',
+    'title_en' => 'Register a dog for dog tax',
+    'description' => 'Melden Sie Ihren Hund zur Hundesteuer an. Halten Sie Rasse, Geburtsdatum und, falls vorhanden, die Mikrochip-Nummer bereit.',
+    'description_en' => 'Register your dog for dog tax. Have the breed, date of birth and, if available, the microchip number at hand.',
+    'category' => 'taxes-and-animals',
+    'sections' => beantragt_starter_dog_tax_reduction_sections(),
+  ];
+}
+
+/**
+ * Returns the five bilingual starter form definitions.
+ *
+ * Both the self-host Golden Master and the public demo ship the standard dog
+ * tax registration (optional reduction, local casework) alongside the
+ * FIM S05000039 reduction variant, because FIM S05000039 1.1 requires the
+ * reduction group.
  *
  * @return array<int, array<string, mixed>>
  *   Starter catalogue.
@@ -484,132 +638,18 @@ function beantragt_starter_form_catalog(bool $external_attachment_analysis = FAL
       'key' => 'dog-tax-registration',
       // Applications go to the Stadtkasse where the jurisdiction has one.
       'organisation' => 'stadtkasse',
-      'title' => 'Hund zur Hundesteuer anmelden',
-      'title_en' => 'Register a dog for dog tax',
-      'description' => 'Melden Sie Ihren Hund zur Hundesteuer an. Halten Sie Rasse, Geburtsdatum und, falls vorhanden, die Mikrochip-Nummer bereit.',
-      'description_en' => 'Register your dog for dog tax. Have the breed, date of birth and, if available, the microchip number at hand.',
+      // FIM S05000039 1.1 requires the reduction group, so the transferred
+      // form serves dogs with a reduction or exemption only.
+      'title' => 'Hund mit Ermäßigung oder Befreiung anmelden',
+      'title_en' => 'Register a dog with a tax reduction or exemption',
+      'description' => $demo
+        ? 'FIT-Connect-Demo: Anmeldung eines Hundes, für den Sie eine Ermäßigung oder Befreiung beantragen. Ohne Ermäßigung nutzen Sie „Hund anmelden (Hundesteuer)“.'
+        : 'Anmeldung eines Hundes, für den Sie eine Ermäßigung oder Befreiung beantragen. Ohne Ermäßigung nutzen Sie „Hund anmelden (Hundesteuer)“.',
+      'description_en' => $demo
+        ? 'FIT-Connect demo: registration of a dog for which you request a reduction or exemption. Without a reduction, use “Dog registration (dog tax)”.'
+        : 'Registration of a dog for which you request a reduction or exemption. Without a reduction, use “Dog registration (dog tax)”.',
       'category' => 'taxes-and-animals',
-      'sections' => [
-        beantragt_starter_fim_applicant_section(),
-        beantragt_starter_section(
-          'dog',
-          'Angaben zum Hund',
-          'Dog details',
-          'Bitte machen Sie die Angaben zum anzumeldenden Hund. Pro Antrag wird ein Hund angemeldet. Wird der Hund an einer anderen Anschrift gehalten, fragt die Stadtkasse die Anschrift gesondert bei Ihnen an.',
-          'Please provide details about the dog being registered. Each application registers one dog. If the dog is kept at a different address, the city treasury will ask you for that address separately.',
-          [
-            beantragt_starter_field('dog_name', 'text', 'Name des Hundes', 'Name of the dog', TRUE, [
-              'privacy' => ['kind' => 'not_personal'],
-              'validation' => ['maxLength' => 120],
-            ]),
-            beantragt_starter_field('dog_breed', 'text', 'Rasse', 'Breed', TRUE, [
-              'privacy' => ['kind' => 'not_personal'],
-              'validation' => ['maxLength' => 160],
-            ]),
-            beantragt_starter_field('dog_birthdate', 'date', 'Geburtsdatum des Hundes', 'Date of birth of the dog', FALSE, [
-              'privacy' => ['kind' => 'not_personal'],
-            ]),
-            beantragt_starter_field('dog_chip_number', 'text', 'Mikrochip-Nummer', 'Microchip number', FALSE, [
-              'privacy' => ['kind' => 'not_personal'],
-              'validation' => ['maxLength' => 40],
-            ]),
-            // No keeping-start date: FIM S05000039 has no field for it, so
-            // the value would never reach the tax procedure (data minimisation).
-            beantragt_starter_field('dogs_registered', 'number', 'Anzahl der mit diesem Antrag angemeldeten Hunde', 'Number of dogs registered with this application', TRUE, [
-              'privacy' => ['kind' => 'not_personal'],
-              // One dog per application; FIM rule R05000237 would require a
-              // repeated dog group for more.
-              'validation' => ['min' => 1, 'max' => 1, 'step' => 1],
-              'defaultValue' => 1,
-            ]),
-            beantragt_starter_field('dogs_in_household', 'number', 'Anzahl aller Hunde im Haushalt (einschließlich dieses Hundes)', 'Number of all dogs in the household (including this dog)', TRUE, [
-              'privacy' => ['kind' => 'not_personal'],
-              'validation' => ['min' => 1, 'max' => 20, 'step' => 1],
-            ]),
-            beantragt_starter_field(
-              'dog_kept_elsewhere',
-              'select',
-              'Wird der Hund an einer anderen Anschrift gehalten?',
-              'Is the dog kept at a different address?',
-              TRUE,
-              [
-                'privacy' => ['kind' => 'not_personal'],
-                'options' => ['Nein', 'Ja'],
-              ],
-              ['options' => ['Nein' => 'No', 'Ja' => 'Yes']],
-            ),
-          ],
-        ),
-        beantragt_starter_section(
-          'reduction',
-          'Ermäßigung oder Befreiung',
-          'Reduction or exemption',
-          'Geben Sie den Grund für die Ermäßigung oder Befreiung und die Bezeichnung Ihres Nachweises an.',
-          'State the reason for the reduction or exemption and enter the name of your supporting document.',
-          [
-            beantragt_starter_field(
-              'reduction_reason',
-              'select',
-              'Grund für die Ermäßigung oder Befreiung',
-              'Reason for the reduction or exemption',
-              TRUE,
-              [
-                // One option reveals a disability, another social benefits.
-                'privacy' => ['kind' => 'special_category'],
-                'sensitive' => TRUE,
-                'options' => beantragt_starter_dog_tax_reduction_options(),
-              ],
-              ['options' => beantragt_starter_dog_tax_reduction_options_en()],
-            ),
-            beantragt_starter_field('reduction_reason_other', 'text', 'Anderer Grund', 'Other reason', TRUE, [
-              'privacy' => ['kind' => 'special_category'],
-              'sensitive' => TRUE,
-              // 250 characters stay below the 1024-byte transfer bound.
-              'validation' => ['maxLength' => 250],
-              'conditionalOn' => ['fieldId' => 'reduction_reason', 'value' => 'Anderer Grund'],
-            ]),
-            beantragt_starter_field('reduction_documents', 'text', 'Bezeichnung des Nachweises (Textangabe)', 'Name of supporting document (text entry)', TRUE, [
-              'privacy' => ['kind' => 'special_category'],
-              'sensitive' => TRUE,
-              'placeholder' => 'Zum Beispiel: Abgabevertrag des Tierheims',
-              'validation' => ['maxLength' => 250],
-            ], ['placeholder' => 'For example: adoption contract from the animal shelter']),
-          ],
-        ),
-        beantragt_starter_section(
-          'consent',
-          'Einwilligungen',
-          'Consents',
-          'Ohne diese Einwilligungen kann der Antrag nicht bearbeitet werden.',
-          'The application cannot be processed without these consents.',
-          [
-            beantragt_starter_field(
-              'privacy_consent',
-              'radio',
-              'Einwilligung in die Verarbeitung personenbezogener Daten',
-              'Consent to the processing of personal data',
-              TRUE,
-              [
-                'privacy' => ['kind' => 'not_personal'],
-                'options' => ['Ich stimme zu.'],
-              ],
-              ['options' => ['Ich stimme zu.' => 'I agree.']],
-            ),
-            beantragt_starter_field(
-              'transfer_consent',
-              'radio',
-              'Einwilligung in die Weiterleitung Ihrer Angaben an das Steuerverfahren der Stadtkasse',
-              'Consent to forwarding your details to the tax procedure of the city treasury',
-              TRUE,
-              [
-                'privacy' => ['kind' => 'not_personal'],
-                'options' => ['Ich stimme zu.'],
-              ],
-              ['options' => ['Ich stimme zu.' => 'I agree.']],
-            ),
-          ],
-        ),
-      ],
+      'sections' => beantragt_starter_dog_tax_reduction_sections(),
     ],
     [
       'key' => 'tree-felling-application',
@@ -936,54 +976,46 @@ function beantragt_starter_form_catalog(bool $external_attachment_analysis = FAL
     ],
   ];
 
-  if ($demo) {
-    $standard = $catalog[0];
-    $standard['key'] = 'dog-tax-registration-standard';
-    $standard['title'] = 'Hund anmelden (Hundesteuer)';
-    $standard['title_en'] = 'Dog registration (dog tax)';
-    $standard['description'] = 'Melden Sie Ihren Hund zur Hundesteuer an. Eine Ermäßigung oder Befreiung können Sie bei Bedarf mitbeantragen.';
-    $standard['description_en'] = 'Register your dog for dog tax. You can also request a reduction or exemption if needed.';
-    // FIM S05000039 1.1 requires the reduction group, so the transferred
-    // form serves dogs with a reduction or exemption only.
-    $catalog[0]['title'] = 'Hund mit Ermäßigung oder Befreiung anmelden';
-    $catalog[0]['title_en'] = 'Register a dog with a tax reduction or exemption';
-    $catalog[0]['description'] = 'FIT-Connect-Demo: Anmeldung eines Hundes, für den Sie eine Ermäßigung oder Befreiung beantragen. Ohne Ermäßigung nutzen Sie „Hund anmelden (Hundesteuer)“.';
-    $catalog[0]['description_en'] = 'FIT-Connect demo: registration of a dog for which you request a reduction or exemption. Without a reduction, use “Dog registration (dog tax)”.';
+  $standard = $catalog[0];
+  $standard['key'] = 'dog-tax-registration-standard';
+  $standard['title'] = 'Hund anmelden (Hundesteuer)';
+  $standard['title_en'] = 'Dog registration (dog tax)';
+  $standard['description'] = 'Melden Sie Ihren Hund zur Hundesteuer an. Eine Ermäßigung oder Befreiung können Sie bei Bedarf mitbeantragen.';
+  $standard['description_en'] = 'Register your dog for dog tax. You can also request a reduction or exemption if needed.';
 
-    foreach ($standard['sections'] as $index => $section) {
-      if ($section['id'] === 'reduction') {
-        $section['description'] = 'Wenn Sie eine Ermäßigung oder Befreiung beantragen, geben Sie den Grund und die Bezeichnung Ihres Nachweises an.';
-        $section['i18n']['en']['description'] = 'If you request a reduction or exemption, state the reason and enter the name of your supporting document.';
-        $requested = ['fieldId' => 'reduction_requested', 'value' => TRUE];
-        foreach ($section['fields'] as $field_index => $field) {
-          if (in_array($field['id'], ['reduction_reason', 'reduction_documents'], TRUE)) {
-            $section['fields'][$field_index]['conditionalOn'] = $requested;
-          }
-          if ($field['id'] === 'reduction_documents') {
-            // Keep the guided tour's existing field locator working.
-            $catalog[0]['sections'][$index]['fields'][$field_index]['label'] = 'Nachweise, die Sie einreichen';
-          }
+  foreach ($standard['sections'] as $index => $section) {
+    if ($section['id'] === 'reduction') {
+      $section['description'] = 'Wenn Sie eine Ermäßigung oder Befreiung beantragen, geben Sie den Grund und die Bezeichnung Ihres Nachweises an.';
+      $section['i18n']['en']['description'] = 'If you request a reduction or exemption, state the reason and enter the name of your supporting document.';
+      $requested = ['fieldId' => 'reduction_requested', 'value' => TRUE];
+      foreach ($section['fields'] as $field_index => $field) {
+        if (in_array($field['id'], ['reduction_reason', 'reduction_documents'], TRUE)) {
+          $section['fields'][$field_index]['conditionalOn'] = $requested;
         }
-        array_unshift($section['fields'], beantragt_starter_field(
-          'reduction_requested',
-          'checkbox',
-          'Ich beantrage eine Ermäßigung oder Befreiung.',
-          'I request a reduction or exemption.',
-          FALSE,
-          ['privacy' => ['kind' => 'not_personal']],
-        ));
-        $standard['sections'][$index] = $section;
+        if ($demo && $field['id'] === 'reduction_documents') {
+          // Keep the guided tour's existing field locator working.
+          $catalog[0]['sections'][$index]['fields'][$field_index]['label'] = 'Nachweise, die Sie einreichen';
+        }
       }
-      if ($section['id'] === 'consent') {
-        // The standard registration stays with the local casework team.
-        $standard['sections'][$index]['fields'] = array_values(array_filter(
-          $section['fields'],
-          static fn(array $field): bool => $field['id'] !== 'transfer_consent',
-        ));
-      }
+      array_unshift($section['fields'], beantragt_starter_field(
+        'reduction_requested',
+        'checkbox',
+        'Ich beantrage eine Ermäßigung oder Befreiung.',
+        'I request a reduction or exemption.',
+        FALSE,
+        ['privacy' => ['kind' => 'not_personal']],
+      ));
+      $standard['sections'][$index] = $section;
     }
-    array_unshift($catalog, $standard);
+    if ($section['id'] === 'consent') {
+      // The standard registration stays with the local casework team.
+      $standard['sections'][$index]['fields'] = array_values(array_filter(
+        $section['fields'],
+        static fn(array $field): bool => $field['id'] !== 'transfer_consent',
+      ));
+    }
   }
+  array_unshift($catalog, $standard);
 
   return $catalog;
 }

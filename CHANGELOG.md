@@ -2,6 +2,21 @@
 
 Changes of the open edition. Earlier releases were not published.
 
+## 0.13.3 (2026-12-07)
+
+### Features
+
+* **deploy:** wire NUXT_PUBLIC_ROBOTS_NOINDEX switch with demo default true (#269)
+
+### Bug Fixes
+
+* **deps:** update spomky-labs/pki-framework to 1.6.4
+* **selfhost:** ship standard dog tax form alongside FIM reduction variant (#274)
+
+### Documentation
+
+* **selfhost:** update golden master baseline docs to five forms and polish checks (#274)
+
 ## 0.13.2 (2026-12-06)
 
 ### Bug Fixes

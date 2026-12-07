@@ -210,6 +210,8 @@ The reverse proxy forwards exclusively to the user interface (`UI_PORT`). Drupal
 
 The installer uses `UI_PUBLIC_URL` on first startup. On an existing installation, `beantragt_group.settings:frontend_base_url` is also updated, and the links in confirmation and invitation emails are checked.
 
+For staging or test installations that must not appear in search engines, set `NUXT_PUBLIC_ROBOTS_NOINDEX=true` in `.env` so `/robots.txt` disallows all crawlers and responses send `noindex, nofollow`. Leave it unset or `false` on public municipal portals.
+
 ## Privacy before publishing a form
 
 ### 1. Privacy notice and voluntary profile

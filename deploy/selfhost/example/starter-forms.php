@@ -306,9 +306,19 @@ function beantragt_starter_assert_pristine_reserved_tenant($entity_type_manager,
     'users' => (int) $entity_type_manager->getStorage('user')->getQuery()->accessCheck(FALSE)->condition('uid', 0, '>')->count()->execute(),
     'service_users' => (int) $entity_type_manager->getStorage('user')->getQuery()->accessCheck(FALSE)->condition('name', 'nuxt_service')->condition('status', 1)->count()->execute(),
   ];
+  $standard_dog_ids = $form_storage->getQuery()
+    ->accessCheck(FALSE)
+    ->condition('field_jurisdiction', (int) $jurisdiction->id())
+    ->condition('field_source_filename', 'seed:starter-form:tenant-reserved:dog-tax-registration-standard')
+    ->range(0, 2)
+    ->execute();
+  // Pristine four-form Golden Masters predate dog-tax-registration-standard; a
+  // mutated five-form DB with that form removed fails the legacy dog-tax check.
+  $legacy_four_form_catalog = $standard_dog_ids === [];
+  $expected_form_count = $legacy_four_form_catalog ? 4 : 5;
   $expected_counts = [
-    'starter_forms' => 4,
-    'all_forms' => 4,
+    'starter_forms' => $expected_form_count,
+    'all_forms' => $expected_form_count,
     'applications' => 0,
     'applicants' => 0,
     'organisations' => 0,
@@ -379,6 +389,12 @@ function beantragt_starter_assert_pristine_reserved_tenant($entity_type_manager,
   $legacy_catalog = $current_tree_ids === [] && count($legacy_tree_ids) === 1;
 
   foreach (beantragt_starter_form_catalog(FALSE) as $definition) {
+    if ($legacy_four_form_catalog && $definition['key'] === 'dog-tax-registration-standard') {
+      continue;
+    }
+    if ($legacy_four_form_catalog && $definition['key'] === 'dog-tax-registration') {
+      $definition = beantragt_starter_legacy_dog_registration_definition();
+    }
     $source_filename = 'seed:starter-form:tenant-reserved:' . $definition['key'];
     if ($legacy_catalog && $definition['key'] === 'tree-felling-application') {
       $source_filename = $legacy_tree_source;

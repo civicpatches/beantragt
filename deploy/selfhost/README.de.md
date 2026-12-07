@@ -210,6 +210,8 @@ Unter `DRUPAL_REVERSE_PROXY_ADDRESSES` werden die stabilen Quelladressen der ver
 
 Der Installer übernimmt `UI_PUBLIC_URL` beim ersten Start. Bei einer bestehenden Installation wird auch `beantragt_group.settings:frontend_base_url` aktualisiert. Die Links in Bestätigungs- und Einladungsmails werden geprüft.
 
+Für Test- oder Staging-Installationen, die nicht in Suchmaschinen erscheinen sollen, kann `NUXT_PUBLIC_ROBOTS_NOINDEX=true` in `.env` gesetzt werden, sodass `/robots.txt` alle Crawler sperrt und Antworten `noindex, nofollow` senden. Auf öffentlichen kommunalen Portalen bleibt der Wert leer oder `false`.
+
 ## Datenschutz vor der Formularfreigabe
 
 ### 1. Datenschutzhinweis und freiwilliges Profil
