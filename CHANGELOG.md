@@ -2,6 +2,12 @@
 
 Changes of the open edition. Earlier releases were not published.
 
+## 0.13.4 (2026-12-07)
+
+### Bug Fixes
+
+* **security:** pin current PDF service images and rebuild the RAG images with Debian updates
+
 ## 0.13.3 (2026-12-07)
 
 ### Features

@@ -189,7 +189,7 @@ services:
     networks: [docgen-api, docgen-engine]
 
   docgen-gotenberg:
-    image: gotenberg/gotenberg:8.39.0-libreoffice@sha256:4c0eb92ef22e5d5fb0a49eac924b63d85d0b0334ea3365a1f5ca428f367b3054
+    image: gotenberg/gotenberg:8.40.0-libreoffice@sha256:ce2fc1d0a43de0ecc6bbaa2d1ec7b3df06384408dd74f5826c33eedfa4dec7ab
     user: "1001:1001"
     entrypoint: [/bin/sh, /opt/docgen-runtime/gotenberg-launch.sh]
     command:
@@ -237,7 +237,7 @@ services:
     networks: [docgen-engine]
 
   docgen-verapdf:
-    image: verapdf/rest:v1.30.3@sha256:b0e4ce6032521f87999e92562dc226a62da1fd30f2325998d1d2f2ed6eeb5d50
+    image: verapdf/rest:v1.30.4@sha256:09ce9242f5ea27bfb464334cee5e984ef50d7b1f6f7d7e51fe6e933cfdd8d49d
     platform: linux/amd64
     user: "100:101"
     entrypoint: [/bin/sh, /opt/docgen-runtime/verapdf-launch.sh]
