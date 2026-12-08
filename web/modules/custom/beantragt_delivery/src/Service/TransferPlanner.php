@@ -1074,14 +1074,18 @@ final class TransferPlanner {
           $this->audit($application, $uuid, $uid, $operation, 'denied', 'integration.payload_invalid');
           return $this->logs->load($row['id']);
         }
+        $metadata = array_replace($row['metadata'], [
+          'attachmentManifest' => $envelope->attachmentManifest,
+          'attachmentCount' => $envelope->attachmentCount,
+        ]);
+        if ($envelope->attachmentManifest !== []) {
+          $metadata['attachmentTransportIds'] = $this->logs->fitConnectAttachmentIds($metadata, $envelope->attachmentManifest);
+        }
         $fields += [
           'payload_reference' => $this->payloads->store((int) $application->id(), $built['json']),
           'payload_sha256' => $built['sha256'],
           'validation_errors' => '[]',
-          'metadata' => json_encode(array_merge($row['metadata'], [
-            'attachmentManifest' => $envelope->attachmentManifest,
-            'attachmentCount' => $envelope->attachmentCount,
-          ]), JSON_THROW_ON_ERROR),
+          'metadata' => json_encode($metadata, JSON_THROW_ON_ERROR),
         ];
         if ($row['dispatch_mode'] === 'approval') {
           $fields['status'] = DeliveryLogRepository::STATUS_AWAITING_APPROVAL;

@@ -7,11 +7,28 @@ namespace Drupal\beantragt_delivery\Service;
 use Drupal\beantragt_delivery\Exception\FitConnectTransportException;
 use Drupal\beantragt_delivery\Value\FitConnectSettings;
 use GuzzleHttp\ClientInterface;
+use Psr\Http\Message\ResponseInterface;
 
 /**
  * Sends authenticated requests exclusively to the FIT-Connect TEST API.
  */
 final class FitConnectSubmissionApiClient {
+
+  private const PROBLEM_BODY_LIMIT = 16 * 1024;
+  private const PROBLEM_FIELDS = [
+    'destinationId',
+    'announcedAttachments',
+    'publicService',
+    'publicService.name',
+    'publicService.identifier',
+    'encryptedMetadata',
+    'encryptedData',
+    'attachmentId',
+    'contentStructure',
+    'data',
+    'metadata',
+  ];
+  private const SECRET_PATTERN = '~\bBearer\s+[A-Za-z0-9._\~+/=-]+|eyJ[A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]*)+[=]*|[A-Za-z0-9+/_-]{41,}={0,2}~i';
 
   /**
    * Constructs the API client.
@@ -65,14 +82,14 @@ final class FitConnectSubmissionApiClient {
     try {
       $response = $this->httpClient->request($method, $settings->submissionApiBase . $path, $options);
       $status = $response->getStatusCode();
-      $body = (string) $response->getBody();
+      $body = $status === $expected_status ? (string) $response->getBody() : '';
     }
     catch (\Throwable) {
       // Guzzle exceptions may contain bearer credentials and submitted bodies.
       throw new FitConnectTransportException('fit_connect.api_request_failed', 'FIT-Connect API request failed.');
     }
     if ($status !== $expected_status) {
-      throw new FitConnectTransportException('fit_connect.api_rejected', 'FIT-Connect API returned an unexpected status.', $status);
+      throw new FitConnectTransportException('fit_connect.api_rejected', 'FIT-Connect API returned an unexpected status.', $status, apiProblem: $this->apiProblem($response, $token));
     }
     if ($status === 204 || $body === '') {
       return [];
@@ -82,6 +99,113 @@ final class FitConnectSubmissionApiClient {
       throw new FitConnectTransportException('fit_connect.api_invalid_response', 'FIT-Connect API returned an invalid response.', $status);
     }
     return $payload;
+  }
+
+  /**
+   * Extracts diagnostic metadata without retaining the provider response.
+   *
+   * @return array{type?: string, status?: int, fields?: list<string>}|null
+   *   The sanitized problem, or NULL if no diagnostic fields are available.
+   */
+  private function apiProblem(ResponseInterface $response, string $token): ?array {
+    try {
+      $content_type = strtolower(trim(explode(';', $response->getHeaderLine('Content-Type'), 2)[0]));
+      if (!in_array($content_type, ['application/problem+json', 'application/json'], TRUE)) {
+        return NULL;
+      }
+      $stream = $response->getBody();
+      $size = $stream->getSize();
+      if ($size !== NULL && $size > self::PROBLEM_BODY_LIMIT) {
+        return NULL;
+      }
+      if ($stream->isSeekable()) {
+        $stream->rewind();
+      }
+      $body = '';
+      while (!$stream->eof()) {
+        // Read at most one byte past the limit to detect unknown sizes.
+        $chunk = $stream->read(self::PROBLEM_BODY_LIMIT + 1 - strlen($body));
+        $body .= $chunk;
+        if ($chunk === '' || strlen($body) > self::PROBLEM_BODY_LIMIT) {
+          return NULL;
+        }
+      }
+    }
+    catch (\Throwable) {
+      // An unreadable problem must not mask the original HTTP rejection.
+      return NULL;
+    }
+
+    $payload = json_decode($body, TRUE);
+    if (!is_array($payload)) {
+      return NULL;
+    }
+    $problem = [];
+    $type = $payload['type'] ?? NULL;
+    if (is_string($type) && strlen($type) <= 200
+      && preg_match('~^[a-z][a-z0-9+.-]*://(?:[a-z0-9._\~:/\[\]@!$&\x27()*+,;=-]|%[a-f0-9]{2})+$~iD', $type)
+      && filter_var($type, FILTER_VALIDATE_URL, FILTER_FLAG_PATH_REQUIRED) !== FALSE) {
+      $uri = parse_url($type);
+      if (isset($uri['host']) && !isset($uri['user']) && $this->isSafeProblemIdentifier(rawurldecode($type), $token)) {
+        $problem['type'] = $type;
+      }
+    }
+    if (is_int($payload['status'] ?? NULL)) {
+      $problem['status'] = $payload['status'];
+    }
+    $fields = $this->problemFields($payload);
+    if ($fields !== []) {
+      $problem['fields'] = $fields;
+    }
+    return $problem ?: NULL;
+  }
+
+  /**
+   * Projects validation entries to known request fields.
+   *
+   * @param array<mixed> $payload
+   *   The decoded provider response.
+   *
+   * @return list<string>
+   *   Distinct allowlisted field names.
+   */
+  private function problemFields(array $payload): array {
+    $fields = [];
+    foreach (['violations', 'invalid-params', 'errors'] as $key) {
+      $entries = $payload[$key] ?? NULL;
+      if (!is_array($entries)) {
+        continue;
+      }
+      foreach ($entries as $entry) {
+        if (!is_array($entry)) {
+          continue;
+        }
+        foreach (['field', 'name', 'pointer', 'path'] as $attribute) {
+          $field = $entry[$attribute] ?? NULL;
+          if (!is_string($field)) {
+            continue;
+          }
+          if (str_starts_with($field, '/') || str_starts_with($field, '#/')) {
+            $pointer = str_starts_with($field, '#/') ? substr($field, 2) : substr($field, 1);
+            $field = str_replace('/', '.', $pointer);
+          }
+          $field = preg_replace('/(?:\[\d+\]|\.\d+)(?=\.|$)/D', '', $field);
+          if (in_array($field, self::PROBLEM_FIELDS, TRUE)) {
+            $fields[$field] = $field;
+            break;
+          }
+        }
+      }
+    }
+    return array_values($fields);
+  }
+
+  /**
+   * Drops identifiers that could contain a credential.
+   */
+  private function isSafeProblemIdentifier(string $identifier, string $token): bool {
+    return ($token === '' || !str_contains($identifier, $token))
+      && preg_match(self::SECRET_PATTERN, $identifier) === 0;
   }
 
   /**

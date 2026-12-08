@@ -9,6 +9,7 @@ use Drupal\beantragt_application\Entity\ApplicationAttachmentInterface;
 use Drupal\Core\Field\FieldItemListInterface;
 use Drupal\file\FileInterface;
 use Drupal\beantragt_application\Service\ApplicationDataProtectionService;
+use Drupal\beantragt_delivery\Exception\IntegrationException;
 use Drupal\beantragt_delivery\Gateway\FitConnectDeliveryGateway;
 use Drupal\beantragt_private_files\PrivateFileException;
 use Drupal\beantragt_private_files\PrivateFileStore;
@@ -21,7 +22,7 @@ use Drupal\beantragt_delivery\Service\FitConnectSubmissionMetadataBuilder;
 use Drupal\beantragt_delivery\Value\DeliveryEnvelope;
 use Drupal\beantragt_schema\Entity\FormSchemaInterface;
 use Drupal\Component\Datetime\TimeInterface;
-use Drupal\Component\Uuid\UuidInterface;
+use Drupal\Component\Uuid\Php;
 use Drupal\Core\Config\ConfigFactoryInterface;
 use Drupal\Core\Config\ImmutableConfig;
 use Drupal\Core\Database\Connection;
@@ -248,18 +249,22 @@ final class FitConnectDeliveryGatewayTest extends UnitTestCase {
    * Claimed clean private attachments are encrypted and announced consistently.
    */
   public function testAttachmentDispatch(): void {
-    $gateway = $this->gateway([
+    $envelope = $this->envelope(TRUE);
+    $this->row['metadata'] = json_encode($envelope->toLogMetadata(), JSON_THROW_ON_ERROR);
+    $responses = [
       ...$this->preparationResponses(), $this->createdResponse(),
       new Response(204), $this->jsonResponse([]), $this->jsonResponse(['eventLog' => []]),
-    ], attachment: []);
-    $result = $gateway->deliver($this->envelope(TRUE), 8);
+    ];
+    $result = $this->gateway($responses, attachment: [])->deliver($envelope, 8);
     $this->assertSame('accepted', $result->status, $result->errorCode);
     $this->assertSame(['', '', '', 'creating', 'created', 'created', 'submitted'], $this->requestPhases);
     $created = json_decode((string) $this->requests[3]->getBody(), TRUE, flags: JSON_THROW_ON_ERROR);
-    $this->assertSame([self::ATTACHMENT_ID], $created['announcedAttachments']);
+    $this->assertCount(1, $created['announcedAttachments']);
+    $transport_id = $created['announcedAttachments'][0];
+    $this->assertNotSame(self::ATTACHMENT_ID, $transport_id);
     $upload = $this->requests[4];
     $this->assertSame('PUT', $upload->getMethod());
-    $this->assertStringEndsWith('/attachments/' . self::ATTACHMENT_ID, $upload->getUri()->getPath());
+    $this->assertStringEndsWith('/attachments/' . $transport_id, $upload->getUri()->getPath());
     $this->assertSame('application/jose', $upload->getHeaderLine('Content-Type'));
     $decrypter = new JWEDecrypter(new AlgorithmManager([new RSAOAEP256(), new A256GCM()]));
     $encrypted = (new CompactSerializer())->unserialize((string) $upload->getBody());
@@ -272,14 +277,112 @@ final class FitConnectDeliveryGatewayTest extends UnitTestCase {
     $this->assertTrue($decrypter->decryptUsingKey($metadata, self::$receiverKey, 0));
     $document = json_decode($metadata->getPayload(), TRUE, flags: JSON_THROW_ON_ERROR);
     $this->assertSame([
-      'attachmentId' => self::ATTACHMENT_ID,
+      'attachmentId' => $transport_id,
       'hash' => ['type' => 'sha512', 'content' => hash('sha512', self::ATTACHMENT_BYTES)],
       'purpose' => 'attachment',
       'mimeType' => 'application/pdf',
       'filename' => 'proof.pdf',
     ], $document['contentStructure']['attachments'][0]);
     $this->assertSafe($result->metadata);
-    $this->assertSafe(json_decode($this->row['metadata'], TRUE, flags: JSON_THROW_ON_ERROR));
+    $persisted = json_decode($this->row['metadata'], TRUE, flags: JSON_THROW_ON_ERROR);
+    $this->assertSame([self::ATTACHMENT_ID => $transport_id], $persisted['attachmentTransportIds']);
+    $this->assertSame($envelope->attachmentManifest, $persisted['attachmentManifest']);
+    $this->assertSafe($persisted);
+
+    $this->row['id'] = 9;
+    $second_id = (new Php())->generate();
+    $this->row['metadata'] = json_encode($envelope->toLogMetadata() + [
+      'attachmentTransportIds' => [self::ATTACHMENT_ID => $second_id],
+    ], JSON_THROW_ON_ERROR);
+    $this->requests = [];
+    $result = $this->gateway([
+      ...$this->preparationResponses(), $this->createdResponse('e4ffd482-3c2a-4683-96a1-82fe8d876d1e'),
+      new Response(204), $this->jsonResponse([]), $this->jsonResponse(['eventLog' => []]),
+    ], attachment: [])->deliver($envelope, 9);
+    $this->assertSame('accepted', $result->status, $result->errorCode);
+    $this->assertNotSame(self::SUBMISSION_ID, $result->externalId);
+    $second = json_decode((string) $this->requests[3]->getBody(), TRUE, flags: JSON_THROW_ON_ERROR);
+    $this->assertNotSame($transport_id, $second_id);
+    $this->assertSame([$second_id], $second['announcedAttachments']);
+  }
+
+  /**
+   * Upload bytes and metadata hashes follow the UUID mapping, not its order.
+   */
+  public function testAttachmentDispatchWithReversedMapping(): void {
+    $second_local_id = '4a3eec61-4d38-4920-9faf-fe4f155bd468';
+    $bytes = [
+      self::ATTACHMENT_ID => self::ATTACHMENT_BYTES,
+      $second_local_id => "%PDF-1.7\nsecond synthetic attachment",
+    ];
+    $first_transport_id = '0b1487f6-d17d-4c86-bbc3-1d6b7b568e9d';
+    $second_transport_id = '44acd9d0-4087-4817-b4b2-d25140798f6f';
+    $envelope = $this->envelope(TRUE, $bytes);
+    $this->row['metadata'] = json_encode($envelope->toLogMetadata() + [
+      'attachmentTransportIds' => [
+        $second_local_id => $second_transport_id,
+        self::ATTACHMENT_ID => $first_transport_id,
+      ],
+    ], JSON_THROW_ON_ERROR);
+    $responses = [
+      ...$this->preparationResponses(), $this->createdResponse(),
+      new Response(204), new Response(204), $this->jsonResponse([]), $this->jsonResponse(['eventLog' => []]),
+    ];
+    $result = $this->gateway($responses, attachment: ['bytesById' => $bytes])->deliver($envelope, 8);
+    $this->assertSame('accepted', $result->status, $result->errorCode);
+    $this->assertCount(8, $this->requests);
+
+    $created = json_decode((string) $this->requests[3]->getBody(), TRUE, flags: JSON_THROW_ON_ERROR);
+    $this->assertEqualsCanonicalizing([$first_transport_id, $second_transport_id], $created['announcedAttachments']);
+    $expected_bytes = [
+      $first_transport_id => $bytes[self::ATTACHMENT_ID],
+      $second_transport_id => $bytes[$second_local_id],
+    ];
+    $decrypter = new JWEDecrypter(new AlgorithmManager([new RSAOAEP256(), new A256GCM()]));
+    $serializer = new CompactSerializer();
+    $uploaded_bytes = [];
+    foreach (array_slice($this->requests, 4, 2) as $upload) {
+      $this->assertSame('PUT', $upload->getMethod());
+      $transport_id = basename($upload->getUri()->getPath());
+      $this->assertSame('/submission-api/v2/submissions/' . self::SUBMISSION_ID . '/attachments/' . $transport_id, $upload->getUri()->getPath());
+      $encrypted = $serializer->unserialize((string) $upload->getBody());
+      $this->assertTrue($decrypter->decryptUsingKey($encrypted, self::$receiverKey, 0));
+      $uploaded_bytes[$transport_id] = $encrypted->getPayload();
+    }
+    ksort($expected_bytes);
+    ksort($uploaded_bytes);
+    $this->assertSame($expected_bytes, $uploaded_bytes);
+
+    $finalized = json_decode((string) $this->requests[6]->getBody(), TRUE, flags: JSON_THROW_ON_ERROR);
+    $metadata = $serializer->unserialize($finalized['encryptedMetadata']);
+    $this->assertTrue($decrypter->decryptUsingKey($metadata, self::$receiverKey, 0));
+    $document = json_decode($metadata->getPayload(), TRUE, flags: JSON_THROW_ON_ERROR);
+    $attachments = $document['contentStructure']['attachments'];
+    $this->assertCount(2, $attachments);
+    $hashes = array_column($attachments, 'hash', 'attachmentId');
+    ksort($hashes);
+    $this->assertSame(array_map(
+      static fn(string $bytes): array => ['type' => 'sha512', 'content' => hash('sha512', $bytes)],
+      $expected_bytes,
+    ), $hashes);
+  }
+
+  /**
+   * A creating checkpoint can bind only attachments from its own manifest.
+   */
+  public function testCreatingCheckpointRejectsUnrelatedAttachmentMapping(): void {
+    $snapshot = json_encode($this->envelope(TRUE)->toLogMetadata(), JSON_THROW_ON_ERROR);
+    $this->row['metadata'] = $snapshot;
+    try {
+      $this->repository()->checkpointFitConnect(8, 'creating', 'destination-123', attachment_transport_ids: [
+        self::APPLICATION_UUID => (new Php())->generate(),
+      ]);
+      $this->fail('A foreign attachment ID must not be checkpointed.');
+    }
+    catch (IntegrationException $exception) {
+      $this->assertSame('integration.binding_invalid', $exception->errorCode);
+      $this->assertSame($snapshot, $this->row['metadata']);
+    }
   }
 
   /**
@@ -340,16 +443,31 @@ final class FitConnectDeliveryGatewayTest extends UnitTestCase {
    * Unknown POST outcomes fail closed on retry, without another network call.
    */
   public function testCreateFailureThenRetryNeverRepeatsPost(): void {
-    $gateway = $this->gateway([...$this->preparationResponses(), new Response(503, [], 'sensitive-remote-error')]);
-    $first = $gateway->deliver($this->envelope(), 8);
+    $failure = $this->jsonResponse([
+      'title' => 'Rejected applicant Erika Mustermann',
+      'detail' => 'Contact erika@example.test.',
+      'status' => 422,
+      'violations' => [
+        ['field' => 'destinationId', 'value' => 'sensitive-remote-error'],
+        ['field' => 'applicantName'],
+      ],
+    ], 422);
+    $gateway = $this->gateway([...$this->preparationResponses(), $failure], attachment: []);
+    $envelope = $this->envelope(TRUE);
+    $this->row['metadata'] = json_encode($envelope->toLogMetadata(), JSON_THROW_ON_ERROR);
+    $first = $gateway->deliver($envelope, 8);
     $this->assertSame('fit_connect.api_rejected', $first->errorCode);
     $repository = $this->repository();
     $repository->markResult(8, $first);
+    $metadata = json_decode($this->row['metadata'], TRUE, flags: JSON_THROW_ON_ERROR);
+    $this->assertSame(['status' => 422, 'fields' => ['destinationId']], $metadata['result']['apiProblem']);
+    $this->assertSame('fit_connect.api_rejected: FIT-Connect API returned an unexpected status.', $this->row['last_error']);
     $repository->markProcessing(8, 2);
-    $second = $gateway->deliver($this->envelope(), 8);
+    $second = $gateway->deliver($envelope, 8);
     $this->assertSame('fit_connect.submission_already_started', $second->errorCode);
     $this->assertCount(4, $this->requests);
     $this->assertSame('creating', json_decode($this->row['metadata'], TRUE)['fitConnect']['phase']);
+    $this->assertSame($metadata['attachmentTransportIds'], json_decode($this->row['metadata'], TRUE)['attachmentTransportIds']);
     $this->assertSafe($first->metadata);
     $this->assertStringNotContainsString('sensitive-remote-error', $first->errorMessage);
   }
@@ -357,18 +475,29 @@ final class FitConnectDeliveryGatewayTest extends UnitTestCase {
   /**
    * Failures after create preserve IDs for reconciliation and suppress retries.
    */
-  public function testFinalizeFailureRetainsIdsAndSuppressesRetry(): void {
-    $gateway = $this->gateway([...$this->preparationResponses(), $this->createdResponse(), new Response(500)]);
-    $first = $gateway->deliver($this->envelope(), 8);
+  public function testAttachmentUploadFailureRetainsCreatedIdsAndSuppressesRetry(): void {
+    $gateway = $this->gateway([
+      ...$this->preparationResponses(),
+      $this->createdResponse(),
+      $this->jsonResponse(['status' => 500], 500),
+    ], attachment: []);
+    $envelope = $this->envelope(TRUE);
+    $this->row['metadata'] = json_encode($envelope->toLogMetadata(), JSON_THROW_ON_ERROR);
+    $first = $gateway->deliver($envelope, 8);
     $this->assertSame('fit_connect.api_rejected', $first->errorCode);
+    $this->assertSame(['status' => 500], $first->metadata['apiProblem']);
     $repository = $this->repository();
     $repository->markResult(8, $first);
+    $metadata = json_decode($this->row['metadata'], TRUE, flags: JSON_THROW_ON_ERROR);
+    $this->assertSame('created', $metadata['fitConnect']['phase']);
+    $this->assertStringEndsWith('/attachments/' . $metadata['attachmentTransportIds'][self::ATTACHMENT_ID], $this->requests[4]->getUri()->getPath());
     $repository->markProcessing(8, 2);
-    $second = $gateway->deliver($this->envelope(), 8);
+    $second = $gateway->deliver($envelope, 8);
     $this->assertSame('fit_connect.submission_already_started', $second->errorCode);
     $this->assertSame(self::SUBMISSION_ID, $second->metadata['submissionId']);
     $this->assertSame(self::CASE_ID, $second->metadata['caseId']);
     $this->assertCount(5, $this->requests);
+    $this->assertSame($metadata['attachmentTransportIds'], json_decode($this->row['metadata'], TRUE)['attachmentTransportIds']);
   }
 
   /**
@@ -377,7 +506,11 @@ final class FitConnectDeliveryGatewayTest extends UnitTestCase {
   public function testEventsFailurePreservesAcceptance(): void {
     $gateway = $this->gateway([
       ...$this->preparationResponses(), $this->createdResponse(),
-      $this->jsonResponse([]), new Response(503, [], 'sensitive-remote-error'),
+      $this->jsonResponse([]),
+      $this->jsonResponse([
+        'title' => 'Events unavailable',
+        'instance' => 'sensitive-remote-error',
+      ], 503),
     ]);
     $result = $gateway->deliver($this->envelope(), 8);
     $this->assertSame('accepted', $result->status);
@@ -385,6 +518,9 @@ final class FitConnectDeliveryGatewayTest extends UnitTestCase {
     $this->assertSame(self::CASE_ID, $result->receipt);
     $this->assertSame('fit_connect.api_rejected', $result->metadata['events']['errorCode']);
     $this->assertSame(503, $result->metadata['events']['statusCode']);
+    $this->repository()->markResult(8, $result);
+    $metadata = json_decode($this->row['metadata'], TRUE, flags: JSON_THROW_ON_ERROR);
+    $this->assertArrayNotHasKey('apiProblem', $metadata['result']);
     $this->assertSame('submitted', json_decode($this->row['metadata'], TRUE)['fitConnect']['phase']);
     $this->assertSafe($result->metadata);
     $this->assertStringNotContainsString('sensitive-remote-error', json_encode($result->metadata, JSON_THROW_ON_ERROR));
@@ -415,6 +551,10 @@ final class FitConnectDeliveryGatewayTest extends UnitTestCase {
       $this->requests[] = $request;
       $metadata = json_decode($this->row['metadata'], TRUE);
       $this->requestPhases[] = $metadata['fitConnect']['phase'] ?? '';
+      if ($request->getMethod() === 'POST' && str_ends_with($request->getUri()->getPath(), '/v2/submissions')) {
+        $body = json_decode((string) $request->getBody(), TRUE, flags: JSON_THROW_ON_ERROR);
+        $this->assertEqualsCanonicalizing(array_values($metadata['attachmentTransportIds'] ?? []), $body['announcedAttachments']);
+      }
       return $mock($request, $options);
     };
     $http = new Client(['handler' => HandlerStack::create($handler)]);
@@ -427,6 +567,7 @@ final class FitConnectDeliveryGatewayTest extends UnitTestCase {
     $storage = $this->createMock(RevisionableStorageInterface::class);
     $storage->method('load')->with(10)->willReturn($application);
     $manager = $this->createMock(EntityTypeManagerInterface::class);
+    $bytes_by_uri = [];
     if ($attachment === NULL) {
       $manager->method('getStorage')->with('application')->willReturn($storage);
     }
@@ -440,7 +581,9 @@ final class FitConnectDeliveryGatewayTest extends UnitTestCase {
       $submitted = $this->createMock(ApplicationInterface::class);
       $submitted->method('uuid')->willReturn(self::APPLICATION_UUID);
       $submitted->method('get')->willReturnCallback(fn(string $name) => $this->field($application_fields[$name] ?? []));
-      $submitted->method('getData')->willReturn(json_encode(['proof' => [['attachmentId' => self::ATTACHMENT_ID]]], JSON_THROW_ON_ERROR));
+      $bytes_by_id = $attachment['bytesById'] ?? [self::ATTACHMENT_ID => self::ATTACHMENT_BYTES];
+      $references = array_map(static fn(string $id): array => ['attachmentId' => $id], array_keys($bytes_by_id));
+      $submitted->method('getData')->willReturn(json_encode(['proof' => $references], JSON_THROW_ON_ERROR));
       $storage->method('loadRevision')->with(12)->willReturn($submitted);
       $form = $this->createMock(FormSchemaInterface::class);
       $form->method('id')->willReturn(21);
@@ -448,38 +591,50 @@ final class FitConnectDeliveryGatewayTest extends UnitTestCase {
       $form_storage = $this->createMock(RevisionableStorageInterface::class);
       $form_storage->method('loadRevision')->with(7)->willReturn($form);
 
-      $attachment_entity = $this->createMock(ApplicationAttachmentInterface::class);
-      $attachment_entity->method('uuid')->willReturn(self::ATTACHMENT_ID);
-      $attachment_entity->method('getFieldId')->willReturn('proof');
-      $values = [
-        'field_application' => ['target_id' => $attachment['applicationId'] ?? 10],
-        'field_schema' => ['target_id' => 21],
-        'field_submission_revision_id' => ['value' => 12],
-        'field_upload_status' => ['value' => 'claimed'],
-        'field_scan_status' => ['value' => $attachment['scanStatus'] ?? 'clean'],
-        'field_file' => ['target_id' => 23],
-        'field_original_filename' => ['value' => 'proof.pdf'],
-        'field_mime_type' => ['value' => 'application/pdf'],
-      ];
-      $attachment_entity->method('get')->willReturnCallback(fn(string $name) => $this->field($values[$name] ?? []));
+      $entities = [];
+      $attachments_by_uuid = [];
+      $files = [];
+      foreach ($bytes_by_id as $id => $bytes) {
+        $index = count($entities);
+        $file_id = 23 + $index;
+        $filename = $index === 0 ? 'proof.pdf' : "proof-$index.pdf";
+        $attachment_entity = $this->createMock(ApplicationAttachmentInterface::class);
+        $attachment_entity->method('uuid')->willReturn($id);
+        $attachment_entity->method('getFieldId')->willReturn('proof');
+        $values = [
+          'field_application' => ['target_id' => $attachment['applicationId'] ?? 10],
+          'field_schema' => ['target_id' => 21],
+          'field_submission_revision_id' => ['value' => 12],
+          'field_upload_status' => ['value' => 'claimed'],
+          'field_scan_status' => ['value' => $attachment['scanStatus'] ?? 'clean'],
+          'field_file' => ['target_id' => $file_id],
+          'field_original_filename' => ['value' => $filename],
+          'field_mime_type' => ['value' => 'application/pdf'],
+        ];
+        $attachment_entity->method('get')->willReturnCallback(fn(string $name) => $this->field($values[$name] ?? []));
+        $entities[36 + $index] = $attachment_entity;
+        $attachments_by_uuid[] = [['uuid' => $id, 'field_application' => 10], [$attachment_entity]];
+        $file = $this->createMock(FileInterface::class);
+        $uri = 'private://application_attachments/' . $filename;
+        $file->method('getFileUri')->willReturn($uri);
+        $files[] = [$file_id, $file];
+        $bytes_by_uri[$uri] = $bytes;
+      }
       $query = $this->createMock(QueryInterface::class);
       $query->method('accessCheck')->willReturnSelf();
       $query->method('condition')->willReturnSelf();
       $query->method('sort')->willReturnSelf();
-      $query->method('execute')->willReturn([36]);
+      $query->method('execute')->willReturn(array_keys($entities));
       $attachment_storage = $this->createMock(EntityStorageInterface::class);
       $attachment_storage->method('getQuery')->willReturn($query);
-      $attachment_storage->method('loadMultiple')->with([36])->willReturn([$attachment_entity]);
+      $attachment_storage->method('loadMultiple')->with(array_keys($entities))->willReturn($entities);
       $same_application = ($attachment['applicationId'] ?? 10) === 10;
-      $attachment_storage->expects($same_application ? $this->once() : $this->never())->method('loadByProperties')->with([
-        'uuid' => self::ATTACHMENT_ID,
-        'field_application' => 10,
-      ])->willReturn([$attachment_entity]);
-      $file = $this->createMock(FileInterface::class);
-      $file->method('getFileUri')->willReturn('private://application_attachments/proof.pdf');
+      $attachment_storage->expects($this->exactly($same_application ? count($entities) : 0))
+        ->method('loadByProperties')->willReturnMap($attachments_by_uuid);
       $file_storage = $this->createMock(EntityStorageInterface::class);
       $valid = $same_application && ($attachment['scanStatus'] ?? 'clean') === 'clean';
-      $file_storage->expects($valid ? $this->once() : $this->never())->method('load')->with(23)->willReturn($file);
+      $file_storage->expects($this->exactly($valid ? count($entities) : 0))
+        ->method('load')->willReturnMap($files);
       $manager->method('getStorage')->willReturnMap([
         ['application', $storage], ['form_schema', $form_storage],
         ['application_attachment', $attachment_storage], ['file', $file_storage],
@@ -492,7 +647,7 @@ final class FitConnectDeliveryGatewayTest extends UnitTestCase {
       $store->method('read')->willThrowException(new PrivateFileException('Invalid fixture MAC.'));
     }
     else {
-      $store->method('read')->with(self::isInstanceOf(FileInterface::class), 10485760)->willReturn(self::ATTACHMENT_BYTES);
+      $store->method('read')->with(self::isInstanceOf(FileInterface::class), 10485760)->willReturnCallback(static fn(FileInterface $file): string => $bytes_by_uri[$file->getFileUri()]);
     }
     return new FitConnectDeliveryGateway($factory, new FitConnectAccessTokenClient($http), new FitConnectSubmissionMetadataBuilder(), new FitConnectSubmissionApiClient($http), new FitConnectMetadataDocumentBuilder(), new FitConnectJweEncrypter(), $manager, $this->repository(), new ApplicationDataProtectionService($manager, $this->createMock(LoggerInterface::class)), $store);
   }
@@ -559,7 +714,7 @@ final class FitConnectDeliveryGatewayTest extends UnitTestCase {
     $database = $this->createMock(Connection::class);
     $database->method('select')->willReturn($select);
     $database->method('update')->willReturn($update);
-    return new DeliveryLogRepository($database, $this->createMock(UuidInterface::class), $this->createMock(TimeInterface::class), $this->createMock(LoggerInterface::class));
+    return new DeliveryLogRepository($database, new Php(), $this->createMock(TimeInterface::class), $this->createMock(LoggerInterface::class));
   }
 
   /**
@@ -594,8 +749,8 @@ final class FitConnectDeliveryGatewayTest extends UnitTestCase {
   /**
    * Builds a mock create response.
    */
-  private function createdResponse(): Response {
-    return $this->jsonResponse(['submissionId' => self::SUBMISSION_ID, 'caseId' => self::CASE_ID], 201);
+  private function createdResponse(string $submission_id = self::SUBMISSION_ID): Response {
+    return $this->jsonResponse(['submissionId' => $submission_id, 'caseId' => self::CASE_ID], 201);
   }
 
   /**
@@ -639,16 +794,17 @@ final class FitConnectDeliveryGatewayTest extends UnitTestCase {
   /**
    * Builds the payload-free queued snapshot.
    */
-  private function envelope(bool $attachment = FALSE): DeliveryEnvelope {
-    $manifest = $attachment ? [[
-      'id' => self::ATTACHMENT_ID,
-      'size' => strlen(self::ATTACHMENT_BYTES),
-    ],
-    ] : [];
+  private function envelope(bool $attachment = FALSE, array $bytes_by_id = [self::ATTACHMENT_ID => self::ATTACHMENT_BYTES]): DeliveryEnvelope {
+    $manifest = [];
+    if ($attachment) {
+      foreach ($bytes_by_id as $id => $bytes) {
+        $manifest[] = ['id' => $id, 'size' => strlen($bytes)];
+      }
+    }
     return new DeliveryEnvelope(
       10, self::APPLICATION_UUID, 'MS-2026-00010',
       'd5974725-034f-4c53-bc44-058de7e31951', 'Hundesteuer', 1,
-      hash('sha256', $this->storedData), 1, $attachment ? 1 : 0, [], $manifest,
+      hash('sha256', $this->storedData), 1, count($manifest), [], $manifest,
     );
   }
 

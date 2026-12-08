@@ -140,6 +140,13 @@ final class FitConnectDeliveryGateway implements DeliveryGatewayInterface {
       $attachments = $bound
         ? ($selector?->verified($application, (int) $row['form_schema_revision_id'], $envelope->attachmentManifest, (bool) ($row['connection_snapshot']['send_attachments'] ?? FALSE)) ?? [])
         : $this->loadAttachments($envelope, $application);
+      $transport_ids = $this->logRepository->fitConnectAttachmentIds($row['metadata'], $envelope->attachmentManifest);
+      // Both loaders return the local UUID. The submission package uses the
+      // transport UUID for every reference to the attachment.
+      foreach ($attachments as &$attachment) {
+        $attachment['attachmentId'] = $transport_ids[$attachment['attachmentId']];
+      }
+      unset($attachment);
       $authorize = function () use ($bound, $row, $application, $settings, $selector, $envelope): void {
         if ($bound) {
           $current = $this->transferPlanner->prepareSend($row, $application);
@@ -217,7 +224,7 @@ final class FitConnectDeliveryGateway implements DeliveryGatewayInterface {
       // Write before POST, then persist returned IDs before uploading
       // attachments or finalizing the submission.
       $authorize();
-      $this->logRepository->checkpointFitConnect($log_id, 'creating', $settings->destinationId);
+      $this->logRepository->checkpointFitConnect($log_id, 'creating', $settings->destinationId, attachment_transport_ids: $transport_ids);
       $created = $this->apiClient->request($settings, $token, 'POST', '/v2/submissions', 201, [
         'json' => [
           'destinationId' => $settings->destinationId,
@@ -266,6 +273,9 @@ final class FitConnectDeliveryGateway implements DeliveryGatewayInterface {
           'errorCode' => $e->errorCode,
           'statusCode' => $e instanceof FitConnectTransportException ? $e->statusCode : NULL,
         ];
+        if ($e instanceof FitConnectTransportException && $e->apiProblem !== NULL) {
+          $metadata['apiProblem'] = $e->apiProblem;
+        }
       }
       // Accepted means transport acceptance only, not recipient acceptance.
       return DeliveryResult::accepted($submission_id, $case_id, $metadata);
@@ -274,7 +284,11 @@ final class FitConnectDeliveryGateway implements DeliveryGatewayInterface {
       return DeliveryResult::failed($e->errorCode, 'Transfer authorization or integrity check failed.');
     }
     catch (FitConnectTransportException $e) {
-      return DeliveryResult::failed($e->errorCode, $e->getMessage(), [...$metadata, 'statusCode' => $e->statusCode]);
+      $metadata['statusCode'] = $e->statusCode;
+      if ($e->apiProblem !== NULL) {
+        $metadata['apiProblem'] = $e->apiProblem;
+      }
+      return DeliveryResult::failed($e->errorCode, $e->getMessage(), $metadata);
     }
     catch (\Throwable $e) {
       // Class and code location only: the message can carry applicant data.

@@ -2400,6 +2400,30 @@ final class TransferPlannerTest extends KernelTestBase {
   }
 
   /**
+   * Legacy history keeps provider diagnostics and ID mappings internal.
+   */
+  public function testLegacyHistoryOmitsInternalTransportDetails(): void {
+    $this->assignment();
+    $application = $this->application(1, 1);
+    $id = $this->planner->plan($application);
+    $this->logs->markResult($id, DeliveryResult::failed('fit_connect.api_rejected', 'Request rejected.', [
+      'statusCode' => 422,
+      'apiProblem' => ['detail' => 'Internal provider diagnostic.'],
+    ]));
+    $metadata = $this->logs->load($id)['metadata'];
+    $metadata['attachmentTransportIds'] = ['80d7566f-b9a9-4240-8a05-127efb25a3dc' => 'ecb732a6-83ae-4087-af79-0d11b91c223f'];
+    $this->container->get('database')->update('beantragt_delivery_log')
+      ->fields(['metadata' => json_encode($metadata, JSON_THROW_ON_ERROR)])
+      ->condition('id', $id)->execute();
+    $legacy = new DeliveryController($this->logs, $this->dispatcher($this->gateway([])), new ScopeAccess($this->manager));
+    $old = json_decode($legacy->listDeliveries($application)->getContent(), TRUE)['data'];
+    self::assertSame(['statusCode' => 422], $old[0]['metadata']['result']);
+    self::assertArrayNotHasKey('attachmentTransportIds', $old[0]['metadata']);
+    self::assertSame('fit_connect.api_rejected: Request rejected.', $old[0]['lastError']);
+    self::assertSame(['detail' => 'Internal provider diagnostic.'], $this->logs->load($id)['metadata']['result']['apiProblem']);
+  }
+
+  /**
    * Constructs the management handler with fixed synthetic authentication.
    */
   private function integrationController(LoggerInterface $logger): IntegrationController {

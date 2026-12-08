@@ -63,9 +63,16 @@ final class DeliveryController extends ControllerBase {
    */
   public function listDeliveries(ApplicationInterface $application): JsonResponse {
     return $this->noStoreResponse([
-      'data' => array_map(fn(array $row): array => $this->history->neutral($application, $row) ?? array_intersect_key($row, array_flip([
-        'id', 'uuid', 'applicationId', 'applicationUuid', 'adapter', 'target', 'status', 'attempts', 'metadata', 'externalId', 'receipt', 'lastError', 'created', 'changed', 'processed',
-      ])), $this->logRepository->listForApplication($application, 20, TRUE)),
+      'data' => array_map(function (array $row) use ($application): array {
+        // Provider diagnostics and ID mappings are internal delivery evidence.
+        unset($row['metadata']['attachmentTransportIds']);
+        if (isset($row['metadata']['result']['apiProblem'])) {
+          unset($row['metadata']['result']['apiProblem']);
+        }
+        return $this->history->neutral($application, $row) ?? array_intersect_key($row, array_flip([
+          'id', 'uuid', 'applicationId', 'applicationUuid', 'adapter', 'target', 'status', 'attempts', 'metadata', 'externalId', 'receipt', 'lastError', 'created', 'changed', 'processed',
+        ]));
+      }, $this->logRepository->listForApplication($application, 20, TRUE)),
       'meta' => [
         'resource' => 'applicationDeliveries',
         'applicationUuid' => (string) $application->uuid(),

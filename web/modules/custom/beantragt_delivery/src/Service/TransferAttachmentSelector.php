@@ -165,6 +165,8 @@ final class TransferAttachmentSelector {
 
   /**
    * Revalidates frozen provenance and bytes before any external request.
+   *
+   * The returned attachmentId is the local application attachment UUID.
    */
   public function verified(ApplicationInterface $application, int $revision, array $manifest, bool $send): array {
     $current = $this->select($application, $revision, $send);

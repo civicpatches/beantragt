@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace Drupal\beantragt_delivery\Service;
 
 use Drupal\beantragt_application\Entity\ApplicationInterface;
+use Drupal\beantragt_delivery\Exception\IntegrationException;
 use Drupal\beantragt_delivery\Value\DeliveryEnvelope;
 use Drupal\beantragt_delivery\Value\DeliveryResult;
 use Drupal\Component\Datetime\TimeInterface;
+use Drupal\Component\Uuid\Uuid;
 use Drupal\Component\Uuid\UuidInterface;
 use Drupal\Core\Database\Connection;
 use Psr\Log\LoggerInterface;
@@ -100,6 +102,10 @@ final class DeliveryLogRepository {
     }
     // Eligibility is a migration privilege, never a producer-supplied binding.
     unset($binding['legacy_eligible']);
+    $metadata = $envelope->toLogMetadata();
+    if ($adapter === 'fit_connect' && $envelope->attachmentManifest !== []) {
+      $metadata['attachmentTransportIds'] = $this->fitConnectAttachmentIds($metadata, $envelope->attachmentManifest);
+    }
     $now = $this->time->getRequestTime();
     $id = $this->database->insert('beantragt_delivery_log')
       ->fields([
@@ -111,13 +117,49 @@ final class DeliveryLogRepository {
         'status' => $status,
         'attempts' => 0,
         'data_hash' => $envelope->dataHash,
-        'metadata' => $this->encodeJson($envelope->toLogMetadata()),
+        'metadata' => $this->encodeJson($metadata),
         'created' => $now,
         'changed' => $now,
       ] + array_intersect_key($binding, self::bindingFields()))
       ->execute();
 
     return (int) $id;
+  }
+
+  /**
+   * Resolves the local attachment UUID to FIT-Connect UUIDv4 mapping.
+   *
+   * Keep the mapping outside the frozen manifest. For rows without a mapping,
+   * call this only before the creating checkpoint.
+   *
+   * @return array<string, string>
+   *   Transport IDs keyed by local attachment UUID.
+   */
+  public function fitConnectAttachmentIds(array $metadata, array $manifest): array {
+    $ids = array_column($manifest, 'id');
+    $stored = array_key_exists('attachmentTransportIds', $metadata);
+    $transport_ids = $stored ? $metadata['attachmentTransportIds'] : [];
+    if (!is_array($transport_ids) || count($ids) !== count($manifest)
+      || ($stored && count($transport_ids) !== count($ids))) {
+      throw new IntegrationException('integration.binding_invalid');
+    }
+    foreach ($ids as $id) {
+      if (!is_string($id) || !Uuid::isValid($id)) {
+        throw new IntegrationException('integration.binding_invalid');
+      }
+      if (!$stored) {
+        $transport_ids[$id] = $this->uuid->generate();
+      }
+      $transport_id = $transport_ids[$id] ?? NULL;
+      if (!is_string($transport_id) || !preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/D', $transport_id)) {
+        throw new IntegrationException('integration.binding_invalid');
+      }
+    }
+    if (count(array_unique($ids)) !== count($ids)
+      || count(array_unique($transport_ids)) !== count($transport_ids)) {
+      throw new IntegrationException('integration.binding_invalid');
+    }
+    return $transport_ids;
   }
 
   /**
@@ -182,12 +224,24 @@ final class DeliveryLogRepository {
    * Callers hold the application delivery lock. Only safe transport identifiers
    * and a phase are persisted, never payloads or credentials.
    */
-  public function checkpointFitConnect(int $log_id, string $phase, string $destination_id, string $submission_id = '', string $case_id = ''): void {
+  public function checkpointFitConnect(int $log_id, string $phase, string $destination_id, string $submission_id = '', string $case_id = '', array $attachment_transport_ids = []): void {
     $row = $this->load($log_id);
     if ($row === NULL || $row['adapter'] !== 'fit_connect' || $row['status'] !== self::STATUS_PROCESSING) {
       throw new \RuntimeException('FIT-Connect requires a processing delivery log.');
     }
     $metadata = $row['metadata'];
+    if ($phase === 'creating' && $attachment_transport_ids !== []) {
+      // Older rows can receive their mapping here, in the same write as the
+      // checkpoint that prevents another POST on this row.
+      $manifest = $metadata['attachmentManifest'] ?? [];
+      if (!is_array($manifest)
+        || (array_key_exists('attachmentTransportIds', $metadata) && $metadata['attachmentTransportIds'] !== $attachment_transport_ids)) {
+        throw new IntegrationException('integration.binding_invalid');
+      }
+      $metadata['attachmentTransportIds'] = $this->fitConnectAttachmentIds([
+        'attachmentTransportIds' => $attachment_transport_ids,
+      ], $manifest);
+    }
     $metadata['fitConnect'] = [
       'phase' => $phase,
       'destinationId' => $destination_id,

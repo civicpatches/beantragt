@@ -13,6 +13,7 @@ use GuzzleHttp\Exception\RequestException;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
+use GuzzleHttp\Psr7\PumpStream;
 use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
 
@@ -62,8 +63,118 @@ final class FitConnectSubmissionApiClientTest extends UnitTestCase {
         $this->assertStringNotContainsString('private-body', $e->getMessage());
         $this->assertStringNotContainsString('unit-token', $e->getMessage());
         $this->assertNull($e->getPrevious());
+        $this->assertNull($e->apiProblem);
         $this->assertCount(1, $history);
       }
+    }
+  }
+
+  /**
+   * Keeps only typed, allowlisted diagnostics without provider free text.
+   */
+  public function testProblemDetailsAreAllowlisted(): void {
+    $type = 'https://example.test/problems/invalid-submission';
+    $body = [
+      'type' => $type,
+      'title' => 'Rejected applicant Erika Mustermann',
+      'status' => 422,
+      'detail' => 'Contact erika@example.test with token abc123.',
+      'instance' => '/cases/private-id',
+      'violations' => [
+        ['field' => 'publicService.identifier', 'value' => 'private-value'],
+        ['pointer' => '#/publicService/name', 'message' => 'private-message'],
+        ['pointer' => '/applicant/private-name'],
+        ['value' => 'private-value-without-field'],
+      ],
+      'invalid-params' => [['name' => 'destinationId', 'reason' => 'private-reason']],
+      'errors' => [
+        ['path' => 'announcedAttachments[0]'],
+        ['path' => '/announcedAttachments/1'],
+        ['path' => 'announcedAttachments[2].private-value'],
+        ['path' => 'private-value.destinationId'],
+        ['path' => 'attachmentId'],
+      ],
+    ];
+    $exception = $this->rejection(new Response(422, ['Content-Type' => 'Application/Problem+JSON; charset=UTF-8'], json_encode($body, JSON_THROW_ON_ERROR)));
+    $this->assertSame('fit_connect.api_rejected', $exception->errorCode);
+    $this->assertSame(422, $exception->statusCode);
+    $this->assertSame([
+      'type' => $type,
+      'status' => 422,
+      'fields' => [
+        'publicService.identifier',
+        'publicService.name',
+        'destinationId',
+        'announcedAttachments',
+        'attachmentId',
+      ],
+    ], $exception->apiProblem);
+  }
+
+  /**
+   * Rejects unsafe problem type URIs and non-integer body status.
+   */
+  public function testProblemDetailsOmitUnsafeTypes(): void {
+    foreach ([
+      'invalid URI',
+      'urn:problem:invalid',
+      'file:///problem',
+      'https://example.test',
+      'https://example.test/problem?secret=abc123',
+      'https://example.test/problem#secret',
+      'https://example.test/problem?',
+      'https://example.test/problem#',
+      'https://secret@example.test/problem',
+      'https://example.test/problems/%75nit-token',
+      'https://example.test/' . str_repeat('submission.problem/', 12),
+    ] as $type) {
+      $body = json_encode(['type' => $type, 'status' => '422'], JSON_THROW_ON_ERROR);
+      $exception = $this->rejection(new Response(422, ['Content-Type' => 'application/json'], $body));
+      $this->assertSame(422, $exception->statusCode);
+      $this->assertNull($exception->apiProblem, $type);
+    }
+  }
+
+  /**
+   * Ignores other media types, malformed JSON, and oversized streams.
+   */
+  public function testProblemBodyMustBeBoundedJson(): void {
+    $json = '{"status":422}';
+    $at_limit = str_pad($json, 16 * 1024);
+    $headers = ['Content-Type' => 'application/json'];
+    $bytes_read = 0;
+    $unknown_size = new PumpStream(static function (int $length) use (&$bytes_read, $json): string {
+      $bytes_read += $length;
+      return str_pad($json, $length);
+    });
+    $responses = [
+      new Response(422, ['Content-Type' => 'text/plain'], $json),
+      new Response(422, $headers, 'invalid JSON'),
+      new Response(422, $headers, $at_limit . ' '),
+      new Response(422, $headers, $unknown_size),
+    ];
+    foreach ($responses as $response) {
+      $exception = $this->rejection($response);
+      $this->assertSame('fit_connect.api_rejected', $exception->errorCode);
+      $this->assertSame(422, $exception->statusCode);
+      $this->assertNull($exception->apiProblem);
+    }
+    $this->assertSame(16 * 1024 + 1, $bytes_read);
+    $this->assertSame(['status' => 422], $this->rejection(new Response(422, $headers, $at_limit))->apiProblem);
+  }
+
+  /**
+   * Requests an attachment upload rejected by the provider.
+   */
+  private function rejection(Response $response): FitConnectTransportException {
+    $history = [];
+    $api = $this->client([$response], $history);
+    try {
+      $api->request($this->settings(), 'unit-token', 'PUT', '/v2/submissions/submission-1/attachments/attachment-1', 204);
+      $this->fail('Expected HTTP rejection.');
+    }
+    catch (FitConnectTransportException $e) {
+      return $e;
     }
   }
 

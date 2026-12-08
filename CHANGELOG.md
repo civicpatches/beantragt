@@ -2,6 +2,13 @@
 
 Changes of the open edition. Earlier releases were not published.
 
+## 0.13.5 (2026-12-08)
+
+### Bug Fixes
+
+* **delivery:** keep a sanitized FIT-Connect problem summary in the delivery log
+* **delivery:** send fresh FIT-Connect attachment ids for every submission
+
 ## 0.13.4 (2026-12-07)
 
 ### Bug Fixes

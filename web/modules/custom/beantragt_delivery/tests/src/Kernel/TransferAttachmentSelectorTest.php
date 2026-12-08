@@ -263,6 +263,10 @@ final class TransferAttachmentSelectorTest extends GroupKernelTestBase {
     $manifest = $row['metadata']['attachmentManifest'];
     $this->assertCount(1, $manifest);
     $this->assertSame($original->uuid(), $manifest[0]['id']);
+    $transport_ids = $row['metadata']['attachmentTransportIds'];
+    $this->assertSame([$original->uuid()], array_keys($transport_ids));
+    $this->assertMatchesRegularExpression('/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/D', $transport_ids[$original->uuid()]);
+    $this->assertNotSame($original->uuid(), $transport_ids[$original->uuid()]);
     $this->assertTrue($row['connection_snapshot']['send_attachments']);
 
     $comment = $this->attachment($form, 'comment_attachment', 'application_comments');
@@ -281,7 +285,13 @@ final class TransferAttachmentSelectorTest extends GroupKernelTestBase {
     $this->assertCode('integration.application_changed', fn() => $planner->approve($application, $row['uuid'], $uid));
     $replanned = $planner->replan($application, $row['uuid'], $uid);
     $this->assertNotSame($row['uuid'], $replanned['uuid']);
+    $this->assertSame($row['uuid'], $replanned['replaces_uuid']);
     $this->assertSame($manifest, $replanned['metadata']['attachmentManifest']);
+    $this->assertSame($row['payload_sha256'], $replanned['payload_sha256']);
+    $this->assertSame($transport_ids, $logs->load($row['id'])['metadata']['attachmentTransportIds']);
+    $replacement_ids = $replanned['metadata']['attachmentTransportIds'];
+    $this->assertSame([$original->uuid()], array_keys($replacement_ids));
+    $this->assertNotSame($transport_ids, $replacement_ids);
 
     $repository = $this->container->get('beantragt_delivery.integration_repository');
     foreach ([FALSE, TRUE] as $send) {
@@ -294,6 +304,12 @@ final class TransferAttachmentSelectorTest extends GroupKernelTestBase {
     }
     $queued = $planner->approve($application, $replanned['uuid'], $uid);
     $this->assertSame('queued', $queued['status']);
+    $logs->markBlocked($queued['id'], 'integration.profile_incomplete');
+    $resumed = $planner->resume($application, $queued['uuid'], $uid);
+    $this->assertSame('queued', $resumed['status']);
+    $this->assertSame($queued['uuid'], $resumed['uuid']);
+    $this->assertSame($replacement_ids, $resumed['metadata']['attachmentTransportIds']);
+    $this->assertSame($queued['payload_sha256'], $resumed['payload_sha256']);
     $this->assertTrue($logs->claimFitConnectProcessing($queued['id'], 1));
     $envelope = DeliveryEnvelope::fromLogRow($logs->load($queued['id']));
     $file = $original->get('field_file')->entity;
