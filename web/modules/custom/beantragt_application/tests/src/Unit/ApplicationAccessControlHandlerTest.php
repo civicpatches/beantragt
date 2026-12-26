@@ -27,15 +27,17 @@ use Drupal\group\Entity\GroupMembershipInterface;
 use Drupal\group\Entity\GroupRoleInterface;
 use Drupal\Tests\UnitTestCase;
 use Drupal\user\UserInterface;
+use PHPUnit\Framework\Attributes\CoversMethod;
+use PHPUnit\Framework\Attributes\Group;
 use Psr\Log\NullLogger;
 use Symfony\Component\HttpFoundation\RequestStack;
 
 /**
  * Tests the FormApplication access control handler.
- *
- * @coversDefaultClass \Drupal\beantragt_application\ApplicationAccessControlHandler
- * @group beantragt_application
  */
+#[Group('beantragt_application')]
+#[CoversMethod(ApplicationAccessControlHandler::class, 'checkAccess')]
+#[CoversMethod(ApplicationAccessControlHandler::class, 'checkCreateAccess')]
 class ApplicationAccessControlHandlerTest extends UnitTestCase {
 
   /**
@@ -393,8 +395,6 @@ class ApplicationAccessControlHandlerTest extends UnitTestCase {
 
   /**
    * Tests admin permission grants access.
-   *
-   * @covers ::checkAccess
    */
   public function testAdminPermissionGrantsAccess(): void {
     $entity = $this->createMockEntity(5);
@@ -409,8 +409,6 @@ class ApplicationAccessControlHandlerTest extends UnitTestCase {
    *
    * This validates the security hardening: (int) cast ensures type-safe
    * comparison preventing type juggling attacks.
-   *
-   * @covers ::checkAccess
    */
   public function testViewOwnApplicationStrictOwnerCheck(): void {
     $entity = $this->createMockEntity(5);
@@ -426,8 +424,6 @@ class ApplicationAccessControlHandlerTest extends UnitTestCase {
 
   /**
    * Tests anonymous users cannot view applications through entity access.
-   *
-   * @covers ::checkAccess
    */
   public function testAnonymousViewApplicationIsForbidden(): void {
     $entity = $this->createMockEntity(2);
@@ -440,8 +436,6 @@ class ApplicationAccessControlHandlerTest extends UnitTestCase {
 
   /**
    * Tests view own application also accepts the verified account email.
-   *
-   * @covers ::checkAccess
    */
   public function testViewOwnApplicationAllowsVerifiedEmailMatch(): void {
     $entity = $this->createMockEntity(2, TRUE, [
@@ -463,8 +457,6 @@ class ApplicationAccessControlHandlerTest extends UnitTestCase {
 
   /**
    * A raw account mailbox without a verification record grants no email access.
-   *
-   * @covers ::checkAccess
    */
   public function testViewOwnApplicationRejectsUnverifiedMatchingEmail(): void {
     $this->mailIsVerified = FALSE;
@@ -480,8 +472,6 @@ class ApplicationAccessControlHandlerTest extends UnitTestCase {
 
   /**
    * Tests verified email matching is limited to public service submissions.
-   *
-   * @covers ::checkAccess
    */
   public function testViewOwnApplicationRejectsNonPublicEmailMatch(): void {
     $entity = $this->createMockEntity(2, TRUE, [
@@ -503,8 +493,6 @@ class ApplicationAccessControlHandlerTest extends UnitTestCase {
 
   /**
    * Tests email ownership survives taking the form offline after submission.
-   *
-   * @covers ::checkAccess
    */
   public function testViewOwnApplicationKeepsEmailMatchAfterFormWentToDraft(): void {
     $this->registerSchemaRevisions([14 => $this->schemaWith('internet', 'published')]);
@@ -528,8 +516,6 @@ class ApplicationAccessControlHandlerTest extends UnitTestCase {
 
   /**
    * Tests a revision of another form never decides the channel.
-   *
-   * @covers ::checkAccess
    */
   public function testViewOwnApplicationIgnoresRevisionOfAnotherForm(): void {
     $this->registerSchemaRevisions([14 => $this->schemaWith('internet', 'published', 99)]);
@@ -553,8 +539,6 @@ class ApplicationAccessControlHandlerTest extends UnitTestCase {
 
   /**
    * Tests the submission revision, not the current form, decides the channel.
-   *
-   * @covers ::checkAccess
    */
   public function testViewOwnApplicationRejectsEmailMatchForIntranetSubmission(): void {
     $this->registerSchemaRevisions([14 => $this->schemaWith('intranet', 'published')]);
@@ -578,8 +562,6 @@ class ApplicationAccessControlHandlerTest extends UnitTestCase {
 
   /**
    * Tests view own application rejects service-account ownership.
-   *
-   * @covers ::checkAccess
    */
   public function testViewOwnApplicationRejectsServiceAccountOwner(): void {
     $entity = $this->createMockEntity(5, TRUE, [
@@ -601,8 +583,6 @@ class ApplicationAccessControlHandlerTest extends UnitTestCase {
 
   /**
    * Tests update own application.
-   *
-   * @covers ::checkAccess
    */
   public function testUpdateOwnApplication(): void {
     $entity = $this->createMockEntity(5);
@@ -618,8 +598,6 @@ class ApplicationAccessControlHandlerTest extends UnitTestCase {
 
   /**
    * A citizen cannot delete a submitted application, not even their own.
-   *
-   * @covers ::checkAccess
    */
   public function testDeleteOwnApplicationIsDenied(): void {
     $entity = $this->createMockEntity(5);
@@ -635,8 +613,6 @@ class ApplicationAccessControlHandlerTest extends UnitTestCase {
 
   /**
    * Tests edit any permission.
-   *
-   * @covers ::checkAccess
    */
   public function testEditAnyApplication(): void {
     $entity = $this->createMockEntity(5);
@@ -648,8 +624,6 @@ class ApplicationAccessControlHandlerTest extends UnitTestCase {
 
   /**
    * Tests delete any permission.
-   *
-   * @covers ::checkAccess
    */
   public function testDeleteAnyApplication(): void {
     $this->setGroupStorage([
@@ -671,8 +645,6 @@ class ApplicationAccessControlHandlerTest extends UnitTestCase {
 
   /**
    * Tests tenant admins can delete unconfirmed spam applications.
-   *
-   * @covers ::checkAccess
    */
   public function testDeleteAnyApplicationAllowsUnconfirmedInAdminScope(): void {
     $this->setGroupStorage([
@@ -695,8 +667,6 @@ class ApplicationAccessControlHandlerTest extends UnitTestCase {
 
   /**
    * Tests broad delete permission cannot cross tenant boundaries.
-   *
-   * @covers ::checkAccess
    */
   public function testDeleteAnyApplicationRejectsForeignScope(): void {
     $this->setGroupStorage([
@@ -718,8 +688,6 @@ class ApplicationAccessControlHandlerTest extends UnitTestCase {
 
   /**
    * Tests view published application.
-   *
-   * @covers ::checkAccess
    */
   public function testViewPublishedApplication(): void {
     $this->setGroupStorage([
@@ -745,8 +713,6 @@ class ApplicationAccessControlHandlerTest extends UnitTestCase {
 
   /**
    * Tests view published application denies broad staff access without scope.
-   *
-   * @covers ::checkAccess
    */
   public function testViewPublishedApplicationRequiresTenantScope(): void {
     $entity = $this->createMockEntity(5, TRUE);
@@ -761,8 +727,6 @@ class ApplicationAccessControlHandlerTest extends UnitTestCase {
 
   /**
    * Tests view published application denies staff outside the entity scope.
-   *
-   * @covers ::checkAccess
    */
   public function testViewPublishedApplicationRejectsForeignScope(): void {
     $this->setGroupStorage([
@@ -783,8 +747,6 @@ class ApplicationAccessControlHandlerTest extends UnitTestCase {
 
   /**
    * Tests jurisdiction admins can view applications in child organisations.
-   *
-   * @covers ::checkAccess
    */
   public function testViewPublishedApplicationAllowsJurisdictionAdmin(): void {
     $this->setGroupStorage([
@@ -807,8 +769,6 @@ class ApplicationAccessControlHandlerTest extends UnitTestCase {
 
   /**
    * Tests view unpublished application.
-   *
-   * @covers ::checkAccess
    */
   public function testViewUnpublishedApplication(): void {
     $entity = $this->createMockEntity(5, FALSE);
@@ -837,8 +797,6 @@ class ApplicationAccessControlHandlerTest extends UnitTestCase {
 
   /**
    * Tests create access with service account role and create permission.
-   *
-   * @covers ::checkCreateAccess
    */
   public function testCreateAccess(): void {
     $account = $this->createMockAccount(5, ['create application entities'], ['authenticated', 'service_account']);
@@ -848,8 +806,6 @@ class ApplicationAccessControlHandlerTest extends UnitTestCase {
 
   /**
    * Tests create access denied for regular authenticated users.
-   *
-   * @covers ::checkCreateAccess
    */
   public function testCreateAccessDeniedForRegularAuthenticatedUser(): void {
     $account = $this->createMockAccount(5, ['create application entities'], ['authenticated']);
@@ -859,8 +815,6 @@ class ApplicationAccessControlHandlerTest extends UnitTestCase {
 
   /**
    * Tests create access denied without permission.
-   *
-   * @covers ::checkCreateAccess
    */
   public function testCreateAccessDenied(): void {
     $account = $this->createMockAccount(5, []);
@@ -870,8 +824,6 @@ class ApplicationAccessControlHandlerTest extends UnitTestCase {
 
   /**
    * Tests anonymous ownership matching is rejected defensively.
-   *
-   * @covers ::checkAccess
    */
   public function testAnonymousOwnershipEdgeCase(): void {
     $entity = $this->createMockEntity(0);
@@ -879,6 +831,43 @@ class ApplicationAccessControlHandlerTest extends UnitTestCase {
     $access = $this->handler->access($entity, 'view', $anon, TRUE);
 
     $this->assertFalse($access->isAllowed());
+  }
+
+  /**
+   * Anonymous never matches uid 0 on view, update or delete even with own perm.
+   */
+  public function testAnonymousCannotUpdateOrDeleteUidZeroApplicationEvenWithOwnPermission(): void {
+    $entity = $this->createMockEntity(0);
+    $anon = $this->createMockAccount(0, [
+      'view own application entities',
+      'edit own application entities',
+      'delete own application entities',
+    ], ['anonymous']);
+
+    $view = $this->handler->access($entity, 'view', $anon, TRUE);
+    $this->assertTrue($view->isForbidden());
+
+    $update = $this->handler->access($entity, 'update', $anon, TRUE);
+    $this->assertFalse($update->isAllowed());
+
+    $delete = $this->handler->access($entity, 'delete', $anon, TRUE);
+    $this->assertTrue($delete->isForbidden());
+  }
+
+  /**
+   * Foreign authenticated citizens cannot view, update or delete uid 0 apps.
+   */
+  public function testForeignAuthenticatedCitizenCannotAccessUidZeroApplication(): void {
+    $entity = $this->createMockEntity(0);
+    $foreign = $this->createMockAccount(42, [
+      'view own application entities',
+      'edit own application entities',
+      'delete own application entities',
+    ], ['authenticated']);
+
+    $this->assertFalse($this->handler->access($entity, 'view', $foreign, TRUE)->isAllowed());
+    $this->assertFalse($this->handler->access($entity, 'update', $foreign, TRUE)->isAllowed());
+    $this->assertTrue($this->handler->access($entity, 'delete', $foreign, TRUE)->isForbidden());
   }
 
 }

@@ -11,6 +11,7 @@ use Drupal\Component\Datetime\TimeInterface;
 use Drupal\KernelTests\KernelTestBase;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Psr\Log\NullLogger;
 
 /**
@@ -18,6 +19,7 @@ use Psr\Log\NullLogger;
  */
 #[CoversClass(TransferPayloadRepository::class)]
 #[Group('beantragt_delivery')]
+#[RunTestsInSeparateProcesses]
 final class TransferPayloadRepositoryTest extends KernelTestBase {
 
   /**

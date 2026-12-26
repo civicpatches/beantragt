@@ -37,7 +37,6 @@ class FormSchemaJsonFormWidgetTest extends UnitTestCase {
       $reflection = new \ReflectionClass(FormSchemaJsonFormWidget::class);
       $instance = $reflection->newInstanceWithoutConstructor();
       $reflectionMethod = $reflection->getMethod('preserveUnsupportedProperties');
-      $reflectionMethod->setAccessible(TRUE);
     }
     return $reflectionMethod->invoke($instance, $new, $original);
   }
@@ -49,7 +48,6 @@ class FormSchemaJsonFormWidgetTest extends UnitTestCase {
     $reflection = new \ReflectionClass(FormSchemaJsonFormWidget::class);
     $instance = $reflection->newInstanceWithoutConstructor();
     $method = $reflection->getMethod('normalizeOptionalFieldGroups');
-    $method->setAccessible(TRUE);
     return $method->invoke($instance, $schema, $original);
   }
 
@@ -60,7 +58,6 @@ class FormSchemaJsonFormWidgetTest extends UnitTestCase {
     $reflection = new \ReflectionClass(FormSchemaJsonFormWidget::class);
     $instance = $reflection->newInstanceWithoutConstructor();
     $method = $reflection->getMethod('removeUnsupportedRootProperties');
-    $method->setAccessible(TRUE);
     $method->invoke($instance, $schema);
     return $schema;
   }
@@ -72,7 +69,6 @@ class FormSchemaJsonFormWidgetTest extends UnitTestCase {
     $reflection = new \ReflectionClass(FormSchemaJsonFormWidget::class);
     $instance = $reflection->newInstanceWithoutConstructor();
     $method = $reflection->getMethod('removeUnsupportedAnalysisProperties');
-    $method->setAccessible(TRUE);
     $method->invoke($instance, $schema);
     return $schema;
   }
@@ -84,7 +80,6 @@ class FormSchemaJsonFormWidgetTest extends UnitTestCase {
     $reflection = new \ReflectionClass(FormSchemaJsonFormWidget::class);
     $instance = $reflection->newInstanceWithoutConstructor();
     $method = $reflection->getMethod('removeOptionalObjectRequiredness');
-    $method->setAccessible(TRUE);
     $method->invoke($instance, $schema);
     return $schema;
   }

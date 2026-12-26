@@ -7,6 +7,7 @@ namespace Drupal\Tests\beantragt_passwordless\Unit\Controller;
 use Drupal\beantragt_application\Service\RetentionCleanupService;
 use Drupal\beantragt_passwordless\Controller\GdprController;
 use Drupal\beantragt_passwordless\Service\CitizenErasureService;
+use Drupal\beantragt_passwordless\Service\SharedAccountCheckInterface;
 use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Core\Access\CsrfTokenGenerator;
 use Drupal\Core\Cache\CacheTagsInvalidatorInterface;
@@ -88,9 +89,31 @@ final class GdprControllerTest extends UnitTestCase {
   }
 
   /**
+   * A shared account reported by an extension module cannot be erased.
+   */
+  public function testSharedAccountIsRefused(): void {
+    $entity_type_manager = $this->createMock(EntityTypeManagerInterface::class);
+    $entity_type_manager->expects($this->never())->method('getStorage');
+    $csrf = $this->createMock(CsrfTokenGenerator::class);
+    $csrf->method('validate')->willReturn(TRUE);
+    $account = $this->account(77, ['authenticated']);
+    $shared_accounts = $this->createMock(SharedAccountCheckInterface::class);
+    $shared_accounts->expects($this->exactly(2))->method('isSharedDemoAccount')->with($account)->willReturn(TRUE);
+
+    $controller = $this->controller($account, $csrf, $entity_type_manager, $shared_accounts);
+
+    $request = Request::create('/auth/gdpr/all', 'DELETE');
+    $request->headers->set('X-CSRF-Token', 'valid');
+    foreach ([$controller->preview(), $controller->deleteAll($request)] as $response) {
+      $this->assertSame(Response::HTTP_FORBIDDEN, $response->getStatusCode());
+      $this->assertSame('gdpr.shared_demo_account', json_decode((string) $response->getContent(), TRUE)['code']);
+    }
+  }
+
+  /**
    * Builds the controller with a real erasure service over mocks.
    */
-  private function controller(AccountInterface $account, CsrfTokenGenerator $csrf, EntityTypeManagerInterface $entity_type_manager): GdprController {
+  private function controller(AccountInterface $account, CsrfTokenGenerator $csrf, EntityTypeManagerInterface $entity_type_manager, ?SharedAccountCheckInterface $shared_accounts = NULL): GdprController {
     $erasure = new CitizenErasureService(
       $entity_type_manager,
       $this->createMock(Connection::class),
@@ -112,6 +135,7 @@ final class GdprControllerTest extends UnitTestCase {
       $erasure,
       $this->createMock(SessionManagerInterface::class),
       $this->createMock(UserSessionRepositoryInterface::class),
+      $shared_accounts,
     );
   }
 

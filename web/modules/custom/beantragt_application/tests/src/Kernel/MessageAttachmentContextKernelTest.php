@@ -19,6 +19,7 @@ use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -27,6 +28,7 @@ use Symfony\Component\HttpFoundation\Response;
  */
 #[CoversClass(ApplicationAttachmentApiController::class)]
 #[Group('beantragt_application')]
+#[RunTestsInSeparateProcesses]
 final class MessageAttachmentContextKernelTest extends StaffApiKernelTestBase {
 
   use StaffMessageFilesTrait;

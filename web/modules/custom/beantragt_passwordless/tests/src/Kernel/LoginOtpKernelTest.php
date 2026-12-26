@@ -15,11 +15,13 @@ use Drupal\Core\Entity\EntityStorageInterface;
 use Drupal\Core\Flood\FloodInterface;
 use Drupal\Core\Language\LanguageManagerInterface;
 use Drupal\Core\Mail\MailManagerInterface;
+use Drupal\Core\Session\AccountInterface;
 use Drupal\Core\Session\AccountProxyInterface;
 use Drupal\KernelTests\KernelTestBase;
 use Drupal\user\Entity\Role;
 use Drupal\user\Entity\User;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Session\Session;
@@ -29,6 +31,7 @@ use Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage;
  * Real OTP storage and claims; session and mail side effects are test doubles.
  */
 #[Group('beantragt_passwordless')]
+#[RunTestsInSeparateProcesses]
 final class LoginOtpKernelTest extends KernelTestBase {
 
   /**
@@ -118,6 +121,89 @@ final class LoginOtpKernelTest extends KernelTestBase {
         self::assertFalse($current_user->isAuthenticated());
         $database->delete('beantragt_passwordless_codes')->condition('id', $code_id)->execute();
       }
+    }
+  }
+
+  /**
+   * Unreadable ingest registry rejects OTP cleanly on both routes without 500.
+   */
+  public function testUnreadableIngestRegistryRejectsOtpWithoutServerError(): void {
+    $this->installEntitySchema('user');
+
+    $email = 'registry-down@example.test';
+    $citizen = User::create([
+      'name' => 'registry.citizen',
+      'mail' => $email,
+      'status' => 1,
+    ]);
+    $citizen->save();
+
+    $database = $this->container->get('database');
+    $config = $this->createMock(ConfigFactoryInterface::class);
+    $config->method('get')->with('beantragt_passwordless.settings')
+      ->willReturn($this->createMock(ImmutableConfig::class));
+    $current_user = $this->container->get('current_user');
+    $mail = $this->createMock(MailManagerInterface::class);
+    $mail->expects($this->never())->method('mail');
+    $otp = new OtpService(
+      $database,
+      $mail,
+      $current_user,
+      $this->createMock(LoggerInterface::class),
+      $config,
+      $this->container->get('entity_type.manager'),
+      $this->container->get('language_manager'),
+      $this->createMock(ApplicantManager::class),
+    );
+    $flood = $this->createMock(FloodInterface::class);
+    $flood->method('isAllowed')->willReturn(TRUE);
+    $controller = new PasswordlessAuthController(
+      $otp,
+      $current_user,
+      $flood,
+      $config,
+      $this->container->get('session_configuration'),
+      $this->container->get('csrf_token'),
+    );
+
+    $throwingRegistry = new class() {
+
+      /**
+       * Simulates a corrupted or unreadable ingest identity registry.
+       */
+      public function isIngestActor(AccountInterface $account): bool {
+        throw new \RuntimeException('Unable to read the bulk ingest identity registry.');
+      }
+
+    };
+    $this->container->set('beantragt_bulk.ingest_account', $throwingRegistry);
+
+    self::assertTrue(OtpService::isNonInteractiveAccount($citizen));
+
+    foreach (['/auth' => '', '/api/v1/auth' => 'V1'] as $path => $suffix) {
+      $session = new Session(new MockArraySessionStorage());
+      $request = Request::create($path . '/request-code', 'POST', content: json_encode(['email' => $email], JSON_THROW_ON_ERROR));
+      $request->setSession($session);
+      $response = $controller->{'requestCode' . $suffix}($request);
+      self::assertSame(200, $response->getStatusCode(), (string) $response->getContent());
+      $payload = json_decode((string) $response->getContent(), TRUE, flags: JSON_THROW_ON_ERROR);
+      $challenge = $suffix === 'V1' ? $payload['data']['challengeId'] : $payload['challengeId'];
+      self::assertNotEmpty($challenge);
+      self::assertSame(0, (int) $database->select('beantragt_passwordless_codes')->countQuery()->execute()->fetchField());
+
+      $code_id = $this->insertCode('384912', email: $email);
+      $verifyRequest = Request::create($path . '/verify-code', 'POST', content: json_encode([
+        'email' => $email,
+        'code' => '384912',
+        'challengeId' => $challenge,
+      ], JSON_THROW_ON_ERROR));
+      $verifyRequest->setSession($session);
+      $verifyResponse = $controller->{'verifyCode' . $suffix}($verifyRequest);
+      self::assertSame(401, $verifyResponse->getStatusCode(), (string) $verifyResponse->getContent());
+      $verifyPayload = json_decode((string) $verifyResponse->getContent(), TRUE, flags: JSON_THROW_ON_ERROR);
+      self::assertSame('Invalid verification code', $suffix === 'V1' ? $verifyPayload['error']['message'] : $verifyPayload['error']);
+      self::assertFalse($current_user->isAuthenticated());
+      $database->delete('beantragt_passwordless_codes')->condition('id', $code_id)->execute();
     }
   }
 

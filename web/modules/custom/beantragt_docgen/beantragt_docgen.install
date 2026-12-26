@@ -7,6 +7,7 @@
 
 declare(strict_types=1);
 
+use Drupal\Core\Extension\Requirement\RequirementSeverity;
 use Drupal\beantragt_docgen\Exception\DocgenApiException;
 use Drupal\beantragt_docgen\Service\DocgenSettingsRepository;
 use Drupal\beantragt_docgen\Service\DocumentRepository;
@@ -57,16 +58,23 @@ function _beantragt_docgen_grant_role_permissions(): void {
 }
 
 /**
- * Implements hook_requirements().
+ * Implements hook_runtime_requirements().
  */
-function beantragt_docgen_requirements(string $phase): array {
+function beantragt_docgen_runtime_requirements(): array {
+  return _beantragt_docgen_requirements('runtime');
+}
+
+/**
+ * Checks installation and runtime requirements.
+ */
+function _beantragt_docgen_requirements(string $phase): array {
   if (in_array($phase, ['install', 'runtime'], TRUE) && !class_exists(\ZipArchive::class)) {
     return [
       'beantragt_docgen_zip' => [
         'title' => t('Decision document structural validation'),
         'value' => t('PHP ZIP extension missing'),
         'description' => t('Install the PHP ZIP extension. DOCX uploads are refused without structural validation.'),
-        'severity' => REQUIREMENT_ERROR,
+        'severity' => RequirementSeverity::Error,
       ],
     ];
   }
@@ -81,7 +89,7 @@ function beantragt_docgen_requirements(string $phase): array {
   if (!$client->isConfigured()) {
     $requirement['value'] = t('Not configured');
     $requirement['description'] = t('Set BEANTRAGT_DOCGEN_BASE_URL and the token (BEANTRAGT_DOCGEN_TOKEN or its secret file) to draft decisions from Word templates.');
-    $requirement['severity'] = REQUIREMENT_WARNING;
+    $requirement['severity'] = RequirementSeverity::Warning;
     return ['beantragt_docgen' => $requirement];
   }
   // The live probe waits up to 15 seconds when docgen is down; the status
@@ -105,7 +113,7 @@ function beantragt_docgen_requirements(string $phase): array {
     '@gotenberg' => $health['gotenberg'],
     '@verapdf' => $health['verapdf'],
   ]);
-  $requirement['severity'] = $health['status'] === 'ok' ? REQUIREMENT_OK : REQUIREMENT_WARNING;
+  $requirement['severity'] = $health['status'] === 'ok' ? RequirementSeverity::OK : RequirementSeverity::Warning;
   if ($health['status'] !== 'ok') {
     $requirement['description'] = t('Drafts, previews and releases of decision documents fail until docgen, Gotenberg and veraPDF answer.');
   }

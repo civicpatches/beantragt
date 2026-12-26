@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Drupal\Tests\beantragt_application\Unit\Controller;
 
+use Drupal\beantragt_schema\Service\FrontendLinks;
 use Drupal\beantragt_private_files\PrivateFileStore;
 use Drupal\beantragt_application\Controller\PublicApplicationApiController;
 use Drupal\beantragt_application\Entity\ApplicationAttachmentInterface;
@@ -252,6 +253,7 @@ final class PublicApplicationApiControllerTest extends UnitTestCase {
     $container->set('keyvalue.expirable', $keyvalue_expirable);
     $container->set('config.factory', $this->configFactory());
     $container->set('module_handler', $module_handler);
+    $container->set('beantragt_schema.frontend_links', new FrontendLinks());
     $container->set('beantragt_application.attachment_storage_quota', $this->createMock(AttachmentStorageQuota::class));
     $container->set('beantragt_application.public_submission_validator', new PublicApplicationSubmissionValidator());
     $container->set(
@@ -269,9 +271,21 @@ final class PublicApplicationApiControllerTest extends UnitTestCase {
   }
 
   /**
+   * Provides the old and single-jurisdiction frontend prefixes.
+   */
+  public static function provideFrontendAddressModes(): array {
+    return [
+      'multi' => ['', '/musterstadt'],
+      'single' => ['musterstadt', ''],
+    ];
+  }
+
+  /**
    * Application creation stores bounded public data and returns v1 envelope.
    */
-  public function testCreateApplicationPersistsPublicData(): void {
+  #[DataProvider('provideFrontendAddressModes')]
+  public function testCreateApplicationPersistsPublicData(string $single_jurisdiction, string $address_prefix): void {
+    new Settings(Settings::getAll() + ['beantragt_single_jurisdiction' => $single_jurisdiction]);
     $jurisdiction = $this->mockGroup('jur', 3, NULL, 'musterstadt');
     $jurisdiction->method('getUntranslated')->willReturnSelf();
     $jurisdiction->method('label')->willReturn('Musterstadt');
@@ -289,9 +303,9 @@ final class PublicApplicationApiControllerTest extends UnitTestCase {
     $application = $this->createMock(ApplicationInterface::class);
     $application->expects($this->once())
       ->method('setSubmitStatusUrl')
-      ->with($this->callback(static function (?string $url): bool {
+      ->with($this->callback(static function (?string $url) use ($address_prefix): bool {
         return is_string($url)
-          && preg_match('#^https://beantragt\.example/musterstadt/citizen-services/form/fbc3b086-ac53-412e-9bbf-ccb03f286923/status/[A-Za-z0-9_-]{32,96}$#', $url) === 1;
+          && preg_match('#^https://beantragt\.example' . $address_prefix . '/citizen-services/form/fbc3b086-ac53-412e-9bbf-ccb03f286923/status/[A-Za-z0-9_-]{32,96}$#', $url) === 1;
       }))
       ->willReturnSelf();
     $application->expects($this->once())->method('save');
@@ -457,7 +471,7 @@ final class PublicApplicationApiControllerTest extends UnitTestCase {
     $computed_evaluator->method('computedFieldIds')->willReturn(['approval_tier']);
     $computed_evaluator->expects($this->once())
       ->method('evaluate')
-      ->with($this->isType('array'), $this->callback(static fn(array $data): bool => ($data['approval_tier'] ?? NULL) === 'basic'))
+      ->with($this->isArray(), $this->callback(static fn(array $data): bool => ($data['approval_tier'] ?? NULL) === 'basic'))
       ->willReturn(['approval_tier' => 'approval_required']);
 
     $payload = $this->validApplicationPayload();
@@ -1415,6 +1429,163 @@ final class PublicApplicationApiControllerTest extends UnitTestCase {
     $this->assertArrayNotHasKey('applicant_full_name', $data);
     $this->assertArrayNotHasKey('applicant_email', $data);
     $this->assertArrayNotHasKey('field_applicant_email', $created_values);
+  }
+
+  /**
+   * Provides split-name sensitivity and collection combinations.
+   */
+  public static function provideSplitNameSensitivity(): array {
+    return [
+      'both sensitive' => [TRUE, TRUE, NULL, FALSE, TRUE],
+      'first sensitive required' => [TRUE, FALSE, 'required', FALSE, TRUE],
+      'last sensitive required' => [FALSE, TRUE, 'required', FALSE, TRUE],
+      'both sensitive by label' => [TRUE, TRUE, 'required', FALSE, FALSE],
+      'neither sensitive' => [FALSE, FALSE, NULL, TRUE, TRUE],
+    ];
+  }
+
+  /**
+   * Split given and family name fields satisfy submission without duplication.
+   */
+  #[DataProvider('provideSplitNameSensitivity')]
+  public function testCreateApplicationAcceptsSplitNameFields(
+    bool $first_sensitive,
+    bool $last_sensitive,
+    ?string $collect_full_name,
+    bool $expect_supplemental,
+    bool $include_crm_key,
+  ): void {
+    putenv('BEANTRAGT_APPLICATION_DATA_ENCRYPTION_KEY=' . str_repeat('b', 32));
+    $schema = $this->schemaJsonWithSplitNameFields(
+      $first_sensitive,
+      $last_sensitive,
+      $collect_full_name,
+      TRUE,
+      $include_crm_key,
+    );
+    $form = $this->mockForm($schema, $this->mockGroup('jur', 3), $this->mockGroup('org', 4));
+    $this->formStorage->method('loadByProperties')->willReturn([$form]);
+
+    $service_user = $this->createMock(AccountInterface::class);
+    $service_user->method('id')->willReturn(42);
+    $service_user->method('getRoles')->willReturn(['authenticated', 'service_account']);
+    $this->userStorage->method('loadByProperties')->willReturn([$service_user]);
+
+    $application = $this->createMock(ApplicationInterface::class);
+    $application->expects($this->once())->method('save');
+    $application->expects($this->once())
+      ->method('setSupplementalIdentityFields')
+      ->with($expect_supplemental ? ['applicant_full_name'] : []);
+    $application->method('uuid')->willReturn('d01e79f8-11a8-4a01-8b4d-67f0f1f5e81f');
+    $application->method('getReferenceNumber')->willReturn('MS-BB-2026-00001');
+    $created_values = [];
+    $this->applicationStorage->expects($this->once())
+      ->method('create')
+      ->with(
+        $this->callback(
+          function (array $values) use (&$created_values): bool {
+            $created_values = $values;
+            return TRUE;
+          }
+        )
+      )
+      ->willReturn($application);
+
+    $response = $this->controller->createApplication(
+      $this->jsonRequest([
+        'data' => [
+          'type' => 'application',
+          'attributes' => [
+            'formId' => 'fbc3b086-ac53-412e-9bbf-ccb03f286923',
+            'consentAccepted' => TRUE,
+            'identity' => [
+              'email' => 'ada@example.org',
+            ],
+            'data' => [
+              'antragsteller_vorname' => 'Ada',
+              'antragsteller_nachname' => 'Lovelace',
+            ],
+          ],
+        ],
+      ])
+    );
+
+    $this->assertSame(Response::HTTP_CREATED, $response->getStatusCode(), (string) $response->getContent());
+    $data = json_decode((string) $created_values['field_data'], TRUE, 512, JSON_THROW_ON_ERROR);
+    $this->assertSame('Ada', $data['antragsteller_vorname']);
+    $this->assertSame('Lovelace', $data['antragsteller_nachname']);
+    if ($expect_supplemental) {
+      $this->assertSame('Ada Lovelace', $data['applicant_full_name']);
+    }
+    else {
+      $this->assertArrayNotHasKey('applicant_full_name', $data);
+      $this->assertArrayNotHasKey('field_applicant_email', $created_values);
+    }
+  }
+
+  /**
+   * Required full-name collection rejects an incomplete split name pair.
+   */
+  public function testCreateApplicationRejectsIncompleteRequiredSplitName(): void {
+    $schema = $this->schemaJsonWithSplitNameFields(TRUE, TRUE, 'required', FALSE, TRUE);
+    $form = $this->mockForm($schema, $this->mockGroup('jur', 3), $this->mockGroup('org', 4));
+    $this->formStorage->method('loadByProperties')->willReturn([$form]);
+    $this->applicationStorage->expects($this->never())->method('create');
+
+    $response = $this->controller->createApplication(
+      $this->jsonRequest([
+        'data' => [
+          'type' => 'application',
+          'attributes' => [
+            'formId' => 'fbc3b086-ac53-412e-9bbf-ccb03f286923',
+            'consentAccepted' => TRUE,
+            'identity' => [
+              'email' => 'ada@example.org',
+            ],
+            'data' => [
+              'antragsteller_vorname' => 'Ada',
+            ],
+          ],
+        ],
+      ])
+    );
+    $payload = json_decode((string) $response->getContent(), TRUE, 512, JSON_THROW_ON_ERROR);
+
+    $this->assertSame(Response::HTTP_BAD_REQUEST, $response->getStatusCode());
+    $this->assertSame('identity.full_name_required', $payload['error']['code']);
+  }
+
+  /**
+   * Overlong composed split names are rejected before persistence.
+   */
+  public function testCreateApplicationRejectsOverlongComposedSplitName(): void {
+    $schema = $this->schemaJsonWithSplitNameFields(TRUE, TRUE, NULL, TRUE, TRUE);
+    $form = $this->mockForm($schema, $this->mockGroup('jur', 3), $this->mockGroup('org', 4));
+    $this->formStorage->method('loadByProperties')->willReturn([$form]);
+    $this->applicationStorage->expects($this->never())->method('create');
+
+    $response = $this->controller->createApplication(
+      $this->jsonRequest([
+        'data' => [
+          'type' => 'application',
+          'attributes' => [
+            'formId' => 'fbc3b086-ac53-412e-9bbf-ccb03f286923',
+            'consentAccepted' => TRUE,
+            'identity' => [
+              'email' => 'ada@example.org',
+            ],
+            'data' => [
+              'antragsteller_vorname' => str_repeat('A', 101),
+              'antragsteller_nachname' => str_repeat('B', 100),
+            ],
+          ],
+        ],
+      ])
+    );
+    $payload = json_decode((string) $response->getContent(), TRUE, 512, JSON_THROW_ON_ERROR);
+
+    $this->assertSame(Response::HTTP_BAD_REQUEST, $response->getStatusCode());
+    $this->assertSame('identity.full_name_too_long', $payload['error']['code']);
   }
 
   /**
@@ -2707,6 +2878,59 @@ final class PublicApplicationApiControllerTest extends UnitTestCase {
     $schema['sections'][0]['fields'][0]['sensitive'] = TRUE;
     unset($schema['sections'][0]['fields'][1]['crm_key']);
     $schema['sections'][0]['fields'][1]['sensitive'] = TRUE;
+    return (string) json_encode($schema, JSON_THROW_ON_ERROR);
+  }
+
+  /**
+   * Builds schema fixture JSON with separate given and family name fields.
+   */
+  private function schemaJsonWithSplitNameFields(
+    bool $first_sensitive,
+    bool $last_sensitive,
+    ?string $collect_full_name,
+    bool $required,
+    bool $include_crm_key,
+  ): string {
+    $first = [
+      'id' => 'antragsteller_vorname',
+      'type' => 'text',
+      'label' => 'Vorname',
+      'required' => $required,
+    ];
+    $last = [
+      'id' => 'antragsteller_nachname',
+      'type' => 'text',
+      'label' => 'Nachname',
+      'required' => $required,
+    ];
+    if ($include_crm_key) {
+      $first['crm_key'] = 'person.first_name';
+      $last['crm_key'] = 'person.last_name';
+    }
+    if ($first_sensitive) {
+      $first['sensitive'] = TRUE;
+    }
+    if ($last_sensitive) {
+      $last['sensitive'] = TRUE;
+    }
+    $schema = [
+      'title' => 'Split Name Antrag',
+      'sections' => [
+        [
+          'id' => 'antrag',
+          'title' => 'Antrag',
+          'fields' => [$first, $last],
+        ],
+      ],
+    ];
+    if ($collect_full_name !== NULL) {
+      $schema['auth'] = [
+        'mode' => 'anonymous',
+        'collect' => [
+          'fullName' => $collect_full_name,
+        ],
+      ];
+    }
     return (string) json_encode($schema, JSON_THROW_ON_ERROR);
   }
 

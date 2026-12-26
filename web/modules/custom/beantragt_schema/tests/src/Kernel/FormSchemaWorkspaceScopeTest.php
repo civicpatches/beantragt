@@ -12,6 +12,7 @@ use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\TestWith;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\Session\Session;
 use Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage;
 
@@ -20,6 +21,7 @@ use Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage;
  */
 #[CoversClass(FormSchemaWorkspaceScope::class)]
 #[Group('beantragt_schema')]
+#[RunTestsInSeparateProcesses]
 final class FormSchemaWorkspaceScopeTest extends FormWorkspaceKernelTestBase {
 
   /**

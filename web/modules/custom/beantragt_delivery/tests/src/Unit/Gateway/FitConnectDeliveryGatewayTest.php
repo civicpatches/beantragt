@@ -15,6 +15,7 @@ use Drupal\beantragt_private_files\PrivateFileException;
 use Drupal\beantragt_private_files\PrivateFileStore;
 use Drupal\beantragt_delivery\Service\DeliveryLogRepository;
 use Drupal\beantragt_delivery\Service\FitConnectAccessTokenClient;
+use Drupal\beantragt_delivery\Service\FitConnectJose;
 use Drupal\beantragt_delivery\Service\FitConnectJweEncrypter;
 use Drupal\beantragt_delivery\Service\FitConnectMetadataDocumentBuilder;
 use Drupal\beantragt_delivery\Service\FitConnectSubmissionApiClient;
@@ -38,6 +39,8 @@ use GuzzleHttp\Client;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Psr7\Response;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
 use Psr\Http\Message\RequestInterface;
 use Psr\Log\LoggerInterface;
 use Jose\Component\Core\AlgorithmManager;
@@ -46,13 +49,11 @@ use Jose\Component\Encryption\Algorithm\ContentEncryption\A256GCM;
 use Jose\Component\Encryption\Algorithm\KeyEncryption\RSAOAEP256;
 use Jose\Component\Encryption\JWEDecrypter;
 use Jose\Component\Encryption\Serializer\CompactSerializer;
-use Jose\Component\KeyManagement\JWKFactory;
 
 /**
  * Tests encrypted dispatch and crash-safe outbox guards without real HTTP.
- *
- * @group beantragt_delivery
  */
+#[Group('beantragt_delivery')]
 final class FitConnectDeliveryGatewayTest extends UnitTestCase {
 
   private const APPLICATION_UUID = '6f9719b8-b31e-4b3f-a972-5b18fdcfa0ce';
@@ -169,9 +170,8 @@ final class FitConnectDeliveryGatewayTest extends UnitTestCase {
 
   /**
    * Inactive destinations and invalid keys never create a submission.
-   *
-   * @dataProvider rejectedDestinationProvider
    */
+  #[DataProvider('rejectedDestinationProvider')]
   public function testDestinationValidation(array $destination, ?array $key, string $error): void {
     $responses = [$this->tokenResponse(), $this->jsonResponse($destination)];
     if ($key !== NULL) {
@@ -270,11 +270,11 @@ final class FitConnectDeliveryGatewayTest extends UnitTestCase {
     $encrypted = (new CompactSerializer())->unserialize((string) $upload->getBody());
     $this->assertSame('application/pdf', $encrypted->getSharedProtectedHeaderParameter('cty'));
     $this->assertFalse($encrypted->hasSharedProtectedHeaderParameter('zip'));
-    $this->assertTrue($decrypter->decryptUsingKey($encrypted, self::$receiverKey, 0));
+    $this->assertTrue(FitConnectJose::decrypt($decrypter, $encrypted, self::$receiverKey));
     $this->assertSame(self::ATTACHMENT_BYTES, $encrypted->getPayload());
     $body = json_decode((string) $this->requests[5]->getBody(), TRUE, flags: JSON_THROW_ON_ERROR);
     $metadata = (new CompactSerializer())->unserialize($body['encryptedMetadata']);
-    $this->assertTrue($decrypter->decryptUsingKey($metadata, self::$receiverKey, 0));
+    $this->assertTrue(FitConnectJose::decrypt($decrypter, $metadata, self::$receiverKey));
     $document = json_decode($metadata->getPayload(), TRUE, flags: JSON_THROW_ON_ERROR);
     $this->assertSame([
       'attachmentId' => $transport_id,
@@ -346,7 +346,7 @@ final class FitConnectDeliveryGatewayTest extends UnitTestCase {
       $transport_id = basename($upload->getUri()->getPath());
       $this->assertSame('/submission-api/v2/submissions/' . self::SUBMISSION_ID . '/attachments/' . $transport_id, $upload->getUri()->getPath());
       $encrypted = $serializer->unserialize((string) $upload->getBody());
-      $this->assertTrue($decrypter->decryptUsingKey($encrypted, self::$receiverKey, 0));
+      $this->assertTrue(FitConnectJose::decrypt($decrypter, $encrypted, self::$receiverKey));
       $uploaded_bytes[$transport_id] = $encrypted->getPayload();
     }
     ksort($expected_bytes);
@@ -355,7 +355,7 @@ final class FitConnectDeliveryGatewayTest extends UnitTestCase {
 
     $finalized = json_decode((string) $this->requests[6]->getBody(), TRUE, flags: JSON_THROW_ON_ERROR);
     $metadata = $serializer->unserialize($finalized['encryptedMetadata']);
-    $this->assertTrue($decrypter->decryptUsingKey($metadata, self::$receiverKey, 0));
+    $this->assertTrue(FitConnectJose::decrypt($decrypter, $metadata, self::$receiverKey));
     $document = json_decode($metadata->getPayload(), TRUE, flags: JSON_THROW_ON_ERROR);
     $attachments = $document['contentStructure']['attachments'];
     $this->assertCount(2, $attachments);
@@ -430,10 +430,10 @@ final class FitConnectDeliveryGatewayTest extends UnitTestCase {
     $body = json_decode((string) $this->requests[4]->getBody(), TRUE, flags: JSON_THROW_ON_ERROR);
     $decrypter = new JWEDecrypter(new AlgorithmManager([new RSAOAEP256(), new A256GCM()]));
     $data = (new CompactSerializer())->unserialize($body['encryptedData']);
-    $this->assertTrue($decrypter->decryptUsingKey($data, self::$receiverKey, 0));
+    $this->assertTrue(FitConnectJose::decrypt($decrypter, $data, self::$receiverKey));
     $this->assertSame(self::DATA, $data->getPayload());
     $metadata = (new CompactSerializer())->unserialize($body['encryptedMetadata']);
-    $this->assertTrue($decrypter->decryptUsingKey($metadata, self::$receiverKey, 0));
+    $this->assertTrue(FitConnectJose::decrypt($decrypter, $metadata, self::$receiverKey));
     $document = json_decode($metadata->getPayload(), TRUE, flags: JSON_THROW_ON_ERROR);
     $this->assertSame(hash('sha512', self::DATA), $document['contentStructure']['data']['hash']['content']);
     $this->assertSafe(json_decode($this->row['metadata'], TRUE, flags: JSON_THROW_ON_ERROR));
@@ -721,7 +721,7 @@ final class FitConnectDeliveryGatewayTest extends UnitTestCase {
    * Returns a public RSA key generated only for this offline test process.
    */
   private function preparationResponses(): array {
-    self::$receiverKey ??= JWKFactory::createRSAKey(4096, ['kid' => 'test-key', 'alg' => 'RSA-OAEP-256']);
+    self::$receiverKey ??= FitConnectJose::rsa(4096, ['kid' => 'test-key', 'alg' => 'RSA-OAEP-256']);
     $jwk = self::$receiverKey->toPublic()->all();
     $jwk['key_ops'] = ['wrapKey'];
     return [

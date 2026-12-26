@@ -125,7 +125,7 @@ final class AttachmentStorageQuotaKernelTest extends GroupKernelTestBase {
 
     $report = $retention->run()['unclaimedAttachmentUploads'];
     self::assertSame(['matched' => 1, 'deleted' => 1], $report['unclaimedAttachmentUploads']);
-    self::assertSame(['matched' => 1, 'deleted' => 1], $report['unclaimedAttachmentFiles']);
+    self::assertSame(['matched' => 1, 'deleted' => 1, 'scheduled' => 0], $report['unclaimedAttachmentFiles']);
     self::assertNull($attachment_storage->loadUnchanged(1001));
     self::assertNull($file_storage->loadUnchanged($files[1001]->id()));
     self::assertFalse($store->exists($files[1001]));

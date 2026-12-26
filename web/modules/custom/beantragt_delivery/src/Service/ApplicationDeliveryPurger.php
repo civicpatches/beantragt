@@ -59,13 +59,27 @@ final class ApplicationDeliveryPurger {
    * Handles erased or missing entities with the same complete registry.
    */
   private function purgeIdentity(int $id, string $uuid): void {
-    if ($this->database->schema()->tableExists('file_usage')) {
-      $file_ids = $this->database->select('file_usage', 'f')->fields('f', ['fid'])
-        ->condition('module', self::FILE_USAGE_MODULES, 'IN')->condition('type', 'application')->condition('id', $id)->execute()->fetchCol();
-      $files = $this->entities->getStorage('file');
-      $files->delete($files->loadMultiple($file_ids));
+    // Cron can reach this path without an enclosing entity transaction.
+    $transaction = $this->database->startTransaction();
+    try {
+      $file_ids = [];
+      if ($this->database->schema()->tableExists('file_usage')) {
+        $file_ids = $this->database->select('file_usage', 'f')->fields('f', ['fid'])
+          ->condition('module', self::FILE_USAGE_MODULES, 'IN')->condition('type', 'application')->condition('id', $id)->execute()->fetchCol();
+        if ($file_ids !== []) {
+          // Release only this application's usages. Other owners still veto
+          // deletion when the file is checked after commit.
+          $this->database->delete('file_usage')->condition('fid', $file_ids, 'IN')
+            ->condition('module', self::FILE_USAGE_MODULES, 'IN')->condition('type', 'application')->condition('id', $id)->execute();
+        }
+      }
+      $this->responses->cleanupForApplicationIdentity($id, $uuid, $file_ids);
     }
-    $this->responses->cleanupForApplicationIdentity($id, $uuid);
+    catch (\Throwable $error) {
+      $transaction->rollBack();
+      throw $error;
+    }
+    unset($transaction);
     $log_ids = $this->database->select('beantragt_delivery_log', 'd')->fields('d', ['id'])->condition('application_id', $id)->execute()->fetchCol();
     if ($this->database->schema()->tableExists('queue')) {
       // Serialized queue items are bounded to this module's named queue.

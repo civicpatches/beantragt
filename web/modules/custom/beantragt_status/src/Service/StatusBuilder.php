@@ -125,13 +125,17 @@ class StatusBuilder {
    *   The application reference number.
    * @param string $email
    *   The applicant email address used for the submission.
+   * @param string|null $jurisdiction_slug
+   *   Optional jurisdiction scope supplied by the frontend.
    *
    * @return array|null
    *   The status data array, or NULL if the proof does not match.
    */
-  public function buildByReferenceAndApplicantEmail(string $reference_number, string $email): ?array {
+  public function buildByReferenceAndApplicantEmail(string $reference_number, string $email, ?string $jurisdiction_slug = NULL): ?array {
     $application = $this->loadApplicationByReference($reference_number);
-    if ($application === NULL || !$this->applicantEmailMatches($application, $email)) {
+    if ($application === NULL
+      || ($jurisdiction_slug !== NULL && !$this->entitySlugMatches($application, 'field_jurisdiction', $jurisdiction_slug))
+      || !$this->applicantEmailMatches($application, $email)) {
       return NULL;
     }
 
@@ -141,7 +145,7 @@ class StatusBuilder {
   /**
    * Checks whether a reference number belongs to the submitted email address.
    */
-  public function referenceMatchesApplicantEmail(string $reference_number, string $email): bool {
+  public function referenceMatchesApplicantEmail(string $reference_number, string $email, ?string $jurisdiction_slug = NULL): bool {
     $application = $this->loadApplicationByReference($reference_number);
     // A staff bulk case carries an unverified manifest email: never send a
     // public status code to it, answer like an unknown reference.
@@ -149,7 +153,9 @@ class StatusBuilder {
       && $application->get('field_origin')->value === 'bulk') {
       return FALSE;
     }
-    if ($application === NULL || !$this->applicantEmailMatches($application, $email)) {
+    if ($application === NULL
+      || ($jurisdiction_slug !== NULL && !$this->entitySlugMatches($application, 'field_jurisdiction', $jurisdiction_slug))
+      || !$this->applicantEmailMatches($application, $email)) {
       return FALSE;
     }
 

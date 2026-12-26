@@ -171,9 +171,11 @@ final class ApplicationAccessControlHandler extends EntityAccessControlHandler i
         if ($account->hasPermission('edit any application entities')) {
           return AccessResult::allowed()->cachePerPermissions()->addCacheableDependency($entity);
         }
+        $account_id = (int) $account->id();
         return AccessResult::allowedIf(
           $account->hasPermission('edit own application entities') &&
-          (int) $account->id() === (int) $entity->getOwnerId()
+          $account_id > 0 &&
+          $account_id === (int) $entity->getOwnerId()
         )->cachePerPermissions()->cachePerUser()->addCacheableDependency($entity);
 
       case 'delete':

@@ -13,11 +13,13 @@ use Drupal\Core\Utility\UpdateException;
 use Drupal\file\Entity\File;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Exercises the first private-volume upgrade from the old module set.
  */
 #[Group('beantragt_private_files')]
+#[RunTestsInSeparateProcesses]
 final class PrivateFileUpgradeKernelTest extends GroupKernelTestBase {
 
   use NativePrivateFilesTrait;

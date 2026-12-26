@@ -5,7 +5,11 @@ declare(strict_types=1);
 namespace Drupal\Tests\beantragt_group\Unit\Controller;
 
 use Drupal\beantragt_group\Controller\WorkspaceSettingsController;
+use Drupal\beantragt_group\Service\EventRailMode;
+use Drupal\beantragt_group\Service\JurisdictionConfigService;
+use Drupal\Core\Lock\LockBackendInterface;
 use Drupal\beantragt_group\Service\JurisdictionHierarchyResolverInterface;
+use Drupal\beantragt_schema\Service\FrontendLinks;
 use Drupal\Component\Utility\EmailValidator;
 use Drupal\Core\Entity\EntityStorageInterface;
 use Drupal\Core\Entity\Query\QueryInterface;
@@ -42,6 +46,63 @@ final class WorkspaceSettingsControllerTest extends UnitTestCase {
   private array $captured = [];
 
   /**
+   * Unconfigured or unrecognized preferences use dynamic navigation.
+   */
+  public function testRailFallback(): void {
+    $group = $this->group(3, 'jur', 'musterstadt', 'Musterstadt');
+    self::assertSame('dynamic', EventRailMode::read($group));
+    $group->set('field_jur_config', '{"staffForms":{"eventRailMode":"unknown"}}');
+    self::assertSame('dynamic', EventRailMode::read($group));
+  }
+
+  /**
+   * Modes are validated and saved atomically with other tenant metadata.
+   */
+  public function testRailSettingsPatch(): void {
+    $group = $this->group(3, 'jur', 'musterstadt', 'Musterstadt');
+    $group->set('field_jur_config', '{"staffForms":{"caseLayouts":[]},"general":{"phone":"123"}}');
+    $group->expects(self::exactly(3))->method('save');
+    $controller = $this->controller([$group]);
+    foreach ([NULL, [], 'invalid', ' dynamic ', 'off', 'dynamic', 'static'] as $mode) {
+      $response = $controller->patchWorkspaceSettings(Request::create(
+        '/api/admin/workspace-settings?jurisdiction=musterstadt',
+        'PATCH',
+        content: json_encode(['data' => ['label' => 'Stadt', 'eventRailMode' => $mode]], JSON_THROW_ON_ERROR),
+      ));
+      if (!in_array($mode, ['off', 'dynamic', 'static'], TRUE)) {
+        self::assertSame(400, $response->getStatusCode());
+        self::assertSame([], $this->captured);
+        continue;
+      }
+      self::assertSame(200, $response->getStatusCode());
+      $settings = json_decode((string) $response->getContent(), TRUE)['workspace']['settings'];
+      self::assertSame($mode, $settings['eventRailMode']);
+      self::assertSame('Stadt', $settings['label']);
+      $config = json_decode($this->captured['field_jur_config'], TRUE);
+      self::assertSame([], $config['staffForms']['caseLayouts']);
+      self::assertSame('123', $config['general']['phone']);
+    }
+  }
+
+  /**
+   * Organisation administrators cannot change the municipality's mode.
+   */
+  public function testRailSettingsScope(): void {
+    $jur = $this->group(3, 'jur', 'musterstadt', 'Musterstadt');
+    $org = $this->group(7, 'org', 'office', 'Office', $jur);
+    $controller = $this->controller([$jur, $org], ['authenticated', 'department_admin'], [$this->membership(7, ['org-admin'])], ['org-admin' => TRUE]);
+    foreach (['' => 403, '&organisation=office' => 400] as $suffix => $status) {
+      $response = $controller->patchWorkspaceSettings(Request::create(
+        '/api/admin/workspace-settings?jurisdiction=musterstadt' . $suffix,
+        'PATCH',
+        content: '{"data":{"eventRailMode":"dynamic"}}',
+      ));
+      self::assertSame($status, $response->getStatusCode());
+      self::assertSame([], $this->captured);
+    }
+  }
+
+  /**
    * Patching an organisation saves slug and reference metadata.
    */
   public function testPatchOrganisationMetadataPersistsFields(): void {
@@ -73,6 +134,7 @@ final class WorkspaceSettingsControllerTest extends UnitTestCase {
     $this->assertSame('MS-BB', $this->captured['field_reference_prefix']);
     $this->assertSame('{ORG}-{YEAR}-{SEQ:5}', $this->captured['field_reference_pattern']);
     $this->assertSame('musterstadt/buergerbuero', $payload['workspace']['key']);
+    $this->assertSame('/musterstadt/buergerbuero', $payload['workspace']['path']);
   }
 
   /**
@@ -144,18 +206,84 @@ final class WorkspaceSettingsControllerTest extends UnitTestCase {
     $jurisdiction = $this->group(3, 'jur', 'musterstadt', 'Musterstadt');
     $organisation = $this->group(7, 'org', 'citizen-services', 'Buergerbuero', $jurisdiction);
     $organisation->expects($this->never())->method('save');
-    $controller = $this->controller([$jurisdiction, $organisation]);
+    $controller = $this->controller([$jurisdiction, $organisation], singleJurisdiction: 'musterstadt');
 
+    foreach (['musterstadt', 'tenant-reserved', 'admin', 'confirm', 'privacy', 'demo-access', 'maintenance', 'forms'] as $slug) {
+      $response = $controller->patchWorkspaceSettings(Request::create(
+        '/api/admin/workspace-settings?jurisdiction=musterstadt&organisation=citizen-services',
+        'PATCH',
+        server: ['QUERY_STRING' => 'jurisdiction=musterstadt&organisation=citizen-services'],
+        content: json_encode(['data' => ['slug' => $slug]], JSON_THROW_ON_ERROR),
+      ));
+      $payload = json_decode((string) $response->getContent(), TRUE, flags: JSON_THROW_ON_ERROR);
+      $this->assertSame(Response::HTTP_BAD_REQUEST, $response->getStatusCode(), $slug);
+      $this->assertSame('slug', $payload['error']['field']);
+      $this->assertSame('slug is reserved for application routes.', $payload['error']['message']);
+    }
+    $this->assertSame([], $this->captured);
+  }
+
+  /**
+   * The runtime jurisdiction cannot be renamed, including in a mixed patch.
+   */
+  public function testPatchRejectsChangingConfiguredJurisdictionSlug(): void {
+    $jurisdiction = $this->group(3, 'jur', 'musterstadt', 'Musterstadt');
+    $jurisdiction->expects($this->never())->method('save');
+    $controller = $this->controller([$jurisdiction], singleJurisdiction: 'musterstadt');
     $response = $controller->patchWorkspaceSettings(Request::create(
-      '/api/admin/workspace-settings?jurisdiction=musterstadt&organisation=citizen-services',
+      '/api/admin/workspace-settings?jurisdiction=musterstadt',
       'PATCH',
-      server: ['QUERY_STRING' => 'jurisdiction=musterstadt&organisation=citizen-services'],
-      content: '{"data":{"slug":"admin"}}'
+      server: ['QUERY_STRING' => 'jurisdiction=musterstadt'],
+      content: '{"data":{"label":"New name","slug":"another-region"}}'
     ));
-    $payload = json_decode((string) $response->getContent(), TRUE, 512, JSON_THROW_ON_ERROR);
 
     $this->assertSame(Response::HTTP_BAD_REQUEST, $response->getStatusCode());
-    $this->assertSame('slug', $payload['error']['field']);
+    $this->assertSame([
+      'message' => 'The jurisdiction slug must match BEANTRAGT_SINGLE_JURISDICTION.',
+      'field' => 'slug',
+      'code' => 'errors.admin.workspaceJurisdictionSlugLocked',
+    ], json_decode((string) $response->getContent(), TRUE, flags: JSON_THROW_ON_ERROR)['error']);
+    $this->assertSame([], $this->captured);
+  }
+
+  /**
+   * A partial update and a matching slug both work in single mode.
+   */
+  public function testPatchAllowsConfiguredJurisdictionSlugAndOtherFields(): void {
+    $jurisdiction = $this->group(3, 'jur', 'musterstadt', 'Musterstadt');
+    $jurisdiction->expects($this->exactly(2))->method('save');
+    $controller = $this->controller([$jurisdiction], singleJurisdiction: 'musterstadt');
+
+    foreach ([['label' => 'New name'], ['slug' => ' MUSTERSTADT ']] as $data) {
+      $response = $controller->patchWorkspaceSettings(Request::create(
+        '/api/admin/workspace-settings?jurisdiction=musterstadt',
+        'PATCH',
+        server: ['QUERY_STRING' => 'jurisdiction=musterstadt'],
+        content: json_encode(['data' => $data], JSON_THROW_ON_ERROR),
+      ));
+      $this->assertSame(Response::HTTP_OK, $response->getStatusCode());
+      $payload = json_decode((string) $response->getContent(), TRUE, flags: JSON_THROW_ON_ERROR);
+      $this->assertSame('/', $payload['workspace']['path']);
+    }
+    $this->assertSame(['label' => 'New name', 'field_slug' => 'musterstadt'], $this->captured);
+  }
+
+  /**
+   * A jurisdiction can still change its slug in multi-jurisdiction mode.
+   */
+  public function testPatchAllowsChangingJurisdictionSlugInMultiMode(): void {
+    $jurisdiction = $this->group(3, 'jur', 'musterstadt', 'Musterstadt');
+    $jurisdiction->expects($this->once())->method('save');
+    $controller = $this->controller([$jurisdiction]);
+    $response = $controller->patchWorkspaceSettings(Request::create(
+      '/api/admin/workspace-settings?jurisdiction=musterstadt',
+      'PATCH',
+      server: ['QUERY_STRING' => 'jurisdiction=musterstadt'],
+      content: '{"data":{"slug":"new-region"}}'
+    ));
+    $this->assertSame(Response::HTTP_OK, $response->getStatusCode());
+    $payload = json_decode((string) $response->getContent(), TRUE, flags: JSON_THROW_ON_ERROR);
+    $this->assertSame('/new-region', $payload['workspace']['path']);
   }
 
   /**
@@ -260,12 +388,15 @@ final class WorkspaceSettingsControllerTest extends UnitTestCase {
    *   Current-user membership relationships.
    * @param array<string, bool> $groupRoles
    *   Group role admin flags keyed by role id.
+   * @param string $singleJurisdiction
+   *   Runtime jurisdiction slug for frontend paths and reservations.
    */
   private function controller(
     array $groups,
     array $roles = ['authenticated', 'administrator'],
     array $memberships = [],
     array $groupRoles = [],
+    string $singleJurisdiction = '',
   ): WorkspaceSettingsController {
     $this->captured = [];
     $groups_by_id = [];
@@ -321,12 +452,17 @@ final class WorkspaceSettingsControllerTest extends UnitTestCase {
     $hierarchy = $this->createMock(JurisdictionHierarchyResolverInterface::class);
     $hierarchy->method('getDescendantIds')->willReturnCallback(static fn(int $id): array => [$id]);
 
+    $this->groupStorage->method('loadUnchanged')->willReturnCallback(static fn($id) => $groups_by_id[$id]);
+    $lock = $this->createMock(LockBackendInterface::class);
+    $lock->method('acquire')->willReturn(TRUE);
     return new WorkspaceSettingsController(
       $manager,
       $account,
       $hierarchy,
       new EmailValidator(),
       $this->createMock(LoggerInterface::class),
+      new JurisdictionConfigService($manager, $lock),
+      new FrontendLinks($singleJurisdiction),
     );
   }
 
@@ -359,12 +495,14 @@ final class WorkspaceSettingsControllerTest extends UnitTestCase {
       'field_org_email' => '',
       'field_reference_prefix' => '',
       'field_reference_pattern' => '',
+      'field_jur_config' => '',
     ];
     if ($jurisdiction instanceof GroupInterface) {
       $fields['field_jurisdiction'] = ['target_id' => $jurisdiction->id(), 'entity' => $jurisdiction];
     }
 
     $group = $this->createMock(GroupInterface::class);
+    $group->method('getUntranslated')->willReturnSelf();
     $group->method('id')->willReturn((string) $id);
     $group->method('uuid')->willReturn('uuid-' . $id);
     $group->method('bundle')->willReturn($bundle);

@@ -9,6 +9,7 @@ use Drupal\beantragt_application\Service\AttachmentScanServiceInterface;
 use Drupal\beantragt_docgen\Docx\DocxPrecheck;
 use Drupal\beantragt_docgen\Entity\DocgenTemplateInterface;
 use Drupal\beantragt_docgen\Exception\DocgenApiException;
+use Drupal\beantragt_private_files\DeferredFileDelete;
 use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Component\Uuid\UuidInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
@@ -48,6 +49,7 @@ class TemplateCatalog {
     private readonly TimeInterface $time,
     private readonly LockBackendInterface $lock,
     private readonly ?AttachmentScanServiceInterface $scanner = NULL,
+    private readonly ?DeferredFileDelete $deferredDelete = NULL,
   ) {}
 
   /**
@@ -90,6 +92,7 @@ class TemplateCatalog {
       $query->condition('field_jurisdiction', $group_id)->notExists('field_organisation');
     }
     $kept = [];
+    $file_ids = [];
     foreach ($storage->loadMultiple($query->execute()) as $template) {
       if (!$template instanceof DocgenTemplateInterface) {
         continue;
@@ -100,6 +103,9 @@ class TemplateCatalog {
         continue;
       }
       $file = $template->getFile();
+      if ($file instanceof FileInterface) {
+        $file_ids[] = (int) $file->id();
+      }
       self::$purging[$id] = TRUE;
       try {
         $template->delete();
@@ -107,13 +113,9 @@ class TemplateCatalog {
       finally {
         unset(self::$purging[$id]);
       }
-      $file?->delete();
     }
-    $directory = self::DIRECTORY . '/' . $group_id;
-    $path = $this->fileSystem->realpath($directory);
-    if ($kept === [] && is_string($path) && is_dir($path)) {
-      $this->fileSystem->deleteRecursive($directory);
-    }
+    $directory = $kept === [] ? self::DIRECTORY . '/' . $group_id : NULL;
+    $this->deferredDelete()->schedule($file_ids, $directory);
     return $kept;
   }
 
@@ -336,9 +338,20 @@ class TemplateCatalog {
         throw new DocgenApiException('docgen.template_immutable', 409);
       }
       $file = $current->getFile();
+      $file_id = $file instanceof FileInterface ? (int) $file->id() : 0;
       $current->delete();
-      $file?->delete();
+      if ($file_id > 0) {
+        $this->deferredDelete()->schedule([$file_id]);
+      }
     });
+  }
+
+  /**
+   * Resolves the post-commit file deletion service.
+   */
+  private function deferredDelete(): DeferredFileDelete {
+    return $this->deferredDelete
+      ?? throw new \LogicException('DeferredFileDelete service is unavailable.');
   }
 
   /**

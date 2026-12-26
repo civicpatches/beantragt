@@ -92,13 +92,108 @@ final class PrivateFileSourceTest extends UnitTestCase {
   ];
 
   /**
+   * Project-relative directories inspected for raw protected byte operations.
+   *
+   * Optional directories such as scripts/ may be absent in minimal public
+   * distributions and are skipped when missing; required directories must
+   * remain present so a wrong project root cannot pass silently.
+   */
+  private const SCAN_DIRECTORIES = ['web/modules/custom', 'scripts', 'deploy/selfhost'];
+
+  private const REQUIRED_SCAN_DIRECTORIES = ['web/modules/custom', 'deploy/selfhost'];
+
+  /**
    * Walks sources and resolves protected URI aliases in each PHP scope.
    */
   public function testNoRawProtectedByteOperation(): void {
     $project = dirname(__DIR__, 7);
+    foreach (self::REQUIRED_SCAN_DIRECTORIES as $required) {
+      self::assertDirectoryExists($project . '/' . $required);
+    }
+    $violations = $this->projectViolations($project, self::SCAN_DIRECTORIES);
+    self::assertSame([], $violations, implode("\n", $violations));
+  }
+
+  /**
+   * Skips missing optional directories while still scanning present ones.
+   */
+  public function testMissingOptionalDirectoryIsSkippedWhilePresentDirectoriesAreScanned(): void {
+    $root = sys_get_temp_dir() . '/pfe-project-' . bin2hex(random_bytes(8));
+    mkdir($root . '/web/modules/custom/example_mod', 0700, TRUE);
+    mkdir($root . '/deploy/selfhost', 0700, TRUE);
+    $badModuleFile = $root . '/web/modules/custom/example_mod/leak.php';
+    $badSelfhostScript = $root . '/deploy/selfhost/leak.sh';
+    $badScriptsFile = $root . '/scripts/leak-script.php';
+    $nonDirScripts = $root . '/scripts';
+    try {
+      file_put_contents($badModuleFile, "<?php\n\$uri = 'private://application_attachments/case/proof.pdf';\nfile_get_contents(\$uri);\n");
+      file_put_contents($badSelfhostScript, "#!/bin/sh\ncat 'private://application_attachments/case/proof.pdf'\n");
+      self::assertDirectoryDoesNotExist($root . '/scripts');
+      self::assertSame([
+        'leak.php:3 file_get_contents $uri',
+        'leak.sh:2 protected path in executable shell source',
+      ], $this->projectViolations($root, self::SCAN_DIRECTORIES));
+
+      // A non-directory at an optional path must fail instead of skipping.
+      file_put_contents($nonDirScripts, "not a directory\n");
+      try {
+        $this->projectViolations($root, self::SCAN_DIRECTORIES);
+        self::fail('Expected non-directory optional path to fail.');
+      }
+      catch (\RuntimeException $exception) {
+        self::assertStringContainsString('Expected directory', $exception->getMessage());
+      }
+      unlink($nonDirScripts);
+
+      // When scripts/ exists as a directory, violations inside it are reported.
+      mkdir($root . '/scripts', 0700, TRUE);
+      file_put_contents($badScriptsFile, "<?php\n\$uri = 'private://application_attachments/case/proof.pdf';\nreadfile(\$uri);\n");
+      self::assertSame([
+        'leak.php:3 file_get_contents $uri',
+        'leak-script.php:3 readfile $uri',
+        'leak.sh:2 protected path in executable shell source',
+      ], $this->projectViolations($root, self::SCAN_DIRECTORIES));
+    }
+    finally {
+      @unlink($badModuleFile);
+      @unlink($badSelfhostScript);
+      @unlink($badScriptsFile);
+      if (is_file($nonDirScripts) || is_link($nonDirScripts)) {
+        @unlink($nonDirScripts);
+      }
+      @rmdir($root . '/scripts');
+      @rmdir($root . '/web/modules/custom/example_mod');
+      @rmdir($root . '/web/modules/custom');
+      @rmdir($root . '/web/modules');
+      @rmdir($root . '/web');
+      @rmdir($root . '/deploy/selfhost');
+      @rmdir($root . '/deploy');
+      @rmdir($root);
+    }
+  }
+
+  /**
+   * Scans present directories below a project root and returns violations.
+   *
+   * @param string $project
+   *   The project root directory.
+   * @param list<string> $directories
+   *   Relative directory paths to scan when present.
+   *
+   * @return list<string>
+   *   Unique raw protected byte-operation violations.
+   */
+  private function projectViolations(string $project, array $directories): array {
     $violations = [];
-    foreach (['web/modules/custom', 'scripts', 'deploy/selfhost'] as $directory) {
-      foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($project . '/' . $directory, \FilesystemIterator::SKIP_DOTS)) as $file) {
+    foreach ($directories as $directory) {
+      $target = $project . '/' . $directory;
+      if (!file_exists($target) && !is_link($target)) {
+        continue;
+      }
+      if (!is_dir($target)) {
+        throw new \RuntimeException(sprintf('Expected directory at %s.', $target));
+      }
+      foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($target, \FilesystemIterator::SKIP_DOTS)) as $file) {
         $path = $file->getPathname();
         if (str_contains($path, '/tests/')
           || preg_match('~/beantragt_private_files/src/(PrivateFileStore|Migration|Volume|Scratch)\.php$~', $path)) {
@@ -109,7 +204,7 @@ final class PrivateFileSourceTest extends UnitTestCase {
         }
       }
     }
-    self::assertSame([], array_values(array_unique($violations)), implode("\n", $violations));
+    return array_values(array_unique($violations));
   }
 
   /**

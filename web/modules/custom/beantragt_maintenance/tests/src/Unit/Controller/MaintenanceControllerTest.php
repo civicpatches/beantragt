@@ -408,7 +408,7 @@ final class MaintenanceControllerTest extends UnitTestCase {
       });
     $flood->expects($this->exactly(2))
       ->method('clear')
-      ->with($this->isType('string'), $expected_identifier);
+      ->with($this->isString(), $expected_identifier);
     $break_glass = $this->createMock(BreakGlassOtpServiceInterface::class);
     $break_glass->expects($this->once())
       ->method('verifyCode')

@@ -626,6 +626,10 @@ final class EmailConfirmationTokenServiceTest extends UnitTestCase {
    */
   public function testResendInvalidatesPriorToken(): void {
     $application = $this->createMock(ApplicationInterface::class);
+    $now = $this->time()->getRequestTime();
+    $application->method('getCreatedTime')->willReturnOnConsecutiveCalls(
+      $now, $now - 144 * 3600, $now - 168 * 3600, $now - 169 * 3600,
+    );
     $application->method('id')->willReturn(77);
     $application->method('getApplicantEmail')->willReturn('ada@example.org');
 
@@ -635,6 +639,16 @@ final class EmailConfirmationTokenServiceTest extends UnitTestCase {
        * Last stored token hash.
        */
       public ?string $storedHash = 'old-hash';
+
+      /**
+       * Expiry times actually persisted.
+       */
+      public array $expiries = [];
+
+      /**
+       * Number of confirmation links sent.
+       */
+      public int $sent = 0;
 
       /**
        * Constructs the token service test double.
@@ -669,7 +683,8 @@ final class EmailConfirmationTokenServiceTest extends UnitTestCase {
        */
       protected function replaceTokenHash(int $applicationId, string $hash, int $expires): int {
         $this->storedHash = $hash;
-        return $applicationId === 77 && $expires === 1781690400 ? 1 : 0;
+        $this->expiries[] = $expires;
+        return $applicationId === 77 ? 1 : 0;
       }
 
       /**
@@ -687,12 +702,17 @@ final class EmailConfirmationTokenServiceTest extends UnitTestCase {
         string $confirmationUrl,
         ?string $fallbackRecipient = NULL,
       ): void {
+        $this->sent++;
         Assert::assertSame('ada@example.org', $fallbackRecipient);
       }
 
     };
 
-    $service->resend('BEA-2026-00001', 'ADA@example.org');
+    for ($i = 0; $i < 4; $i++) {
+      $service->resend('BEA-2026-00001', 'ADA@example.org');
+    }
+    $this->assertSame([$now + 72 * 3600, $now + 24 * 3600], $service->expiries);
+    $this->assertSame(2, $service->sent);
 
     $this->assertSame('new-hash', $service->storedHash);
   }
@@ -706,7 +726,7 @@ final class EmailConfirmationTokenServiceTest extends UnitTestCase {
     $module_handler = $this->createMock(ModuleHandlerInterface::class);
     $module_handler->expects($this->once())
       ->method('invokeAllWith')
-      ->with('beantragt_application_confirmed', $this->isType('callable'))
+      ->with('beantragt_application_confirmed', $this->isCallable())
       ->willReturnCallback(static function (string $hook, callable $callback) use (&$called): void {
         $callback(
           static function (): void {

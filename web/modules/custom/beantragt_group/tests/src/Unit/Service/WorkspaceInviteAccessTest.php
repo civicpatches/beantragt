@@ -13,12 +13,12 @@ use Drupal\group\Entity\GroupInterface;
 use Drupal\Tests\UnitTestCase;
 use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
 
 /**
  * Tests workspace invite scope access.
- *
- * @group beantragt_group
  */
+#[Group('beantragt_group')]
 final class WorkspaceInviteAccessTest extends UnitTestCase {
 
   /**

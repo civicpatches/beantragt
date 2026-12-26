@@ -76,4 +76,4 @@ services:
 
   beantragt_nachreichung.entries:
     class: Drupal\beantragt_nachreichung\Service\NachreichungEntries
-    arguments: ['@database', '@entity_type.manager', '@file_system', '@datetime.time', '@beantragt_nachreichung.requests', '@beantragt_nachreichung.receipts', '@beantragt_nachreichung.events', '@beantragt_nachreichung.sources']
+    arguments: ['@database', '@entity_type.manager', '@datetime.time', '@beantragt_nachreichung.requests', '@beantragt_nachreichung.receipts', '@beantragt_nachreichung.events', '@beantragt_nachreichung.sources', '@beantragt_private_files.deferred_file_delete']

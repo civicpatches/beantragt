@@ -20,18 +20,20 @@ use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Component\Uuid\UuidInterface;
 use Drupal\Core\Entity\EntityStorageInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
-use Drupal\Core\File\FileSystemInterface;
+use Drupal\beantragt_private_files\DeferredFileDelete;
 use Drupal\Core\Lock\LockBackendInterface;
 use Drupal\file\FileInterface;
 use Drupal\beantragt_private_files\PrivateFileStore;
 use Drupal\beantragt_private_files\Publication;
 use Drupal\KernelTests\KernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Covers ingestion, replay, security scanning and explicit citizen release.
  */
 #[Group('beantragt_delivery')]
+#[RunTestsInSeparateProcesses]
 final class ExternalResponseServiceKernelTest extends KernelTestBase {
 
   /**
@@ -590,8 +592,7 @@ final class ExternalResponseServiceKernelTest extends KernelTestBase {
     if (!$clean) {
       $store->expects(self::never())->method('writeWithReceipt');
     }
-    $fs = $this->createMock(FileSystemInterface::class);
-    $fs->method('prepareDirectory')->willReturn(TRUE);
+    $deferred = $this->createMock(DeferredFileDelete::class);
     $scanner = $this->createMock(AttachmentScanServiceInterface::class);
     $scanner->method('scan')->willReturn(new AttachmentScanResult($clean ? 'clean' : 'quarantined'));
     $lock = $this->createMock(LockBackendInterface::class);
@@ -605,7 +606,7 @@ final class ExternalResponseServiceKernelTest extends KernelTestBase {
     $time->method('getCurrentTime')->willReturn(1000);
     $mailer = $this->createMock(NotificationMailer::class);
     $mailer->expects(self::exactly($notifications))->method('sendCitizenNotificationWithResult')->with($this->application, 'external_response_available')->willReturn($sent);
-    return new ExternalResponseService($this->repository, $manager, $fs, $store, $scanner, new ApplicationDependentMutationLock($manager, $lock), $uuid, $time, $mailer, $changer);
+    return new ExternalResponseService($this->repository, $manager, $deferred, $store, $scanner, new ApplicationDependentMutationLock($manager, $lock), $uuid, $time, $mailer, $changer);
   }
 
   /**

@@ -9,6 +9,7 @@ use Drupal\beantragt_application\Exception\AttachmentAnalysisMetadataLockedExcep
 use Drupal\beantragt_application\Exception\AttachmentAnalysisRerunRefusedException;
 use Drupal\beantragt_application\Service\AttachmentAnalysisMetadataWriter;
 use Drupal\beantragt_application\Service\ApplicationDataProtectionService;
+use PHPUnit\Framework\Attributes\CoversMethod;
 use Psr\Log\NullLogger;
 use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Core\Entity\EntityStorageInterface;
@@ -19,9 +20,17 @@ use Drupal\Tests\UnitTestCase;
 
 /**
  * Tests the per-story attachment analysis metadata writer.
- *
- * @coversDefaultClass \Drupal\beantragt_application\Service\AttachmentAnalysisMetadataWriter
  */
+#[CoversMethod(AttachmentAnalysisMetadataWriter::class, 'mergeStory')]
+#[CoversMethod(AttachmentAnalysisMetadataWriter::class, 'overallStatus')]
+#[CoversMethod(AttachmentAnalysisMetadataWriter::class, 'liftToV2')]
+#[CoversMethod(AttachmentAnalysisMetadataWriter::class, 'holdsLegacyRun')]
+#[CoversMethod(AttachmentAnalysisMetadataWriter::class, 'isStoryProfile')]
+#[CoversMethod(AttachmentAnalysisMetadataWriter::class, 'profileHasCitizenStory')]
+#[CoversMethod(AttachmentAnalysisMetadataWriter::class, 'profileHasStaffStory')]
+#[CoversMethod(AttachmentAnalysisMetadataWriter::class, 'uploadRunsCitizenStory')]
+#[CoversMethod(AttachmentAnalysisMetadataWriter::class, 'startRerun')]
+#[CoversMethod(AttachmentAnalysisMetadataWriter::class, 'rerunStoryAllowed')]
 final class AttachmentAnalysisMetadataWriterTest extends UnitTestCase {
 
   private const ATTACHMENT_UUID = '8cf1ce03-5c64-4098-8b1c-a8322a62e073';
@@ -51,8 +60,6 @@ final class AttachmentAnalysisMetadataWriterTest extends UnitTestCase {
 
   /**
    * The first story write lifts the v1 start record and keeps its language.
-   *
-   * @covers ::mergeStory
    */
   public function testFirstStoryWriteLiftsStartRecordAndKeepsLanguage(): void {
     $state = new \ArrayObject([
@@ -92,9 +99,6 @@ final class AttachmentAnalysisMetadataWriterTest extends UnitTestCase {
    * Every writer passes the entity it loaded before the other story wrote,
    * as two processes do. Only the reload under the lock sees the newer
    * record; a stale handle is never saved.
-   *
-   * @covers ::mergeStory
-   * @covers ::overallStatus
    */
   public function testCitizenAndStaffWrittenInParallelBothSurvive(): void {
     $state = new \ArrayObject([
@@ -143,8 +147,6 @@ final class AttachmentAnalysisMetadataWriterTest extends UnitTestCase {
 
   /**
    * A held claim lock writes nothing.
-   *
-   * @covers ::mergeStory
    */
   public function testLockedClaimWritesNothing(): void {
     $attachment = $this->createMock(ApplicationAttachmentInterface::class);
@@ -161,8 +163,6 @@ final class AttachmentAnalysisMetadataWriterTest extends UnitTestCase {
 
   /**
    * Overall status orders pending before failed before complete.
-   *
-   * @covers ::overallStatus
    */
   public function testOverallStatusOrder(): void {
     $this->assertSame('not_requested', AttachmentAnalysisMetadataWriter::overallStatus([]));
@@ -179,9 +179,6 @@ final class AttachmentAnalysisMetadataWriterTest extends UnitTestCase {
 
   /**
    * The lift of a start record keeps foreign top-level keys.
-   *
-   * @covers ::liftToV2
-   * @covers ::holdsLegacyRun
    */
   public function testLiftKeepsContextOfStartRecord(): void {
     $start = [
@@ -206,8 +203,6 @@ final class AttachmentAnalysisMetadataWriterTest extends UnitTestCase {
 
   /**
    * A story write never wipes a legacy run kept from before a profile switch.
-   *
-   * @covers ::mergeStory
    */
   public function testStoryWriteRefusesLegacyRun(): void {
     $legacy = json_encode([
@@ -235,8 +230,6 @@ final class AttachmentAnalysisMetadataWriterTest extends UnitTestCase {
 
   /**
    * A terminal write waits out a held lock for up to the given rounds.
-   *
-   * @covers ::mergeStory
    */
   public function testTerminalWriteWaitsOutHeldLock(): void {
     $state = new \ArrayObject([
@@ -275,11 +268,6 @@ final class AttachmentAnalysisMetadataWriterTest extends UnitTestCase {
 
   /**
    * Story mode, story A and story B are derived from the profile.
-   *
-   * @covers ::isStoryProfile
-   * @covers ::profileHasCitizenStory
-   * @covers ::profileHasStaffStory
-   * @covers ::uploadRunsCitizenStory
    */
   public function testProfileStoryDerivation(): void {
     $schema = [
@@ -325,8 +313,6 @@ final class AttachmentAnalysisMetadataWriterTest extends UnitTestCase {
 
   /**
    * A rerun of a complete story starts a new run; the other story stays.
-   *
-   * @covers ::startRerun
    */
   public function testRerunOnCompleteStoryCreatesNewRunAndLeavesOtherStoryUntouched(): void {
     $citizen = [
@@ -372,8 +358,6 @@ final class AttachmentAnalysisMetadataWriterTest extends UnitTestCase {
 
   /**
    * A guard block stays final, a failed story reruns, a running one waits.
-   *
-   * @covers ::startRerun
    */
   public function testRerunRefusesGuardBlockedAndRunningButRerunsFailed(): void {
     $records = [
@@ -445,8 +429,6 @@ final class AttachmentAnalysisMetadataWriterTest extends UnitTestCase {
 
   /**
    * A legacy rerun writes a version 1 run record with its own run id.
-   *
-   * @covers ::startRerun
    */
   public function testLegacyRerunWritesVersionOneRunRecord(): void {
     $state = new \ArrayObject([
@@ -483,8 +465,6 @@ final class AttachmentAnalysisMetadataWriterTest extends UnitTestCase {
 
   /**
    * Which story a case worker may rerun on which profile.
-   *
-   * @covers ::rerunStoryAllowed
    */
   public function testRerunStoryAllowed(): void {
     $schema = [

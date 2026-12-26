@@ -16,12 +16,14 @@ use Drupal\Tests\user\Traits\UserCreationTrait;
 use Drupal\user\Entity\Role;
 use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\Request;
 
 /**
  * Staff names: display name, field access and label visibility.
  */
 #[Group('beantragt_roles')]
+#[RunTestsInSeparateProcesses]
 final class StaffNameKernelTest extends KernelTestBase {
 
   use UserCreationTrait;

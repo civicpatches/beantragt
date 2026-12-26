@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Drupal\beantragt_passwordless\Controller;
 
 use Drupal\beantragt_passwordless\Service\CitizenErasureService;
+use Drupal\beantragt_passwordless\Service\OtpService;
+use Drupal\beantragt_passwordless\Service\SharedAccountCheckInterface;
 use Drupal\beantragt_roles_api\BeantragtRoles;
 use Drupal\Core\Access\CsrfRequestHeaderAccessCheck;
 use Drupal\Core\Access\CsrfTokenGenerator;
@@ -41,6 +43,7 @@ class GdprController extends ControllerBase {
     protected CitizenErasureService $erasure,
     protected SessionManagerInterface $sessionManager,
     protected UserSessionRepositoryInterface $sessionRepository,
+    protected ?SharedAccountCheckInterface $sharedAccounts = NULL,
   ) {
     $this->currentUser = $current_user;
   }
@@ -56,6 +59,8 @@ class GdprController extends ControllerBase {
       $container->get('beantragt_passwordless.citizen_erasure'),
       $container->get('session_manager'),
       $container->get(UserSessionRepositoryInterface::class),
+      // A registered but broken service must fail, not lift the protection.
+      \Drupal::hasService('beantragt_demo.otp') ? $container->get('beantragt_demo.otp') : NULL,
     );
   }
 
@@ -65,8 +70,8 @@ class GdprController extends ControllerBase {
    * GET /auth/gdpr/preview.
    */
   public function preview(): JsonResponse {
-    if (!$this->isCitizenAccount()) {
-      return $this->notCitizenResponse();
+    if ($refusal = $this->erasureRefusal()) {
+      return $refusal;
     }
     $response = new JsonResponse($this->erasure->preview($this->currentUser));
     $response->setPrivate();
@@ -90,8 +95,8 @@ class GdprController extends ControllerBase {
       ], Response::HTTP_FORBIDDEN);
     }
 
-    if (!$this->isCitizenAccount()) {
-      return $this->notCitizenResponse();
+    if ($refusal = $this->erasureRefusal()) {
+      return $refusal;
     }
 
     $session_options = $this->sessionConfiguration->getOptions($request);
@@ -109,6 +114,20 @@ class GdprController extends ControllerBase {
     $response->headers->addCacheControlDirective('no-store');
     $response->headers->setCookie($this->expireSessionCookie($session_name, $session_options));
     return $response;
+  }
+
+  /**
+   * Refuses erasure for accounts that cannot delete their own data.
+   */
+  protected function erasureRefusal(): ?JsonResponse {
+    if ($this->sharedAccounts?->isSharedDemoAccount($this->currentUser)) {
+      return new JsonResponse([
+        'error' => 'Shared demo accounts cannot be erased.',
+        'code' => 'gdpr.shared_demo_account',
+      ], Response::HTTP_FORBIDDEN);
+    }
+
+    return $this->isCitizenAccount() ? NULL : $this->notCitizenResponse();
   }
 
   /**
@@ -139,10 +158,22 @@ class GdprController extends ControllerBase {
    * people (the service account owns every public submission).
    */
   protected function isCitizenAccount(): bool {
-    return $this->currentUser->isAuthenticated()
-      && (int) $this->currentUser->id() !== 1
-      && !BeantragtRoles::isServiceAccount($this->currentUser)
-      && !BeantragtRoles::isStaffAccount($this->currentUser);
+    if (!$this->currentUser->isAuthenticated()
+      || (int) $this->currentUser->id() === 1
+      || BeantragtRoles::isServiceAccount($this->currentUser)
+      || BeantragtRoles::isStaffAccount($this->currentUser)
+      || OtpService::isNonInteractiveAccount($this->currentUser)) {
+      return FALSE;
+    }
+
+    $roles = $this->entityTypeManager()->getStorage('user_role')->loadMultiple($this->currentUser->getRoles());
+    foreach ($roles as $role) {
+      if ($role->isAdmin()) {
+        return FALSE;
+      }
+    }
+
+    return TRUE;
   }
 
   /**

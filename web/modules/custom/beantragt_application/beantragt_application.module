@@ -10,7 +10,6 @@ declare(strict_types=1);
 use Drupal\beantragt_application\Access\ApplicationCaseScope;
 use Drupal\beantragt_application\Access\ApplicationMembershipBatch;
 use Drupal\beantragt_application\Hook\RevisionHooks;
-use Drupal\file\FileInterface;
 use Drupal\beantragt_application\Entity\ApplicationAttachmentInterface;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_application\Exception\ApplicationDeletionLockedException;
@@ -201,6 +200,12 @@ function beantragt_application_application_presave(ApplicationInterface $applica
 
   /** @var \Drupal\beantragt_application\Service\ApplicationDataProtectionService $data_protection */
   $data_protection = \Drupal::service('beantragt_application.data_protection');
+  // Direct saves skip entity validation. Check the final computed values
+  // before the protection service replaces sensitive answers with envelopes.
+  $refusal = $application->isAnonymization() ? NULL : \Drupal::service('beantragt_application.write_validator')->refusal($application);
+  if ($refusal !== NULL) {
+    throw new EntityStorageException('Invalid application data (' . $refusal->reason . ').', 0, $refusal);
+  }
   $data_protection->protectApplication($application);
   $data_protection->protectApplicationIdentityLinkage($application);
 
@@ -872,12 +877,11 @@ function beantragt_application_application_attachment_delete(EntityInterface $en
     return;
   }
 
-  $file = \Drupal::entityTypeManager()->getStorage('file')->load(
-    (int) $entity->get('field_guard_derivative')->target_id,
-  );
-  if ($file instanceof FileInterface) {
-    $file->delete();
+  $derivative_id = (int) $entity->get('field_guard_derivative')->target_id;
+  if ($derivative_id < 1) {
+    return;
   }
+  \Drupal::service('beantragt_private_files.deferred_file_delete')->schedule([$derivative_id]);
 }
 
 /**
@@ -938,18 +942,6 @@ function beantragt_application_application_predelete(ApplicationInterface $appli
 #[\Drupal\Core\Hook\Attribute\LegacyHook]
 function beantragt_application_entity_presave(EntityInterface $entity): void {
   (new RevisionHooks(\Drupal::requestStack(), \Drupal::service('beantragt_application.staff_revision_sign_in')))->entityPresave($entity);
-}
-
-/**
- * Implements hook_module_implements_alter().
- */
-#[\Drupal\Core\Hook\Attribute\LegacyModuleImplementsAlter]
-function beantragt_application_module_implements_alter(array &$implementations, string $hook): void {
-  if ($hook === 'entity_presave' && isset($implementations['beantragt_application'])) {
-    $implementation = $implementations['beantragt_application'];
-    unset($implementations['beantragt_application']);
-    $implementations['beantragt_application'] = $implementation;
-  }
 }
 
 /**

@@ -13,6 +13,7 @@ use Drupal\Tests\user\Traits\UserCreationTrait;
 use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\Validator\ConstraintViolationInterface;
 
 /**
@@ -20,6 +21,7 @@ use Symfony\Component\Validator\ConstraintViolationInterface;
  */
 #[CoversClass(FormSchemaPublishPermissionConstraintValidator::class)]
 #[Group('beantragt_schema')]
+#[RunTestsInSeparateProcesses]
 final class FormSchemaPublishPermissionTest extends KernelTestBase {
 
   use UserCreationTrait;

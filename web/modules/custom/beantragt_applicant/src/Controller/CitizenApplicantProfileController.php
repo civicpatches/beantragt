@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Drupal\beantragt_applicant\Controller;
 
+use Drupal\group\Entity\GroupInterface;
 use Drupal\beantragt_applicant\Entity\ApplicantInterface;
 use Drupal\beantragt_applicant\Service\ApplicantManager;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
@@ -83,8 +84,9 @@ final class CitizenApplicantProfileController implements ContainerInjectionInter
    * Returns the current citizen's persisted profiles.
    *
    * Profiles are kept per organisation (or jurisdiction), so one account can
-   * own several. "profiles" lists every own profile, each with its id and
-   * Stelle, so consents can be shown and withdrawn per Stelle. "data" is the
+   * own several. With a jurisdiction, "profiles" is limited to that scope.
+   * Each profile has its id and Stelle for showing and withdrawing consents
+   * per Stelle. "data" is the
    * profile to show or prefill: with ?form=<form uuid> the profile of the
    * Stelle that form belongs to, resolved like the submission and the
    * profile sync resolve it (NULL when the citizen has none there); without
@@ -94,7 +96,7 @@ final class CitizenApplicantProfileController implements ContainerInjectionInter
    * prefill.
    */
   public function get(?Request $request = NULL): JsonResponse {
-    $applicants = $this->loadOwnApplicants();
+    $applicants = $this->loadOwnApplicants($request);
     if ($applicants instanceof JsonResponse) {
       return $applicants;
     }
@@ -216,13 +218,13 @@ final class CitizenApplicantProfileController implements ContainerInjectionInter
       if (!is_int($profile_id) && !(is_string($profile_id) && ctype_digit($profile_id))) {
         return $this->error('errors.citizen.profileSaveFailed', Response::HTTP_BAD_REQUEST);
       }
-      $applicant = $this->loadOwnApplicant((string) $profile_id);
+      $applicant = $this->loadOwnApplicant((string) $profile_id, $request);
       if ($applicant instanceof JsonResponse) {
         return $applicant;
       }
     }
     else {
-      $applicants = $this->loadOwnApplicants();
+      $applicants = $this->loadOwnApplicants($request);
       if ($applicants instanceof JsonResponse) {
         return $applicants;
       }
@@ -277,7 +279,7 @@ final class CitizenApplicantProfileController implements ContainerInjectionInter
    * account owns one profile per Stelle; a profile of another account is
    * answered like a missing one.
    */
-  public function withdrawConsent(string $profile, string $kind): JsonResponse {
+  public function withdrawConsent(string $profile, string $kind, ?Request $request = NULL): JsonResponse {
     if (!in_array($kind, ProfileConsentText::kinds(), TRUE)) {
       return $this->error('errors.citizen.consentWithdrawFailed', Response::HTTP_NOT_FOUND);
     }
@@ -286,7 +288,7 @@ final class CitizenApplicantProfileController implements ContainerInjectionInter
       return $flood_response;
     }
 
-    $applicant = $this->loadOwnApplicant($profile);
+    $applicant = $this->loadOwnApplicant($profile, $request);
     if ($applicant instanceof JsonResponse) {
       return $applicant;
     }
@@ -328,6 +330,27 @@ final class CitizenApplicantProfileController implements ContainerInjectionInter
   }
 
   /**
+   * Resolves an explicitly requested published jurisdiction.
+   */
+  private function requestedJurisdictionId(?Request $request): int|null|false {
+    $query = $request?->query->all() ?? [];
+    if (!array_key_exists('jurisdiction', $query)) {
+      return NULL;
+    }
+    $slug = $query['jurisdiction'];
+    if (!is_string($slug) || $slug === 'tenant-reserved' || !preg_match('/^[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?$/D', $slug)) {
+      return FALSE;
+    }
+    $groups = $this->entityTypeManager->getStorage('group')->loadByProperties([
+      'type' => 'jur',
+      'status' => 1,
+      'field_slug' => $slug,
+    ]);
+    $group = count($groups) === 1 ? reset($groups) : NULL;
+    return $group instanceof GroupInterface ? (int) $group->id() : FALSE;
+  }
+
+  /**
    * Loads every applicant owned by the current account, primary first.
    *
    * Primary is the most recently changed profile, ties broken by the higher
@@ -336,24 +359,28 @@ final class CitizenApplicantProfileController implements ContainerInjectionInter
    * @return list<\Drupal\beantragt_applicant\Entity\ApplicantInterface>|\Symfony\Component\HttpFoundation\JsonResponse
    *   Own profiles, or an error response for anonymous requests.
    */
-  private function loadOwnApplicants(): array|JsonResponse {
+  private function loadOwnApplicants(?Request $request = NULL): array|JsonResponse {
     $uid = (int) $this->currentUser->id();
     if ($uid <= 0) {
       return $this->error('errors.citizen.notAuthenticated', Response::HTTP_UNAUTHORIZED);
     }
 
+    $jurisdiction_id = $this->requestedJurisdictionId($request);
+    if ($jurisdiction_id === FALSE) {
+      return $this->error('errors.citizen.profileNotFound', Response::HTTP_NOT_FOUND);
+    }
+
     $storage = $this->entityTypeManager->getStorage('applicant');
-    $ids = $storage->getQuery()
-      ->accessCheck(FALSE)
-      ->condition('uid', $uid)
-      ->sort('changed', 'DESC')
-      ->sort('id', 'DESC')
-      ->range(0, self::OWN_PROFILE_LIMIT)
-      ->execute();
+    $query = $storage->getQuery()->accessCheck(FALSE)->condition('uid', $uid);
+    if ($jurisdiction_id !== NULL) {
+      $query->condition('field_jurisdiction.target_id', $jurisdiction_id);
+    }
+    $ids = $query->sort('changed', 'DESC')->sort('id', 'DESC')->range(0, self::OWN_PROFILE_LIMIT)->execute();
 
     $applicants = [];
     foreach ($ids === [] ? [] : $storage->loadMultiple($ids) as $applicant) {
-      if ($applicant instanceof ApplicantInterface && (int) $applicant->getOwnerId() === $uid) {
+      if ($applicant instanceof ApplicantInterface && (int) $applicant->getOwnerId() === $uid
+        && $this->matchesRequestedJurisdiction($applicant, $jurisdiction_id)) {
         $applicants[] = $applicant;
       }
     }
@@ -367,7 +394,7 @@ final class CitizenApplicantProfileController implements ContainerInjectionInter
    *   The own profile, an error response for anonymous requests, or NULL
    *   when the id is unknown or belongs to another account.
    */
-  private function loadOwnApplicant(string $id): ApplicantInterface|JsonResponse|null {
+  private function loadOwnApplicant(string $id, ?Request $request): ApplicantInterface|JsonResponse|null {
     $uid = (int) $this->currentUser->id();
     if ($uid <= 0) {
       return $this->error('errors.citizen.notAuthenticated', Response::HTTP_UNAUTHORIZED);
@@ -376,10 +403,23 @@ final class CitizenApplicantProfileController implements ContainerInjectionInter
       return NULL;
     }
 
+    $jurisdiction_id = $this->requestedJurisdictionId($request);
+    if ($jurisdiction_id === FALSE) {
+      return NULL;
+    }
     $applicant = $this->entityTypeManager->getStorage('applicant')->load((int) $id);
-    return $applicant instanceof ApplicantInterface && (int) $applicant->getOwnerId() === $uid
-      ? $applicant
-      : NULL;
+    if (!$applicant instanceof ApplicantInterface || (int) $applicant->getOwnerId() !== $uid) {
+      return NULL;
+    }
+    return $this->matchesRequestedJurisdiction($applicant, $jurisdiction_id) ? $applicant : NULL;
+  }
+
+  /**
+   * Checks the persisted profile scope before returning or changing it.
+   */
+  private function matchesRequestedJurisdiction(ApplicantInterface $applicant, ?int $jurisdiction_id): bool {
+    return $jurisdiction_id === NULL || ($applicant->hasField('field_jurisdiction')
+      && (int) $applicant->get('field_jurisdiction')->target_id === $jurisdiction_id);
   }
 
   /**

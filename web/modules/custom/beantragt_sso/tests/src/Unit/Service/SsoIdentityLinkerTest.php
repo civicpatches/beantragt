@@ -16,13 +16,13 @@ use Drupal\Core\Site\Settings;
 use Drupal\Tests\UnitTestCase;
 use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
 use Psr\Log\LoggerInterface;
 
 /**
  * Tests SSO identity safety guards.
- *
- * @group beantragt_sso
  */
+#[Group('beantragt_sso')]
 final class SsoIdentityLinkerTest extends UnitTestCase {
 
   /**
@@ -179,7 +179,6 @@ final class SsoIdentityLinkerTest extends UnitTestCase {
    */
   private function invokeAssuranceGuard(array $provider, ?string $assuranceLevel): void {
     $method = new \ReflectionMethod(SsoIdentityLinker::class, 'assertAssuranceLevel');
-    $method->setAccessible(TRUE);
     $method->invoke($this->linker(), $provider, $assuranceLevel);
   }
 
@@ -188,7 +187,6 @@ final class SsoIdentityLinkerTest extends UnitTestCase {
    */
   private function invokeEmailLinkGuard(UserInterface $user): void {
     $method = new \ReflectionMethod(SsoIdentityLinker::class, 'assertEmailLinkAllowed');
-    $method->setAccessible(TRUE);
     $method->invoke($this->linker(), $user);
   }
 
@@ -197,7 +195,6 @@ final class SsoIdentityLinkerTest extends UnitTestCase {
    */
   private function invokeSubjectHash(string $providerId, string $nameId): string {
     $method = new \ReflectionMethod(SsoIdentityLinker::class, 'subjectHash');
-    $method->setAccessible(TRUE);
     return (string) $method->invoke($this->linker(), $providerId, $nameId);
   }
 

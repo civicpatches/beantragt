@@ -11,11 +11,13 @@ use Drupal\Core\Session\AccountInterface;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Cover sheet prints are audited at the application without hiding reads.
  */
 #[Group('beantragt_application')]
+#[RunTestsInSeparateProcesses]
 final class ProtectedAccessLogKernelTest extends GroupKernelTestBase {
 
   private const APPLICATION_UUID = '0f6061fa-92c0-47f4-87af-226de71d2aed';

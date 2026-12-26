@@ -14,6 +14,7 @@ use Drupal\beantragt_application\Service\AttachmentScanServiceInterface;
 use Drupal\beantragt_delivery\Exception\DeliveryRouteException;
 use Drupal\beantragt_delivery\Service\Postbox\PostboxTransportInterface;
 use Drupal\beantragt_notification\Service\NotificationMailer;
+use Drupal\beantragt_private_files\DeferredFileDelete;
 use Drupal\beantragt_private_files\PrivateFileException;
 use Drupal\beantragt_private_files\PrivateFileStore;
 use Drupal\beantragt_roles_api\BeantragtRoles;
@@ -22,7 +23,6 @@ use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Component\Uuid\UuidInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\File\FileExists;
-use Drupal\Core\File\FileSystemInterface;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\file\FileInterface;
 use Drupal\group\Entity\GroupInterface;
@@ -55,7 +55,7 @@ final class ExternalResponseService {
   public function __construct(
     private readonly ExternalResponseRepository $repository,
     private readonly EntityTypeManagerInterface $entityTypeManager,
-    private readonly FileSystemInterface $fileSystem,
+    private readonly ?DeferredFileDelete $deferredDelete,
     private readonly ?PrivateFileStore $privateFiles,
     private readonly AttachmentScanServiceInterface $scanner,
     private readonly ApplicationDependentMutationLock $mutationLock,
@@ -730,16 +730,31 @@ final class ExternalResponseService {
    * Removes response files and rows while the caller holds the deletion lock.
    */
   public function cleanupForApplication(ApplicationInterface $application): void {
-    $this->cleanupForApplicationIdentity((int) $application->id(), (string) $application->uuid());
+    $transaction = $this->repository->startTransaction();
+    try {
+      $this->cleanupForApplicationIdentity((int) $application->id(), (string) $application->uuid());
+    }
+    catch (\Throwable $error) {
+      $transaction->rollBack();
+      throw $error;
+    }
   }
 
   /**
-   * Erases documents even when only an orphaned application identity remains.
+   * Records file intents with document removal in the caller's transaction.
+   *
+   * @param int $application_id
+   *   Application ID, including an orphaned identity.
+   * @param string $application_uuid
+   *   Application UUID or an empty string when unavailable.
+   * @param array $usage_ids
+   *   Additional file IDs from released delivery usages.
    */
-  public function cleanupForApplicationIdentity(int $application_id, string $application_uuid): void {
+  public function cleanupForApplicationIdentity(int $application_id, string $application_uuid, array $usage_ids = []): void {
     if ($application_uuid !== '' && !preg_match('/^[A-Za-z0-9-]{1,128}$/D', $application_uuid)) {
       throw new \InvalidArgumentException('Invalid application storage identity.');
     }
+    $deferred = $this->deferredDelete ?? throw new \LogicException('Deferred file deletion is unavailable.');
     $directory = 'private://external_responses/' . $application_uuid;
     $storage = $this->entityTypeManager->getStorage('file');
     $ids = $application_uuid === '' ? [] : $storage->getQuery()->accessCheck(FALSE)
@@ -750,34 +765,21 @@ final class ExternalResponseService {
       foreach ($this->repository->documents($row['uuid']) as $document) {
         $ids[] = $document['file_id'];
       }
-    }
-    foreach (array_unique($ids) as $id) {
-      $storage->load($id)?->delete();
-    }
-    // A hard crash can leave bytes before even a file entity was committed.
-    $path = $application_uuid === '' ? FALSE : $this->fileSystem->realpath($directory);
-    if (is_string($path) && is_dir($path)) {
-      $this->fileSystem->deleteRecursive($directory);
-    }
-    foreach ($responses as $row) {
       $this->repository->delete($row['uuid']);
     }
+    $deferred->schedule(array_merge($ids, $usage_ids), $application_uuid === '' ? NULL : $directory);
   }
 
   /**
-   * Deletes at most 25 managed orphans older than a day.
+   * Schedules at most 25 old orphan candidates with the same ownership checks.
    */
   public function cleanupStaleOrphanFiles(): int {
-    $deleted = 0;
-    $storage = $this->entityTypeManager->getStorage('file');
-    foreach ($this->repository->staleOrphanFileIds($this->time->getCurrentTime() - 86400) as $id) {
-      $file = $storage->load($id);
-      if ($file instanceof FileInterface) {
-        $file->delete();
-        $deleted++;
-      }
+    $deferred = $this->deferredDelete ?? throw new \LogicException('Deferred file deletion is unavailable.');
+    $ids = $this->repository->staleOrphanFileIds($this->time->getCurrentTime() - 86400, $deferred->pendingFileIds());
+    if ($ids !== []) {
+      $deferred->schedule($ids);
     }
-    return $deleted;
+    return count($ids);
   }
 
   /**

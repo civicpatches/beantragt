@@ -18,19 +18,21 @@ use Drupal\beantragt_delivery\Service\IntegrationCredentialProfiles;
 use Drupal\beantragt_delivery\Value\FitConnectSettings;
 use Drupal\beantragt_notification\Service\NotificationMailer;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
-use Drupal\Core\File\FileSystemInterface;
+use Drupal\beantragt_private_files\DeferredFileDelete;
 use Drupal\Core\Lock\LockBackendInterface;
 use Drupal\beantragt_private_files\PrivateFileStore;
 use Drupal\KernelTests\KernelTestBase;
 use GuzzleHttp\ClientInterface;
 use GuzzleHttp\Psr7\Response;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Psr\Log\NullLogger;
 
 /**
  * Tests bounded, isolated profile polling using mocked HTTP exclusively.
  */
 #[Group('beantragt_delivery')]
+#[RunTestsInSeparateProcesses]
 final class BoundReplyPollingTest extends KernelTestBase {
 
   /**
@@ -325,7 +327,7 @@ final class BoundReplyPollingTest extends KernelTestBase {
     $time = $this->container->get('datetime.time');
     $responses = new ExternalResponseService(
       new ExternalResponseRepository($database), $manager,
-      $this->createMock(FileSystemInterface::class), $this->createMock(PrivateFileStore::class),
+      $this->createMock(DeferredFileDelete::class), $this->createMock(PrivateFileStore::class),
       $this->createMock(AttachmentScanServiceInterface::class), $mutation,
       $uuid, $time, $this->createMock(NotificationMailer::class),
     );

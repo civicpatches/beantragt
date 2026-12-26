@@ -7,6 +7,7 @@
 
 declare(strict_types=1);
 
+use Drupal\Core\Extension\Requirement\RequirementSeverity;
 use Drupal\Core\Session\UserSessionRepositoryInterface;
 use Drupal\Core\StringTranslation\TranslatableMarkup;
 use Drupal\beantragt_roles_api\BeantragtRoles;
@@ -14,13 +15,9 @@ use Drupal\beantragt_sso\Service\SsoAccountPolicy;
 use Drupal\user\UserInterface;
 
 /**
- * Implements hook_requirements().
+ * Implements hook_runtime_requirements().
  */
-function beantragt_sso_requirements($phase): array {
-  if ($phase !== 'runtime') {
-    return [];
-  }
-
+function beantragt_sso_runtime_requirements(): array {
   $providers = \Drupal::config('beantragt_sso.settings')->get('providers');
   if (!is_array($providers)) {
     return [];
@@ -50,7 +47,7 @@ function beantragt_sso_requirements($phase): array {
     $requirements['beantragt_sso_acs_url'] = [
       'title' => new TranslatableMarkup('beantragt SSO ACS URLs'),
       'value' => new TranslatableMarkup('Misconfigured'),
-      'severity' => REQUIREMENT_ERROR,
+      'severity' => RequirementSeverity::Error,
       'description' => new TranslatableMarkup(
         'The configured ACS URL for @providers must use the public login host and the path /auth/sso/{provider}/acs.',
         ['@providers' => implode(', ', $invalid_acs)],
@@ -63,7 +60,7 @@ function beantragt_sso_requirements($phase): array {
 
   // An enabled but disallowed mock is more severe in production.
   $is_dev_context = $provider_manager->isDevContext();
-  $severity = $is_dev_context ? REQUIREMENT_WARNING : REQUIREMENT_ERROR;
+  $severity = $is_dev_context ? RequirementSeverity::Warning : RequirementSeverity::Error;
   $description = $is_dev_context
     ? new TranslatableMarkup(
         'Mock SSO provider(s) @providers are enabled, but this environment does not allow mock login. In development, set BEANTRAGT_SSO_MOCK=true together with IS_DDEV_PROJECT=true or a dev BEANTRAGT_ENV, or disable the provider(s).',

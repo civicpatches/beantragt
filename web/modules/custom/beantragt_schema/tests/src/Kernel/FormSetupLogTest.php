@@ -10,12 +10,14 @@ use Drupal\Core\Database\IntegrityConstraintViolationException;
 use Drupal\KernelTests\KernelTestBase;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Tests the append-only guided form setup log.
  */
 #[CoversClass(FormSetupLog::class)]
 #[Group('beantragt_schema')]
+#[RunTestsInSeparateProcesses]
 final class FormSetupLogTest extends KernelTestBase {
 
   private const FORM_A = '0b1f0c9e-7c1d-4e8a-9a51-3c2b1d0e9f01';

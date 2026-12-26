@@ -8,11 +8,13 @@ use Drupal\beantragt_delivery\Service\ExternalResponseRepository;
 use Drupal\Core\Database\IntegrityConstraintViolationException;
 use Drupal\KernelTests\KernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Exercises real SQL uniqueness, citizen visibility and at-most-once delivery.
  */
 #[Group('beantragt_delivery')]
+#[RunTestsInSeparateProcesses]
 final class ExternalResponseRepositoryTest extends KernelTestBase {
 
   /**

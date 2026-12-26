@@ -8,11 +8,13 @@ use Drupal\beantragt_applicant\Service\ApplicantManager;
 use Drupal\Core\DependencyInjection\ContainerBuilder;
 use Drupal\KernelTests\KernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Verifies page cache protection on the public SSO routes.
  */
 #[Group('beantragt_sso')]
+#[RunTestsInSeparateProcesses]
 final class SsoRouteCacheKernelTest extends KernelTestBase {
 
   /**

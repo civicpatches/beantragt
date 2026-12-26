@@ -25,7 +25,8 @@ final class PublicFieldDefault {
     $validation = is_array($field['validation'] ?? NULL) ? $field['validation'] : [];
     $finite = static fn(mixed $value): bool => (is_int($value) || is_float($value)) && is_finite((float) $value);
     if ($type === 'checkbox') {
-      return empty($field['options']) && is_bool($value) ? $value : NULL;
+      return empty($field['options']) && is_bool($value) && ($value || ($field['required'] ?? FALSE) !== TRUE)
+        ? $value : NULL;
     }
     if ($type === 'number') {
       if (!is_int($value) && !is_float($value) && !is_string($value)) {

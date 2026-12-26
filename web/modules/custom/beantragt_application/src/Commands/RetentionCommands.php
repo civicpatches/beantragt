@@ -50,12 +50,13 @@ final class RetentionCommands extends DrushCommands {
 
     $this->io()->title($dryRun ? 'Application retention dry-run' : 'Application retention cleanup');
     $this->io()->table(
-      ['Resource', 'Matched', 'Deleted'],
+      ['Resource', 'Matched', 'Deleted', 'Scheduled'],
       array_map(
         static fn(string $resource, array $count): array => [
           $resource,
           (string) ($count['matched'] ?? 0),
           (string) ($count['deleted'] ?? 0),
+          (string) ($count['scheduled'] ?? 0),
         ],
         array_keys($report['counts']),
         $report['counts'],

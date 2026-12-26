@@ -21,7 +21,12 @@ if ($hash_salt === FALSE || trim($hash_salt) === '') {
 }
 
 $settings['hash_salt'] = $hash_salt;
+// Invalidate Drupal's cached service container when the image revision changes.
+// Local builds without a revision use a stable dependency fingerprint.
+$settings['deployment_identifier'] = trim((string) getenv('BEANTRAGT_BUILD_ID'))
+  ?: \Drupal::VERSION . '-' . hash_file('sha256', dirname($app_root) . '/composer.lock');
 $settings['site_identifier'] = $site_identifier;
+$settings['beantragt_single_jurisdiction'] = (string) getenv('BEANTRAGT_SINGLE_JURISDICTION');
 $settings['config_sync_directory'] = getenv('CONFIG_SYNC_DIR') ?: '../config/sync';
 $settings['file_public_path'] = 'sites/default/files';
 $settings['file_private_path'] = '../private/' . $site_identifier;
@@ -102,6 +107,12 @@ if ($is_production && $error_level !== 'hide') {
   throw new RuntimeException('DRUPAL_ERROR_LEVEL must be hide or unset in production.');
 }
 $config['system.logging']['error_level'] = $error_level;
+// Drupal has no internet access. Security checks run in the release process
+// with Trivy. Also give UpdateProcessor::fetchData() no cron processing time
+// on older installations that still have the Update module enabled.
+$config['system.advisories']['enabled'] = FALSE;
+$config['update.settings']['check']['disabled_extensions'] = FALSE;
+$config['update.settings']['fetch']['timeout'] = 0;
 $settings['update_free_access'] = FALSE;
 $settings['rebuild_access'] = FALSE;
 $settings['file_chmod_directory'] = 0755;

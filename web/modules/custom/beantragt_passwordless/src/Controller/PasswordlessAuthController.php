@@ -357,6 +357,7 @@ class PasswordlessAuthController extends ControllerBase {
     $session_name = $session_options['name'] ?? session_name();
 
     if ($this->currentUser->isAuthenticated()) {
+      // @todo https://www.drupal.org/node/3379194 Use LogoutFinalizer from Drupal 11.5.
       user_logout();
     }
 
@@ -497,6 +498,7 @@ class PasswordlessAuthController extends ControllerBase {
       $user_payload = is_array($legacy_payload['user'] ?? NULL) ? $legacy_payload['user'] : [];
       if ($this->roleListHasRestrictedPublicAuthProfile($user_payload['roles'] ?? [])) {
         if ($this->currentUser->isAuthenticated()) {
+          // @todo https://www.drupal.org/node/3379194 Use LogoutFinalizer from Drupal 11.5.
           user_logout();
         }
         return $this->unsupportedPublicAuthProfileResponse();

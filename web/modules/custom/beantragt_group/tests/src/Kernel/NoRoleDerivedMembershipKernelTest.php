@@ -10,6 +10,7 @@ use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use Drupal\user\Entity\Role;
 use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * The old update hooks derive no membership from a site role any more.
@@ -19,6 +20,7 @@ use PHPUnit\Framework\Attributes\Group;
  * numbers and leave memberships to explicit grants.
  */
 #[Group('beantragt_group')]
+#[RunTestsInSeparateProcesses]
 final class NoRoleDerivedMembershipKernelTest extends GroupKernelTestBase {
 
   /**

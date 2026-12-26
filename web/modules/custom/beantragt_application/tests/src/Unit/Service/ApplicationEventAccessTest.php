@@ -7,6 +7,7 @@ namespace Drupal\Tests\beantragt_application\Unit\Service;
 use Drupal\beantragt_application\Access\ApplicationCaseScope;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_application\Controller\ApplicationAssignmentController;
+use Drupal\beantragt_application\Service\AgentEventSourceInterface;
 use Drupal\beantragt_application\Service\ApplicationAssignment;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Entity\EntityStorageInterface;
@@ -163,6 +164,70 @@ final class ApplicationEventAccessTest extends UnitTestCase {
       };
       $this->assertSame($allowed, $service->canRead($application, $account));
     }
+  }
+
+  /**
+   * Agent events require a provider, view/update access and protected gate.
+   */
+  public function testAgentEventRequiresProviderUpdateAndProtectedGate(): void {
+    $application = $this->createMock(ApplicationInterface::class);
+    $application->method('access')->willReturnCallback(
+      static fn(string $op): bool => in_array($op, ['view', 'update'], TRUE),
+    );
+    $account = $this->createMock(AccountInterface::class);
+    $account->method('isAuthenticated')->willReturn(TRUE);
+    $account->method('getRoles')->willReturn(['authenticated', 'case_worker']);
+    $service_account = $this->createMock(AccountInterface::class);
+    $service_account->method('isAuthenticated')->willReturn(TRUE);
+    $service_account->method('getRoles')->willReturn(['authenticated', 'service_account']);
+    $protected_allow = $this->createMock(ProtectedDataGate::class);
+    $protected_allow->method('allows')->willReturn(TRUE);
+    $protected_deny = $this->createMock(ProtectedDataGate::class);
+    $protected_deny->method('allows')->willReturn(FALSE);
+    $source = $this->createMock(AgentEventSourceInterface::class);
+
+    $this->assertFalse($this->agentEventReadState($protected_allow, NULL)->canRead($application, $account));
+    $this->assertFalse($this->agentEventReadState($protected_deny, $source)->canRead($application, $account));
+    $this->assertFalse($this->agentEventReadState($protected_allow, $source)->canRead($application, $service_account));
+    $this->assertTrue($this->agentEventReadState($protected_allow, $source)->canRead($application, $account));
+
+    $view_only_app = $this->createMock(ApplicationInterface::class);
+    $view_only_app->method('access')->willReturnCallback(static fn(string $op): bool => $op === 'view');
+    $this->assertFalse($this->agentEventReadState($protected_allow, $source)->canRead($view_only_app, $account));
+
+    $update_only_app = $this->createMock(ApplicationInterface::class);
+    $update_only_app->method('access')->willReturnCallback(static fn(string $op): bool => $op === 'update');
+    $this->assertFalse($this->agentEventReadState($protected_allow, $source)->canRead($update_only_app, $account));
+  }
+
+  /**
+   * Builds a test double exposing the protected agent event access predicate.
+   */
+  private function agentEventReadState(ProtectedDataGate $gate, ?AgentEventSourceInterface $agent_source): object {
+    $service = new class(
+      $this->createMock(Connection::class),
+      $this->createMock(TimeInterface::class),
+      $this->createMock(ApplicationMessageReadState::class),
+      $this->createMock(StateInterface::class),
+      $this->createMock(ClassResolverInterface::class),
+      $gate,
+      NULL,
+      NULL,
+      NULL,
+      NULL,
+      NULL,
+      $agent_source,
+    ) extends ApplicationEventReadState {
+
+      /**
+       * Exposes the protected predicate for the unit assertion.
+       */
+      public function canRead(ApplicationInterface $application, AccountInterface $account): bool {
+        return $this->allowed('agent', $application, $account);
+      }
+
+    };
+    return $service;
   }
 
 }

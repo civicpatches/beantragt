@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Drupal\Tests\beantragt_group\Kernel;
 
+use Drupal\beantragt_group\Controller\AdminWorkspaceController;
 use Drupal\beantragt_group\Controller\CaseLayoutController;
+use Drupal\beantragt_group\Controller\WorkspaceSettingsController;
 use Drupal\beantragt_group\Service\CaseLayout;
 use Drupal\beantragt_group\Service\SharedAccountReadOnly;
 use Drupal\beantragt_group\Service\SharedAccountReadOnlyInterface;
@@ -16,6 +18,7 @@ use Drupal\user\Entity\Role;
 use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -26,6 +29,7 @@ use Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage;
  * Exercises real memberships, user.data and tenant content layout storage.
  */
 #[Group('beantragt_group')]
+#[RunTestsInSeparateProcesses]
 final class CaseLayoutKernelTest extends GroupKernelTestBase {
 
   /**
@@ -171,6 +175,44 @@ final class CaseLayoutKernelTest extends GroupKernelTestBase {
     $controller = CaseLayoutController::create($this->container);
     $result = json_decode($controller->preferences($reset, (string) $this->office->id())->getContent(), TRUE);
     $this->assertNull($result['layout']);
+  }
+
+  /**
+   * Only municipality admins set navigation, shared by staff in their offices.
+   */
+  public function testMunicipalEventRailMode(): void {
+    $this->container->get('module_handler')->loadInclude('beantragt_group', 'install');
+    _beantragt_group_ensure_slug_field($this->container->get('entity_type.manager'));
+    $city = $this->createGroup(['type' => 'jur', 'field_slug' => 'rail-city', 'status' => 1]);
+    $office = $this->createGroup([
+      'type' => 'org',
+      'field_slug' => 'rail-office',
+      'field_jurisdiction' => ['target_id' => $city->id()],
+      'status' => 1,
+    ]);
+    $admin = $this->persona('rail_manager', 'department_admin');
+    $city->addMember($admin, ['group_roles' => ['jur-admin']]);
+    $office->addMember($this->staff, ['group_roles' => ['org-member']]);
+    $office->addMember($this->manager, ['group_roles' => ['org-admin']]);
+    $request = Request::create('/api/admin/workspace-settings?jurisdiction=rail-city', 'PATCH',
+      content: '{"data":{"eventRailMode":"off"}}');
+    foreach ([$this->staff, $this->manager] as $account) {
+      $this->setCurrentUser($account);
+      $controller = WorkspaceSettingsController::create($this->container);
+      $this->assertSame(403, $controller->patchWorkspaceSettings($request)->getStatusCode());
+    }
+    $this->setCurrentUser($admin);
+    $controller = WorkspaceSettingsController::create($this->container);
+    $response = $controller->patchWorkspaceSettings($request);
+    $this->assertSame(200, $response->getStatusCode(), $response->getContent());
+    $this->assertSame('off', json_decode($response->getContent(), TRUE)['workspace']['settings']['eventRailMode']);
+
+    $store = $this->container->get('beantragt_group.case_layout_store');
+    $store->set($office, ['version' => 1, 'left' => CaseLayout::SECTIONS, 'right' => []]);
+    $this->setCurrentUser($this->staff);
+    $response = AdminWorkspaceController::create($this->container)->listWorkspaces();
+    $workspaces = json_decode($response->getContent(), TRUE)['workspaces'];
+    $this->assertSame('off', array_column($workspaces, 'eventRailMode', 'key')['rail-city/rail-office']);
   }
 
   /**

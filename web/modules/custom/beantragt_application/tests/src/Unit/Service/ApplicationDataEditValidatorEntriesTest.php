@@ -96,6 +96,8 @@ final class ApplicationDataEditValidatorEntriesTest extends UnitTestCase {
 
     $stored['count'][1] = 'abc';
     $edited['count'][1] = 'abc';
+    $this->validator->validate($this->schema(), $edited, $stored, 'bulk');
+    $edited['count'][1] = 'def';
     $this->assertRefused('Section "entries", entry 1: Field "count" must be numeric.', $edited, $stored);
   }
 
@@ -221,8 +223,10 @@ final class ApplicationDataEditValidatorEntriesTest extends UnitTestCase {
    */
   public function testOtherOriginNeverHasColumns(): void {
     $stored = $this->stored();
-    $this->assertRefused('Field "text_a" must be a string.', $stored, $stored, NULL, 'citizen');
-    $this->assertRefused('Field "text_a" must be a string.', $stored, $stored, NULL, NULL);
+    $edited = $stored;
+    $edited['text_a'][0] = 'Changed';
+    $this->assertRefused('Field "text_a" must be a string.', $edited, $stored, NULL, 'citizen');
+    $this->assertRefused('Field "text_a" must be a string.', $edited, $stored, NULL, NULL);
   }
 
   /**
@@ -449,11 +453,7 @@ final class ApplicationDataEditValidatorEntriesTest extends UnitTestCase {
   }
 
   /**
-   * Declared uploads whose label or format would normalize them otherwise.
-   *
-   * Each case triggers one branch of the format or type normalization (the
-   * label words of inferFieldFormat(), a CRM key, a declared format, a type
-   * alias). The field stays a file field: guarded, and never a column.
+   * File fields stay guarded and flat regardless of labels and formats.
    *
    * @return iterable<string, array{0: array<string, mixed>}>
    *   The upload field without its id.
@@ -468,7 +468,6 @@ final class ApplicationDataEditValidatorEntriesTest extends UnitTestCase {
     yield 'label amount' => [['type' => 'file', 'label' => 'Kosten']];
     yield 'crm key' => [['type' => 'file', 'label' => 'Proof', 'crm_key' => 'person.iban']];
     yield 'declared format' => [['type' => 'file', 'label' => 'Proof', 'format' => 'url']];
-    yield 'alias with amount label' => [['type' => 'upload', 'label' => 'Betrag']];
   }
 
   /**

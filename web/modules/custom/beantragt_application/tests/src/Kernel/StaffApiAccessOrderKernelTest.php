@@ -5,12 +5,14 @@ declare(strict_types=1);
 namespace Drupal\Tests\beantragt_application\Kernel;
 
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\Request;
 
 /**
  * Tests the ordered error contract through routing and authentication.
  */
 #[Group('beantragt_application')]
+#[RunTestsInSeparateProcesses]
 final class StaffApiAccessOrderKernelTest extends StaffApiKernelTestBase {
 
   /**
@@ -46,6 +48,32 @@ final class StaffApiAccessOrderKernelTest extends StaffApiKernelTestBase {
         $this->assertSame($code, $payload['error']['code']);
       }
     }
+  }
+
+  /**
+   * An address without a route stays a JSON 404 for a signed-in staff account.
+   */
+  public function testUnknownAddressIsNotAnAuthenticationError(): void {
+    $path = '/api/v1/staff/applications/10000000-0000-4000-8000-000000000001/not-a-route';
+    $response = $this->request(Request::create($path), $this->createStaffAccount());
+    $body = (string) $response->getContent();
+    $this->assertSame(404, $response->getStatusCode(), $body);
+    $payload = json_decode($body, TRUE, 512, JSON_THROW_ON_ERROR);
+    $this->assertSame('resource.not_found', $payload['error']['code']);
+    $this->assertStringContainsString('no-store', (string) $response->headers->get('Cache-Control'));
+  }
+
+  /**
+   * A method without a route stays a JSON 405 for a signed-in staff account.
+   */
+  public function testUnknownMethodIsNotAnAuthenticationError(): void {
+    $path = '/api/v1/staff/applications/10000000-0000-4000-8000-000000000001/assignment';
+    $response = $this->request(Request::create($path), $this->createStaffAccount());
+    $body = (string) $response->getContent();
+    $this->assertSame(405, $response->getStatusCode(), $body);
+    $payload = json_decode($body, TRUE, 512, JSON_THROW_ON_ERROR);
+    $this->assertSame('request.method_not_allowed', $payload['error']['code']);
+    $this->assertSame('PUT', $response->headers->get('Allow'));
   }
 
   /**

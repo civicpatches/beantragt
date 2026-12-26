@@ -56,13 +56,19 @@ final class PublicSubmission {
    * Resolves the submitted schema for protected data and staff edits.
    */
   public static function protectedSchema(ApplicationInterface $application, EntityTypeManagerInterface $entity_type_manager): ?FormSchemaInterface {
-    $schema = self::submittedSchema($application, $entity_type_manager);
+    // A pin is storage-owned. A duplicate may still carry the previous
+    // application's revision id. On insert resolve the requested version
+    // from the referenced form and let preSave capture the resulting pin.
+    $creating = $application->isNew();
+    $schema = $creating && $application->hasField('field_schema')
+      ? $application->get('field_schema')->entity
+      : self::submittedSchema($application, $entity_type_manager);
     if (!$schema instanceof FormSchemaInterface) {
       return NULL;
     }
 
     $schema_version = $application->getSchemaVersion();
-    $revision_id = $application->hasField('field_schema_revision_id')
+    $revision_id = !$creating && $application->hasField('field_schema_revision_id')
       ? (int) ($application->get('field_schema_revision_id')->value ?? 0)
       : 0;
     if ($revision_id > 0) {

@@ -13,6 +13,7 @@ use Drupal\Core\Site\Settings;
 use Drupal\Core\TypedData\TypedDataInternalPropertiesHelper;
 use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\Session\Session;
@@ -22,6 +23,7 @@ use Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage;
  * Verifies audit metadata across actual sign-in and case-writing routes.
  */
 #[Group('beantragt_application')]
+#[RunTestsInSeparateProcesses]
 final class StaffRevisionSignInKernelTest extends StaffApiKernelTestBase {
 
   /**

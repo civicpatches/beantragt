@@ -2,7 +2,7 @@ name: Beantragt Nachreichung
 type: module
 description: 'Documents sent later: cover sheet identifiers with QR code, request records of request letters, working-day deadlines.'
 package: beantragt.ai
-core_version_requirement: ^11
+core_version_requirement: '^11.2 || ^12'
 dependencies:
   - drupal:file
   - group:group

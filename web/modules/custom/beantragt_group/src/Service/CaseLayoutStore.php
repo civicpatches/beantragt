@@ -32,7 +32,7 @@ final class CaseLayoutStore {
     $section = $this->configService->getSection($owner, 'staffForms');
     $layouts = $section['caseLayouts'] ?? NULL;
     $layout = is_array($layouts) ? ($layouts[(string) $workspace->id()] ?? NULL) : NULL;
-    return CaseLayout::valid($layout) ? $layout : NULL;
+    return CaseLayout::valid($layout) ? CaseLayout::normalize($layout) : NULL;
   }
 
   /**

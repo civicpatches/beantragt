@@ -13,12 +13,12 @@ use Drupal\Core\Extension\Requirement\RequirementSeverity;
 use Drupal\Core\Field\FieldItemListInterface;
 use Drupal\Tests\UnitTestCase;
 use Drupal\group\Entity\GroupInterface;
+use PHPUnit\Framework\Attributes\Group;
 
 /**
  * Tests the beantragt_notification runtime requirements.
- *
- * @group beantragt_notification
  */
+#[Group('beantragt_notification')]
 class RequirementsTest extends UnitTestCase {
 
   /**
@@ -45,7 +45,7 @@ class RequirementsTest extends UnitTestCase {
       ],
     ));
 
-    $requirements = beantragt_notification_requirements('runtime');
+    $requirements = beantragt_notification_runtime_requirements();
 
     $this->assertArrayHasKey('beantragt_notification_comment_mail_hook', $requirements);
     $payload = $requirements['beantragt_notification_comment_mail_hook'];
@@ -81,7 +81,7 @@ class RequirementsTest extends UnitTestCase {
       ],
     );
 
-    $requirements = beantragt_notification_requirements('runtime');
+    $requirements = beantragt_notification_runtime_requirements();
 
     $this->assertArrayHasKey('beantragt_notification_jurisdiction_mail_templates', $requirements);
     $payload = $requirements['beantragt_notification_jurisdiction_mail_templates'];
@@ -119,7 +119,7 @@ class RequirementsTest extends UnitTestCase {
       ],
     );
 
-    $requirements = beantragt_notification_requirements('runtime');
+    $requirements = beantragt_notification_runtime_requirements();
 
     $this->assertArrayHasKey('beantragt_notification_jurisdiction_mail_templates', $requirements);
     $payload = $requirements['beantragt_notification_jurisdiction_mail_templates'];
@@ -145,7 +145,7 @@ class RequirementsTest extends UnitTestCase {
       ],
     ));
 
-    $requirements = beantragt_notification_requirements('runtime');
+    $requirements = beantragt_notification_runtime_requirements();
 
     $this->assertArrayHasKey('beantragt_notification_comment_mail_hook', $requirements);
     $payload = $requirements['beantragt_notification_comment_mail_hook'];
@@ -170,7 +170,7 @@ class RequirementsTest extends UnitTestCase {
       ],
     ));
 
-    $requirements = beantragt_notification_requirements('runtime');
+    $requirements = beantragt_notification_runtime_requirements();
 
     $this->assertArrayHasKey('beantragt_notification_comment_mail_hook', $requirements);
     $payload = $requirements['beantragt_notification_comment_mail_hook'];
@@ -196,7 +196,7 @@ class RequirementsTest extends UnitTestCase {
       ],
     ));
 
-    $requirements = beantragt_notification_requirements('runtime');
+    $requirements = beantragt_notification_runtime_requirements();
 
     $this->assertArrayHasKey('beantragt_notification_comment_mail_hook', $requirements);
     $payload = $requirements['beantragt_notification_comment_mail_hook'];
@@ -211,9 +211,7 @@ class RequirementsTest extends UnitTestCase {
    * Unrelated phases do not emit runtime diagnostics.
    */
   public function testUnrelatedPhaseReturnsEmpty(): void {
-    $this->setModuleHandler($this->createModuleHandler([], []));
-
-    $this->assertSame([], beantragt_notification_requirements('install'));
+    self::assertFalse(function_exists('beantragt_notification_requirements'));
   }
 
   /**

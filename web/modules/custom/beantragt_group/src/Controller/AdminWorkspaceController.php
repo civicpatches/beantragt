@@ -4,17 +4,21 @@ declare(strict_types=1);
 
 namespace Drupal\beantragt_group\Controller;
 
+use Drupal\beantragt_group\Service\EventRailMode;
+use Drupal\beantragt_schema\Service\FrontendLinks;
 use Drupal\beantragt_application\Access\ApplicationCaseScope;
 use Drupal\beantragt_roles_api\BeantragtRoles;
 use Drupal\beantragt_schema\Service\FormSchemaWorkspaceScope;
 use Drupal\Core\Controller\ControllerBase;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
+use Drupal\Core\Extension\ModuleHandlerInterface;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\group\Entity\GroupInterface;
 use Drupal\group\Entity\GroupRelationshipInterface;
 use Drupal\group\Entity\GroupRoleInterface;
 use Symfony\Component\DependencyInjection\ContainerInterface;
 use Symfony\Component\HttpFoundation\JsonResponse;
+use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
@@ -29,6 +33,8 @@ final class AdminWorkspaceController extends ControllerBase {
     protected readonly EntityTypeManagerInterface $manager,
     protected readonly AccountInterface $account,
     private readonly FormSchemaWorkspaceScope $workspaceScope,
+    private readonly FrontendLinks $frontendLinks = new FrontendLinks(),
+    private readonly ?ModuleHandlerInterface $modules = NULL,
   ) {}
 
   /**
@@ -46,18 +52,26 @@ final class AdminWorkspaceController extends ControllerBase {
       $container->get('entity_type.manager'),
       $container->get('current_user'),
       $container->get('beantragt_schema.workspace_scope'),
+      $container->get('beantragt_schema.frontend_links'),
+      $container->get('module_handler'),
     );
   }
 
   /**
    * Lists jurisdiction and organisation workspaces for the current user.
    */
-  public function listWorkspaces(): JsonResponse {
+  public function listWorkspaces(?Request $request = NULL): JsonResponse {
     if (!$this->isStaffAccount()) {
       return $this->json(['error' => 'Access denied.'], Response::HTTP_FORBIDDEN);
     }
 
-    $groups = $this->loadWorkspaceGroups();
+    $jurisdiction_scope = $request?->query->all()['jurisdiction'] ?? NULL;
+    if ($jurisdiction_scope !== NULL && (!is_string($jurisdiction_scope) || $jurisdiction_scope === 'tenant-reserved'
+      || !preg_match('/^[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?$/D', $jurisdiction_scope))) {
+      return $this->json(['error' => 'Workspace not found.'], Response::HTTP_NOT_FOUND);
+    }
+
+    $groups = $this->loadWorkspaceGroups($jurisdiction_scope);
     $jurisdictions = [];
     $organisations = [];
     $personal = $this->account->isAuthenticated() && !BeantragtRoles::isServiceAccount($this->account);
@@ -68,6 +82,8 @@ final class AdminWorkspaceController extends ControllerBase {
     // needs jurisdiction management to create a municipality-wide form.
     $municipal_forms = array_diff_key($options['jurisdictions'] ?? [], array_flip($options['organisation_required_jurisdictions'] ?? []));
 
+    $agent_available = $this->modules?->moduleExists('beantragt_agent') ?? FALSE;
+    $rail_modes = [];
     foreach ($groups as $group) {
       if ($group->bundle() !== 'jur') {
         continue;
@@ -78,6 +94,9 @@ final class AdminWorkspaceController extends ControllerBase {
           if ($personal) {
             $workspace['canCreateFormSchema'] = isset($municipal_forms[(int) $group->id()]);
           }
+          $rail_modes[$group->id()] = EventRailMode::read($group);
+          $workspace['eventRailMode'] = $rail_modes[$group->id()];
+          $workspace['agentAvailable'] = $agent_available;
           $jurisdictions[] = $workspace;
         }
       }
@@ -102,6 +121,9 @@ final class AdminWorkspaceController extends ControllerBase {
           if ($personal) {
             $workspace['canCreateFormSchema'] = isset($options['jurisdictions'][(int) $jurisdiction->id()], $options['organisations'][(int) $group->id()]);
           }
+          $rail_modes[$jurisdiction->id()] ??= EventRailMode::read($jurisdiction);
+          $workspace['eventRailMode'] = $rail_modes[$jurisdiction->id()];
+          $workspace['agentAvailable'] = $agent_available;
           $organisations[] = $workspace;
         }
       }
@@ -129,13 +151,31 @@ final class AdminWorkspaceController extends ControllerBase {
   }
 
   /**
-   * Loads all jurisdiction and organisation group entities.
+   * Loads published groups in the requested scope when present.
    *
    * @return \Drupal\group\Entity\GroupInterface[]
    *   Groups keyed by entity id.
    */
-  private function loadWorkspaceGroups(): array {
+  private function loadWorkspaceGroups(?string $jurisdiction_scope): array {
     $storage = $this->manager->getStorage('group');
+    if ($jurisdiction_scope !== NULL) {
+      $jurisdictions = $storage->loadByProperties([
+        'type' => 'jur',
+        'status' => 1,
+        'field_slug' => $jurisdiction_scope,
+      ]);
+      $jurisdiction = count($jurisdictions) === 1 ? reset($jurisdictions) : NULL;
+      if (!$jurisdiction instanceof GroupInterface) {
+        return [];
+      }
+      $organisations = $storage->loadByProperties([
+        'type' => 'org',
+        'status' => 1,
+        'field_jurisdiction' => $jurisdiction->id(),
+      ]);
+      return array_filter($jurisdictions + $organisations, static fn ($group): bool => $group instanceof GroupInterface);
+    }
+
     $ids = $storage->getQuery()
       ->accessCheck(FALSE)
       ->condition('type', ['jur', 'org'], 'IN')
@@ -258,7 +298,7 @@ final class AdminWorkspaceController extends ControllerBase {
       'label' => $label,
       'slug' => $slug,
       'key' => $slug,
-      'path' => '/' . $slug,
+      'path' => $this->frontendLinks->workspacePath($slug),
       'jurisdictionId' => $group->uuid(),
       'jurisdictionInternalId' => (int) $group->id(),
       'jurisdictionSlug' => $slug,
@@ -310,7 +350,7 @@ final class AdminWorkspaceController extends ControllerBase {
       'label' => $label,
       'slug' => $slug,
       'key' => $key,
-      'path' => '/' . $key,
+      'path' => $this->frontendLinks->workspacePath($jurisdiction_slug, $slug),
       'jurisdictionId' => $jurisdiction->uuid(),
       'jurisdictionInternalId' => (int) $jurisdiction->id(),
       'jurisdictionSlug' => $jurisdiction_slug,

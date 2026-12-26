@@ -14,14 +14,32 @@ use Drupal\Core\Lock\LockBackendInterface;
 use Drupal\Core\Logger\LoggerChannelFactoryInterface;
 use Drupal\Core\Site\Settings;
 use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\CoversMethod;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
 use Psr\Log\LoggerInterface;
 
 /**
  * Tests the ApplicantManager validation logic.
- *
- * @coversDefaultClass \Drupal\beantragt_applicant\Service\ApplicantManager
- * @group beantragt_applicant
  */
+#[Group('beantragt_applicant')]
+#[CoversMethod(ApplicantManager::class, 'validateCrmValue')]
+#[CoversMethod(ApplicantManager::class, 'getCrmFieldMap')]
+#[CoversMethod(ApplicantManager::class, 'normalizeCrmDataKeys')]
+#[CoversMethod(ApplicantManager::class, 'doFindOrCreate')]
+#[CoversMethod(ApplicantManager::class, 'updateProfileFromCrmData')]
+#[CoversMethod(ApplicantManager::class, 'writeAtomicCrmGroups')]
+#[CoversMethod(ApplicantManager::class, 'completeAtomicCrmGroup')]
+#[CoversMethod(ApplicantManager::class, 'applyScopeToQuery')]
+#[CoversMethod(ApplicantManager::class, 'applyScopeToProfile')]
+#[CoversMethod(ApplicantManager::class, 'consentWithdrawnAfter')]
+#[CoversMethod(ApplicantManager::class, 'applyLoginConfirmation')]
+#[CoversMethod(ApplicantManager::class, 'loginConfirmedKeys')]
+#[CoversMethod(ApplicantManager::class, 'withdrawConsent')]
+#[CoversMethod(ApplicantManager::class, 'pruneLoginConfirmation')]
+#[CoversMethod(ApplicantManager::class, 'loginValueHash')]
+#[CoversMethod(ApplicantManager::class, 'claimUnclaimedByVerifiedEmail')]
+#[CoversMethod(ApplicantManager::class, 'selectProfileForScope')]
 class ApplicantManagerTest extends UnitTestCase {
 
   /**
@@ -54,10 +72,8 @@ class ApplicantManagerTest extends UnitTestCase {
 
   /**
    * Tests valid email addresses pass validation.
-   *
-   * @covers ::validateCrmValue
-   * @dataProvider validEmailProvider
    */
+  #[DataProvider('validEmailProvider')]
   public function testValidEmail(string $email): void {
     $this->assertTrue($this->manager->testValidateCrmValue('person.email', $email));
   }
@@ -79,10 +95,8 @@ class ApplicantManagerTest extends UnitTestCase {
 
   /**
    * Tests invalid email addresses are rejected.
-   *
-   * @covers ::validateCrmValue
-   * @dataProvider invalidEmailProvider
    */
+  #[DataProvider('invalidEmailProvider')]
   public function testInvalidEmail(string $email): void {
     $this->assertFalse($this->manager->testValidateCrmValue('person.email', $email));
   }
@@ -105,10 +119,8 @@ class ApplicantManagerTest extends UnitTestCase {
 
   /**
    * Tests valid IBAN formats pass validation.
-   *
-   * @covers ::validateCrmValue
-   * @dataProvider validIbanProvider
    */
+  #[DataProvider('validIbanProvider')]
   public function testValidIban(string $iban): void {
     $this->assertTrue($this->manager->testValidateCrmValue('person.iban', $iban));
   }
@@ -131,10 +143,8 @@ class ApplicantManagerTest extends UnitTestCase {
 
   /**
    * Tests invalid IBAN formats are rejected.
-   *
-   * @covers ::validateCrmValue
-   * @dataProvider invalidIbanProvider
    */
+  #[DataProvider('invalidIbanProvider')]
   public function testInvalidIban(string $iban): void {
     $this->assertFalse($this->manager->testValidateCrmValue('person.iban', $iban));
   }
@@ -157,10 +167,8 @@ class ApplicantManagerTest extends UnitTestCase {
 
   /**
    * Tests valid German tax ID formats.
-   *
-   * @covers ::validateCrmValue
-   * @dataProvider validTaxIdProvider
    */
+  #[DataProvider('validTaxIdProvider')]
   public function testValidTaxId(string $tax_id): void {
     $this->assertTrue($this->manager->testValidateCrmValue('person.tax_id', $tax_id));
   }
@@ -184,10 +192,8 @@ class ApplicantManagerTest extends UnitTestCase {
 
   /**
    * Tests invalid German tax ID formats.
-   *
-   * @covers ::validateCrmValue
-   * @dataProvider invalidTaxIdProvider
    */
+  #[DataProvider('invalidTaxIdProvider')]
   public function testInvalidTaxId(string $tax_id): void {
     $this->assertFalse($this->manager->testValidateCrmValue('person.tax_id', $tax_id));
   }
@@ -209,8 +215,6 @@ class ApplicantManagerTest extends UnitTestCase {
 
   /**
    * Tests that unknown CRM keys always pass validation.
-   *
-   * @covers ::validateCrmValue
    */
   public function testUnknownKeyAlwaysValid(): void {
     $this->assertTrue($this->manager->testValidateCrmValue('person.full_name', 'Any Value'));
@@ -220,8 +224,6 @@ class ApplicantManagerTest extends UnitTestCase {
 
   /**
    * Tests getCrmFieldMap() returns the expected mapping.
-   *
-   * @covers ::getCrmFieldMap
    */
   public function testGetCrmFieldMap(): void {
     $map = $this->manager->getCrmFieldMap();
@@ -247,8 +249,6 @@ class ApplicantManagerTest extends UnitTestCase {
 
   /**
    * Tests legacy address keys are normalized without overriding canonical keys.
-   *
-   * @covers ::normalizeCrmDataKeys
    */
   public function testNormalizeLegacyAddressKeys(): void {
     $crm_data = $this->manager->testNormalizeCrmDataKeys([
@@ -267,9 +267,6 @@ class ApplicantManagerTest extends UnitTestCase {
 
   /**
    * Tests unverified email matches do not overwrite protected financial data.
-   *
-   * @covers ::doFindOrCreate
-   * @covers ::updateProfileFromCrmData
    */
   public function testUnclaimedEmailMatchDoesNotOverwriteProtectedCrmFieldsOrClaimOwner(): void {
     $profile = $this->createApplicantProfile(0, [
@@ -309,9 +306,6 @@ class ApplicantManagerTest extends UnitTestCase {
 
   /**
    * Tests unverified email matches may still fill missing protected fields.
-   *
-   * @covers ::doFindOrCreate
-   * @covers ::updateProfileFromCrmData
    */
   public function testUnclaimedEmailMatchMayFillEmptyProtectedCrmFields(): void {
     $profile = $this->createApplicantProfile(0, [
@@ -341,9 +335,6 @@ class ApplicantManagerTest extends UnitTestCase {
 
   /**
    * Tests verified email matches may claim and update unclaimed profiles.
-   *
-   * @covers ::doFindOrCreate
-   * @covers ::updateProfileFromCrmData
    */
   public function testVerifiedEmailMatchMayClaimAndOverwriteProtectedCrmFields(): void {
     $profile = $this->createApplicantProfile(0, [
@@ -469,9 +460,6 @@ class ApplicantManagerTest extends UnitTestCase {
    * Regression from the UX smoke: a profile "Marktplatz 1, 12345 Musterstadt"
    * and an application "Bauweg 12, 54321 Musterstadt" must never end up as
    * "Marktplatz 1, 54321 Musterstadt".
-   *
-   * @covers ::updateProfileFromCrmData
-   * @covers ::writeAtomicCrmGroups
    */
   public function testAddressGroupIsReplacedAsUnit(): void {
     $stored = [
@@ -553,8 +541,6 @@ class ApplicantManagerTest extends UnitTestCase {
 
   /**
    * Tests data without any address key leaves the stored address untouched.
-   *
-   * @covers ::writeAtomicCrmGroups
    */
   public function testAddressGroupIsKeptWhenIncomingDataHasNoAddress(): void {
     $set = $this->syncIntoOwnedProfile([
@@ -584,10 +570,6 @@ class ApplicantManagerTest extends UnitTestCase {
 
   /**
    * Tests a new name replaces the stored name as one unit.
-   *
-   * @covers ::updateProfileFromCrmData
-   * @covers ::writeAtomicCrmGroups
-   * @covers ::completeAtomicCrmGroup
    */
   public function testNameGroupIsReplacedAsUnit(): void {
     $stored = [
@@ -639,8 +621,6 @@ class ApplicantManagerTest extends UnitTestCase {
    * A form that asks only for the postal code (resident parking, a
    * jurisdiction check) must not clear street and town when the citizen
    * enters the stored postal code again.
-   *
-   * @covers ::writeAtomicCrmGroups
    */
   public function testUnchangedPartialGroupKeepsStoredUnit(): void {
     $stored = [
@@ -680,8 +660,6 @@ class ApplicantManagerTest extends UnitTestCase {
 
   /**
    * Tests a non-string group member keeps the whole stored unit.
-   *
-   * @covers ::writeAtomicCrmGroups
    */
   public function testNonStringGroupMemberKeepsStoredUnit(): void {
     $set = $this->syncIntoOwnedProfile([
@@ -710,8 +688,6 @@ class ApplicantManagerTest extends UnitTestCase {
 
   /**
    * Tests an invalid group member keeps the whole stored unit.
-   *
-   * @covers ::writeAtomicCrmGroups
    */
   public function testInvalidGroupMemberKeepsStoredUnit(): void {
     $loggerFactory = $this->createMock(LoggerChannelFactoryInterface::class);
@@ -750,8 +726,6 @@ class ApplicantManagerTest extends UnitTestCase {
 
   /**
    * Tests the group rules leave the claimed-profile skip in place.
-   *
-   * @covers ::doFindOrCreate
    */
   public function testClaimedProfileOfAnotherOwnerKeepsAddressUnit(): void {
     $profile = $this->createApplicantProfile(77, [
@@ -812,8 +786,6 @@ class ApplicantManagerTest extends UnitTestCase {
 
   /**
    * Tests first-time unverified foreign emails do not create owned profiles.
-   *
-   * @covers ::doFindOrCreate
    */
   public function testUnverifiedEmailCreateDoesNotClaimOwnerOrSessionToken(): void {
     $profile = $this->createApplicantProfile(0, [
@@ -841,10 +813,6 @@ class ApplicantManagerTest extends UnitTestCase {
 
   /**
    * Tests scoped applicant creation keeps same-email profiles tenant-local.
-   *
-   * @covers ::doFindOrCreate
-   * @covers ::applyScopeToQuery
-   * @covers ::applyScopeToProfile
    */
   public function testScopedCreateConstrainsLookupAndSetsScopeFields(): void {
     $profile = $this->createApplicantProfile(0, [
@@ -897,9 +865,6 @@ class ApplicantManagerTest extends UnitTestCase {
    *
    * Scenario: an application submitted with consent at 1500, the citizen
    * withdrew at 2000 under "Meine Daten", the application is confirmed later.
-   *
-   * @covers ::doFindOrCreate
-   * @covers ::consentWithdrawnAfter
    */
   public function testConsentBeforeWithdrawalDoesNotRefillProfile(): void {
     foreach ([1500, 2000] as $consent_time) {
@@ -916,8 +881,6 @@ class ApplicantManagerTest extends UnitTestCase {
    *
    * The withdrawal time must survive, otherwise an older consent confirmed
    * even later would pass.
-   *
-   * @covers ::doFindOrCreate
    */
   public function testConsentAfterWithdrawalSyncsAndKeepsWithdrawalTime(): void {
     $setCalls = $this->syncWithConsent(['field_consent_revoked_time' => 2000], 2001);
@@ -929,8 +892,6 @@ class ApplicantManagerTest extends UnitTestCase {
 
   /**
    * A withdrawn bank consent strips only the bank details.
-   *
-   * @covers ::doFindOrCreate
    */
   public function testWithdrawnBankConsentStripsOnlyBankDetails(): void {
     $setCalls = $this->syncWithConsent(['field_bank_consent_revoked_time' => 2000], 1500);
@@ -943,8 +904,6 @@ class ApplicantManagerTest extends UnitTestCase {
 
   /**
    * A login (no consent) is not blocked by a consent withdrawal.
-   *
-   * @covers ::doFindOrCreate
    */
   public function testLoginSyncIgnoresConsentWithdrawal(): void {
     $profile = $this->createApplicantProfile(123, ['field_consent_revoked_time' => 2000]);
@@ -962,8 +921,6 @@ class ApplicantManagerTest extends UnitTestCase {
 
   /**
    * A login records the confirmed identity values with their hashes.
-   *
-   * @covers ::applyLoginConfirmation
    */
   public function testLoginConfirmationRecordsHashedIdentityValues(): void {
     $stored = [
@@ -997,8 +954,6 @@ class ApplicantManagerTest extends UnitTestCase {
 
   /**
    * A consent sync never marks values as confirmed by a login.
-   *
-   * @covers ::applyLoginConfirmation
    */
   public function testConsentSyncSetsNoLoginConfirmation(): void {
     $setCalls = $this->syncWithConsent([], 1500);
@@ -1008,8 +963,6 @@ class ApplicantManagerTest extends UnitTestCase {
 
   /**
    * Only values that still equal the login value count as confirmed.
-   *
-   * @covers ::loginConfirmedKeys
    */
   public function testLoginConfirmedKeysDropValuesChangedLater(): void {
     $profile = $this->createApplicantProfile(123, [
@@ -1026,8 +979,6 @@ class ApplicantManagerTest extends UnitTestCase {
 
   /**
    * Contact withdrawal clears consented data, keeps email, bank and login data.
-   *
-   * @covers ::withdrawConsent
    */
   public function testContactWithdrawalClearsConsentedDataOnly(): void {
     $profile = $this->createApplicantProfile(123, [
@@ -1102,8 +1053,6 @@ class ApplicantManagerTest extends UnitTestCase {
 
   /**
    * Bank withdrawal clears only IBAN, account holder and bank provenance.
-   *
-   * @covers ::withdrawConsent
    */
   public function testBankWithdrawalClearsOnlyBankDetails(): void {
     $profile = $this->createApplicantProfile(123, [
@@ -1137,9 +1086,6 @@ class ApplicantManagerTest extends UnitTestCase {
    *
    * Mutation probe: without pruning, the hash of the replaced name stays
    * as a reversible trace of a value that was cleared.
-   *
-   * @covers ::withdrawConsent
-   * @covers ::pruneLoginConfirmation
    */
   public function testWithdrawalPrunesStaleLoginHashes(): void {
     $profile = $this->createApplicantProfile(123, [
@@ -1171,8 +1117,6 @@ class ApplicantManagerTest extends UnitTestCase {
 
   /**
    * Without any confirmed value the whole login confirmation goes.
-   *
-   * @covers ::pruneLoginConfirmation
    */
   public function testWithdrawalWithoutConfirmedValuesClearsLoginConfirmation(): void {
     $profile = $this->createApplicantProfile(123, [
@@ -1199,8 +1143,6 @@ class ApplicantManagerTest extends UnitTestCase {
 
   /**
    * Login hashes are keyed with the site salt, not a plain SHA-256.
-   *
-   * @covers ::loginValueHash
    */
   public function testLoginValueHashIsKeyedWithTheSiteSalt(): void {
     $hash = TestableApplicantManager::hashLoginValue('1978-09-03');
@@ -1213,8 +1155,6 @@ class ApplicantManagerTest extends UnitTestCase {
 
   /**
    * Unknown consent kinds are rejected before anything changes.
-   *
-   * @covers ::withdrawConsent
    */
   public function testWithdrawRejectsUnknownKind(): void {
     $profile = $this->createApplicantProfile(123, ['field_email' => 'victim@example.org']);
@@ -1255,8 +1195,6 @@ class ApplicantManagerTest extends UnitTestCase {
 
   /**
    * A verified email takes over only unclaimed profiles with that address.
-   *
-   * @covers ::claimUnclaimedByVerifiedEmail
    */
   public function testClaimTakesOverOnlyUnclaimedProfilesWithTheExactEmail(): void {
     $unclaimed = $this->createApplicantProfile(0, ['field_email' => 'Citizen@Example.org ']);
@@ -1292,8 +1230,6 @@ class ApplicantManagerTest extends UnitTestCase {
 
   /**
    * Invalid accounts or addresses never reach the profile storage.
-   *
-   * @covers ::claimUnclaimedByVerifiedEmail
    */
   public function testClaimIgnoresMissingAccountOrInvalidEmail(): void {
     $storage = $this->createMock(EntityStorageInterface::class);
@@ -1389,8 +1325,6 @@ class ApplicantManagerTest extends UnitTestCase {
 
   /**
    * Tests the match-only lookup of a sign-in never creates a profile.
-   *
-   * @covers ::doFindOrCreate
    */
   public function testMatchOnlyLookupCreatesNoProfile(): void {
     $query = $this->createMock(QueryInterface::class);
@@ -1413,8 +1347,6 @@ class ApplicantManagerTest extends UnitTestCase {
 
   /**
    * Tests profile selection follows the scope precedence of the sync.
-   *
-   * @covers ::selectProfileForScope
    */
   public function testSelectProfileForScopeUsesSyncPrecedence(): void {
     $other_org = $this->createScopedProfile(['field_jurisdiction' => 5, 'field_organisation' => 8]);

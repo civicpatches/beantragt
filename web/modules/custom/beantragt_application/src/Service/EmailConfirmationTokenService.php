@@ -153,7 +153,10 @@ class EmailConfirmationTokenService {
     }
 
     $issued = $this->issueToken();
-    if ($this->replaceTokenHash((int) $application->id(), $issued['hash'], $issued['expires']) !== 1) {
+    $deadline = $application->getCreatedTime() + $this->purgeHours() * 3600;
+    $expires = min($issued['expires'], $deadline);
+    if ($expires <= $this->time->getRequestTime()
+      || $this->replaceTokenHash((int) $application->id(), $issued['hash'], $expires) !== 1) {
       return;
     }
 

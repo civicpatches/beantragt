@@ -8,15 +8,15 @@ use Drupal\beantragt_sso\Service\SsoRelayStateValidator;
 use Drupal\Core\Config\Config;
 use Drupal\Core\Config\ConfigFactoryInterface;
 use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\Group;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\RequestStack;
 
 /**
  * Tests RelayState sanitizing.
- *
- * @group beantragt_sso
  */
+#[Group('beantragt_sso')]
 final class SsoRelayStateValidatorTest extends UnitTestCase {
 
   /**

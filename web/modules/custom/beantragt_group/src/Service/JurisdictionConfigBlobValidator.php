@@ -23,7 +23,16 @@ final class JurisdictionConfigBlobValidator {
    */
   private const SECTION_KEYS = [
     'general' => ['contactEmail', 'website', 'phone'],
-    'theme' => ['primary', 'secondary', 'neutral', 'logoDataUrl', 'logoDarkDataUrl', 'logoAlt'],
+    'theme' => [
+      'primary',
+      'secondary',
+      'neutral',
+      'logoDataUrl',
+      'logoDarkDataUrl',
+      'logoAlt',
+      'faviconDataUrl',
+      'fonts',
+    ],
     'languages' => ['default', 'available'],
     'retention' => ['dataRetentionDays'],
     'resubmission' => ['reminderDays', 'reminderScope'],
@@ -195,6 +204,18 @@ final class JurisdictionConfigBlobValidator {
       $error = $this->valueValidator->validateLogoDataUrl($section['logoDarkDataUrl'], 'logoDarkDataUrl');
       if ($error !== NULL) {
         $errors[] = 'theme.logoDarkDataUrl: ' . $error;
+      }
+    }
+    if (array_key_exists('faviconDataUrl', $section)) {
+      $error = $this->valueValidator->validateFaviconDataUrl($section['faviconDataUrl']);
+      if ($error !== NULL) {
+        $errors[] = 'theme.faviconDataUrl: ' . $error;
+      }
+    }
+    if (array_key_exists('fonts', $section)) {
+      $error = BrandingFontValidator::assignmentError($section['fonts']);
+      if ($error !== NULL) {
+        $errors[] = 'theme.fonts: ' . BrandingFontValidator::errorKey($error);
       }
     }
     if (array_key_exists('logoAlt', $section)) {

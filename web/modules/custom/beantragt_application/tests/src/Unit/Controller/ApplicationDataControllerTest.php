@@ -1396,7 +1396,7 @@ final class ApplicationDataControllerTest extends UnitTestCase {
   /**
    * Normalized schema format rules are enforced by the Drupal endpoint.
    */
-  public function testUpdateRejectsInvalidInferredUrlFormat(): void {
+  public function testUpdateRejectsInvalidExplicitUrlFormat(): void {
     $account = $this->createDataCorrectionAccount();
 
     $application = $this->createMock(ApplicationInterface::class);
@@ -1416,7 +1416,8 @@ final class ApplicationDataControllerTest extends UnitTestCase {
                         'fields' => [
                           [
                             'id' => 'homepage',
-                            'type' => 'url',
+                            'type' => 'text',
+                            'format' => 'url',
                             'label' => 'Homepage',
                           ],
                         ],
@@ -1475,7 +1476,7 @@ final class ApplicationDataControllerTest extends UnitTestCase {
               )
           );
     $application->method('getData')
-      ->willReturn('{"code":"ABC"}');
+      ->willReturn('{"code":"ABC-old"}');
     $application->expects($this->never())->method('set');
     $application->expects($this->never())->method('save');
 

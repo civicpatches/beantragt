@@ -12,12 +12,14 @@ use Drupal\Tests\group\Traits\GroupTestTrait;
 use Drupal\user\Entity\Role;
 use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Tests workflow-status tenant access through the JSON:API resource.
  */
 #[Group('beantragt_group')]
 #[Group('beantragt_workflow_status')]
+#[RunTestsInSeparateProcesses]
 final class WorkflowStatusJsonApiCrossJurisdictionAccessTest extends BrowserTestBase {
 
   use GroupTestTrait;

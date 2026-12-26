@@ -114,7 +114,7 @@ services:
 
   beantragt_delivery.external_response_service:
     class: Drupal\beantragt_delivery\Service\ExternalResponseService
-    arguments: ['@beantragt_delivery.external_response_repository', '@entity_type.manager', '@file_system', '@?beantragt_private_files.store', '@beantragt_application.attachment_scanner', '@beantragt_application.dependent_mutation_lock', '@uuid', '@datetime.time', '@beantragt_notification.mailer', '@?beantragt_workflow.semantic_status_changer', '@?beantragt_application.data_protection', '@?beantragt_delivery.timeline_labels', '@?beantragt_delivery.postbox_transport', '@beantragt_application.confirmed_mailbox']
+    arguments: ['@beantragt_delivery.external_response_repository', '@entity_type.manager', '@?beantragt_private_files.deferred_file_delete', '@?beantragt_private_files.store', '@beantragt_application.attachment_scanner', '@beantragt_application.dependent_mutation_lock', '@uuid', '@datetime.time', '@beantragt_notification.mailer', '@?beantragt_workflow.semantic_status_changer', '@?beantragt_application.data_protection', '@?beantragt_delivery.timeline_labels', '@?beantragt_delivery.postbox_transport', '@beantragt_application.confirmed_mailbox']
 
   beantragt_delivery.postbox_transport:
     class: Drupal\beantragt_delivery\Service\Postbox\NullPostboxTransport

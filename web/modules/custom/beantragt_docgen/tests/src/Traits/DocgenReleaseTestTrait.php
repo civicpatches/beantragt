@@ -95,7 +95,6 @@ trait DocgenReleaseTestTrait {
       $options['client'] ?? $this->createMock(DocgenClient::class),
       $scope,
       $manager,
-      $this->container->get('file_system'),
       $this->container->get('beantragt_private_files.store'),
       $this->container->get('uuid'),
       $this->container->get('datetime.time'),
@@ -107,6 +106,7 @@ trait DocgenReleaseTestTrait {
       $letterhead,
       $options['appendix'] ?? NULL,
       new StaffRevisionSignIn($this->container->get('request_stack'), $this->container->get('current_user'), $this->container->get('session_configuration')),
+      $this->container->get('beantragt_private_files.deferred_file_delete'),
     ];
     if (!isset($options['templates'])) {
       return new DocumentService(...$arguments);

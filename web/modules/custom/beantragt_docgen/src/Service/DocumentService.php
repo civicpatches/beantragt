@@ -17,6 +17,7 @@ use Drupal\beantragt_docgen\DocgenCaseExtensionInterface;
 use Drupal\beantragt_docgen\DocgenRequestDraftGuardInterface;
 use Drupal\beantragt_docgen\Entity\DocgenTemplateInterface;
 use Drupal\beantragt_docgen\Exception\DocgenApiException;
+use Drupal\beantragt_private_files\DeferredFileDelete;
 use Drupal\beantragt_private_files\PrivateFileException;
 use Drupal\beantragt_private_files\PrivateFileStore;
 use Drupal\Component\Datetime\TimeInterface;
@@ -24,7 +25,6 @@ use Drupal\Component\Uuid\UuidInterface;
 use Drupal\Core\Entity\ContentEntityInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\File\FileExists;
-use Drupal\Core\File\FileSystemInterface;
 use Drupal\Core\Lock\LockBackendInterface;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\file\FileInterface;
@@ -81,7 +81,6 @@ class DocumentService {
     private readonly DocgenClient $client,
     private readonly DocgenScopeAccess $scopeAccess,
     private readonly EntityTypeManagerInterface $entityTypeManager,
-    private readonly FileSystemInterface $fileSystem,
     private readonly ?PrivateFileStore $privateFiles,
     private readonly UuidInterface $uuid,
     private readonly TimeInterface $time,
@@ -93,6 +92,7 @@ class DocumentService {
     private readonly ?LetterheadService $letterhead = NULL,
     private readonly ?DocgenAppendixInterface $appendix = NULL,
     private readonly ?StaffRevisionSignIn $staffSignIn = NULL,
+    private readonly ?DeferredFileDelete $deferredDelete = NULL,
   ) {}
 
   /**
@@ -1077,9 +1077,6 @@ class DocumentService {
     $this->withLock($uuid, function () use ($application, $uuid): void {
       $row = $this->requireDraft($application, $uuid);
       $this->repository->delete($uuid);
-      $this->deleteFile($row['docx_file_id']);
-      $this->deleteFile($row['pdf_file_id']);
-      $this->deleteFile($row['cover_pdf_file_id'] ?? NULL);
       if ($row['purpose'] === 'request_info') {
         try {
           // The draft identifier and the draft request record go with it;
@@ -1091,9 +1088,10 @@ class DocumentService {
         }
       }
       $directory = self::DIRECTORY . '/' . $application->uuid() . '/' . $uuid;
-      if (is_dir((string) $this->fileSystem->realpath($directory))) {
-        $this->fileSystem->deleteRecursive($directory);
-      }
+      $this->deleteAfterCommit(
+        [$row['docx_file_id'], $row['pdf_file_id'], $row['cover_pdf_file_id'] ?? NULL],
+        $directory,
+      );
     });
   }
 
@@ -1119,13 +1117,7 @@ class DocumentService {
       $ids = array_merge($ids, array_map('intval', $storage->getQuery()->accessCheck(FALSE)
         ->condition('uri', $directory . '/', 'STARTS_WITH')->execute()));
     }
-    foreach (array_unique($ids) as $id) {
-      $storage->load($id)?->delete();
-    }
-    $path = $application_uuid === '' ? FALSE : $this->fileSystem->realpath($directory);
-    if (is_string($path) && is_dir($path)) {
-      $this->fileSystem->deleteRecursive($directory);
-    }
+    $this->deleteAfterCommit($ids, $application_uuid === '' ? NULL : $directory);
   }
 
   /**
@@ -1529,28 +1521,13 @@ class DocumentService {
   }
 
   /**
-   * Removes replaced references' former files only after durable commit.
+   * Removes replaced references' former files only after root commit.
    */
-  private function deleteAfterCommit(array $file_ids): void {
-    $this->repository->afterCommit(function () use ($file_ids): void {
-      foreach ($file_ids as $file_id) {
-        try {
-          $this->deleteFile($file_id);
-        }
-        catch (\Throwable) {
-          $this->logger->error('Could not remove obsolete case document file @id.', ['@id' => (int) $file_id]);
-        }
-      }
-    });
-  }
-
-  /**
-   * Deletes a file entity when it exists.
-   */
-  private function deleteFile(mixed $file_id): void {
-    if (!empty($file_id)) {
-      $this->entityTypeManager->getStorage('file')->load((int) $file_id)?->delete();
+  private function deleteAfterCommit(array $file_ids, ?string $empty_directory = NULL): void {
+    if (!$this->deferredDelete instanceof DeferredFileDelete) {
+      throw new \LogicException('DeferredFileDelete service is unavailable.');
     }
+    $this->deferredDelete->schedule($file_ids, $empty_directory);
   }
 
   /**

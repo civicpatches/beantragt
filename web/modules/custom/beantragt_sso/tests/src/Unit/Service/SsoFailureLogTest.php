@@ -7,13 +7,13 @@ namespace Drupal\Tests\beantragt_sso\Unit\Service;
 use Drupal\beantragt_sso\Service\SsoFailureLog;
 use Drupal\beantragt_sso\Exception\SsoAuthenticationException;
 use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\Group;
 use Psr\Log\LoggerInterface;
 
 /**
  * Tests bounded SSO failure logging.
- *
- * @group beantragt_sso
  */
+#[Group('beantragt_sso')]
 final class SsoFailureLogTest extends UnitTestCase {
 
   /**

@@ -13,13 +13,14 @@ use Drupal\Core\Entity\EntityInterface;
 use Drupal\Core\Entity\EntityTypeInterface;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\Group;
 
 /**
  * Tests applicant entity access decisions.
- *
- * @coversDefaultClass \Drupal\beantragt_applicant\ApplicantAccessControlHandler
- * @group beantragt_applicant
  */
+#[Group('beantragt_applicant')]
+#[CoversClass(ApplicantAccessControlHandler::class)]
 final class ApplicantAccessControlHandlerTest extends UnitTestCase {
 
   /**

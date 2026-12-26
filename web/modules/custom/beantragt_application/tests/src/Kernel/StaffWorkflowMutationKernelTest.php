@@ -22,6 +22,7 @@ use Drupal\Core\Lock\LockBackendInterface;
 use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -30,6 +31,7 @@ use Symfony\Component\HttpFoundation\Response;
  * Exercises status and deadline writes through the staff v1 HTTP routes.
  */
 #[Group('beantragt_application')]
+#[RunTestsInSeparateProcesses]
 final class StaffWorkflowMutationKernelTest extends StaffApiKernelTestBase {
 
   /**

@@ -11,12 +11,12 @@ use Drupal\Core\Config\ConfigFactoryInterface;
 use Drupal\Core\Config\ImmutableConfig;
 use Drupal\Core\State\StateInterface;
 use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\Group;
 
 /**
  * Tests the local signed-webhook receiver.
- *
- * @group beantragt_delivery
  */
+#[Group('beantragt_delivery')]
 final class LocalWebhookReceiverTest extends UnitTestCase {
 
   /**

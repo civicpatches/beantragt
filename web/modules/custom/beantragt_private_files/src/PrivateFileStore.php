@@ -8,7 +8,9 @@ use Defuse\Crypto\Core;
 use Defuse\Crypto\Crypto;
 use Defuse\Crypto\Encoding;
 use Defuse\Crypto\Exception\CryptoException;
+use Defuse\Crypto\File;
 use Defuse\Crypto\Key;
+use Defuse\Crypto\KeyOrPassword;
 use Drupal\beantragt_schema\Security\MasterKey;
 use Drupal\Core\Database\Connection;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
@@ -101,6 +103,106 @@ class PrivateFileStore {
    */
   public function writeUnmanaged(string $plaintext, string $uri): Publication {
     return $this->publish($plaintext, $uri, FileExists::Error);
+  }
+
+  /**
+   * Publishes a new unmanaged file by streaming from a local path.
+   *
+   * Avoids loading large plaintext files (e.g. 60 MiB case archives) into PHP
+   * memory by encrypting and authenticating in bounded 1 MiB chunks.
+   */
+  public function writeUnmanagedFromPath(string $sourcePath, string $uri, ?string $expectedSha256 = NULL): Publication {
+    if (!Paths::protected($uri)) {
+      throw new PrivateFileException('The target is outside encrypted private storage.');
+    }
+    $key = $this->key();
+    $limit = Paths::limit($uri);
+    $source = $this->openRead($sourcePath);
+    try {
+      $stat = fstat($source);
+      if ($stat === FALSE) {
+        throw new PrivateFileException('Private source stat failed.');
+      }
+      $plaintextSize = (int) $stat['size'];
+      if ($plaintextSize > $limit) {
+        throw new PrivateFileTooLargeException('Private payload exceeds its storage class limit.');
+      }
+      $hash = hash_init('sha256');
+      $counted = 0;
+      while (!feof($source)) {
+        $chunk = $this->readChunk($source, 65536);
+        if ($chunk === FALSE || ($chunk === '' && !feof($source))) {
+          throw new PrivateFileException('Private source read made no progress.');
+        }
+        $counted += strlen($chunk);
+        if ($counted > $limit || $counted > $plaintextSize) {
+          throw new PrivateFileTooLargeException('Private payload exceeds its storage class limit.');
+        }
+        if ($chunk !== '') {
+          hash_update($hash, $chunk);
+        }
+      }
+      if ($counted !== $plaintextSize) {
+        throw new PrivateFileException('Private source size changed during read.');
+      }
+      $sourceSha256 = hash_final($hash);
+      if ($expectedSha256 !== NULL && !hash_equals($expectedSha256, $sourceSha256)) {
+        throw new PrivateFileDigestMismatchException('Private source failed its recorded digest check.');
+      }
+      if (!rewind($source)) {
+        throw new PrivateFileException('Could not rewind private source stream.');
+      }
+      $base = Paths::payload($uri, TRUE);
+      $stage = $this->stageFromStream($source, $plaintextSize, $sourceSha256, $base, $uri, $key);
+    }
+    finally {
+      fclose($source);
+    }
+
+    $release = NULL;
+    try {
+      $path = Paths::payload($uri);
+      $release = $this->claim($path);
+      $existing = Paths::statFile($path, TRUE);
+      $journal = new PublicationJournal($this->lockPath($path) . '.pending');
+      $pending = $journal->load();
+      if ($pending !== NULL || $this->state->get($this->reconciliationKey($uri))) {
+        throw new PrivateFileException('The private destination requires reconciliation before retry.');
+      }
+      if ($existing !== NULL) {
+        throw new PrivateFileException('The private destination already exists.');
+      }
+      $generation = Paths::statFile($stage);
+      $journal->save([
+        'owner' => NULL,
+        'dev' => $generation['dev'],
+        'ino' => $generation['ino'],
+        'stage' => basename($stage),
+      ]);
+      if (!$this->link($stage, $path)) {
+        $journal->clear();
+        if (Paths::statFile($path, TRUE) === NULL) {
+          throw new PrivateFileException('Atomic no-replace private publication failed.');
+        }
+        throw new PrivateFileException('The private destination already exists.');
+      }
+      $receipt = $this->receipt($uri, $path, $stage, $generation, FileExists::Error, $release, $journal);
+      $stage = NULL;
+      $release = NULL;
+      return $receipt;
+    }
+    finally {
+      try {
+        if ($stage !== NULL) {
+          $this->removeStage($stage, $uri);
+        }
+      }
+      finally {
+        if ($release !== NULL) {
+          $release();
+        }
+      }
+    }
   }
 
   /**
@@ -675,6 +777,156 @@ class PrivateFileStore {
       throw new PrivateFileException('Private staging ownership no longer matches.');
     }
     $this->removeStage($stage, $uri);
+  }
+
+  /**
+   * Stages ciphertext by streaming a local source resource in bounded chunks.
+   *
+   * @param resource $source
+   *   Seekable, rewound plaintext source handle.
+   * @param int $plaintextSize
+   *   Verified exact byte length of the source stream.
+   * @param string $sourceSha256
+   *   Lowercase SHA-256 digest of the plaintext source stream.
+   * @param string $target
+   *   Resolved native destination path whose directory hosts the stage file.
+   * @param string $uri
+   *   Target private:// URI used for logging and stage cleanup.
+   * @param \Defuse\Crypto\Key $key
+   *   Derived encryption key for the current site.
+   */
+  private function stageFromStream($source, int $plaintextSize, string $sourceSha256, string $target, string $uri, Key $key): string {
+    $path = dirname($target) . '/.btf-stage-' . bin2hex(random_bytes(16));
+    $stream = $this->openExclusive($path);
+    try {
+      $this->writeAll($stream, self::HEADER);
+      try {
+        File::encryptResource($source, $stream, $key);
+      }
+      catch (CryptoException $e) {
+        throw new PrivateFileException('Private file encryption failed.', 0, $e);
+      }
+      if (!$this->flush($stream) || !$this->sync($stream)) {
+        throw new PrivateFileException('Could not synchronize staged private file.');
+      }
+      $closed = $this->close($stream);
+      $stream = NULL;
+      if (!$closed) {
+        throw new PrivateFileException('Could not close staged private file.');
+      }
+      $this->verifyStagedStream($path, $plaintextSize, $sourceSha256, $key);
+      return $path;
+    }
+    catch (\Throwable $e) {
+      if (is_resource($stream)) {
+        fclose($stream);
+      }
+      $this->removeStage($path, $uri);
+      throw $e;
+    }
+  }
+
+  /**
+   * Authenticates and verifies a staged ciphertext file in 1 MiB chunks.
+   */
+  private function verifyStagedStream(string $path, int $expectedPlaintextSize, string $expectedSha256, Key $key): void {
+    $stream = $this->openRead($path);
+    try {
+      $stat = fstat($stream);
+      if ($stat === FALSE || (int) $stat['size'] !== $expectedPlaintextSize + self::OVERHEAD) {
+        throw new PrivateFileException('Staged private file size mismatch.');
+      }
+      $header = $this->readUpTo($stream, strlen(self::HEADER));
+      if ($header !== self::HEADER) {
+        throw new PrivateFileException('Staged private file header mismatch.');
+      }
+      $version = $this->readUpTo($stream, Core::HEADER_VERSION_SIZE);
+      if ($version !== Core::CURRENT_VERSION) {
+        throw new PrivateFileException('Staged private file version mismatch.');
+      }
+      $salt = $this->readUpTo($stream, Core::SALT_BYTE_SIZE);
+      $iv = $this->readUpTo($stream, Core::BLOCK_BYTE_SIZE);
+      if (strlen($salt) !== Core::SALT_BYTE_SIZE || strlen($iv) !== Core::BLOCK_BYTE_SIZE) {
+        throw new PrivateFileException('Staged private file truncated header.');
+      }
+      try {
+        $keys = KeyOrPassword::createFromKey($key)->deriveKeys($salt);
+      }
+      catch (CryptoException $e) {
+        throw new PrivateFileException('Staged private file key derivation failed.', 0, $e);
+      }
+      $ekey = $keys->getEncryptionKey();
+      $akey = $keys->getAuthenticationKey();
+
+      if (fseek($stream, -Core::MAC_BYTE_SIZE, SEEK_END) !== 0) {
+        throw new PrivateFileException('Could not seek staged private file MAC.');
+      }
+      $storedMac = $this->readUpTo($stream, Core::MAC_BYTE_SIZE);
+      if (strlen($storedMac) !== Core::MAC_BYTE_SIZE) {
+        throw new PrivateFileException('Staged private file truncated MAC.');
+      }
+
+      $cipherOffset = strlen(self::HEADER) + Core::HEADER_VERSION_SIZE + Core::SALT_BYTE_SIZE + Core::BLOCK_BYTE_SIZE;
+      if (fseek($stream, $cipherOffset, SEEK_SET) !== 0) {
+        throw new PrivateFileException('Could not seek staged private file ciphertext.');
+      }
+
+      // Pass 1: authenticate complete ciphertext before decrypting any chunk.
+      $hmac = hash_init(Core::HASH_FUNCTION_NAME, HASH_HMAC, $akey);
+      hash_update($hmac, $version);
+      hash_update($hmac, $salt);
+      hash_update($hmac, $iv);
+      $remaining = $expectedPlaintextSize;
+      while ($remaining > 0) {
+        $want = min(Core::BUFFER_BYTE_SIZE, $remaining);
+        $chunk = $this->readUpTo($stream, $want);
+        if (strlen($chunk) !== $want) {
+          throw new PrivateFileException('Staged private file truncated ciphertext.');
+        }
+        hash_update($hmac, $chunk);
+        $remaining -= $want;
+      }
+      $computedMac = hash_final($hmac, TRUE);
+      if (!hash_equals($computedMac, $storedMac)) {
+        throw new PrivateFileException('Staged private file failed authentication.');
+      }
+
+      // Pass 2: decrypt authenticated ciphertext in chunks and verify SHA-256.
+      if (fseek($stream, $cipherOffset, SEEK_SET) !== 0) {
+        throw new PrivateFileException('Could not rewind staged private file ciphertext.');
+      }
+      $plainHash = hash_init('sha256');
+      $counter = $iv;
+      $inc = (int) (Core::BUFFER_BYTE_SIZE / Core::BLOCK_BYTE_SIZE);
+      $remaining = $expectedPlaintextSize;
+      while ($remaining > 0) {
+        $want = min(Core::BUFFER_BYTE_SIZE, $remaining);
+        $chunk = $this->readUpTo($stream, $want);
+        if (strlen($chunk) !== $want) {
+          throw new PrivateFileException('Staged private file truncated ciphertext.');
+        }
+        $plain = openssl_decrypt($chunk, Core::CIPHER_METHOD, $ekey, OPENSSL_RAW_DATA, $counter);
+        if (!is_string($plain) || strlen($plain) !== $want) {
+          throw new PrivateFileException('Staged private file decryption failed.');
+        }
+        hash_update($plainHash, $plain);
+        $remaining -= $want;
+        if ($remaining > 0) {
+          try {
+            $counter = Core::incrementCounter($counter, $inc);
+          }
+          catch (CryptoException $e) {
+            throw new PrivateFileException('Staged private file counter increment failed.', 0, $e);
+          }
+        }
+      }
+      if (!hash_equals($expectedSha256, hash_final($plainHash))) {
+        throw new PrivateFileException('Staged private file failed readback.');
+      }
+    }
+    finally {
+      fclose($stream);
+    }
   }
 
   /**

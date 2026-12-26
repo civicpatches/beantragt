@@ -13,9 +13,11 @@ use Drupal\beantragt_roles_api\BeantragtRoles;
 use Drupal\Core\Access\AccessResult;
 use Drupal\Core\Access\AccessResultInterface;
 use Drupal\Core\Controller\ControllerBase;
+use Drupal\group\Entity\GroupInterface;
 use Drupal\Core\Session\AccountInterface;
 use Symfony\Component\DependencyInjection\ContainerInterface;
 use Symfony\Component\HttpFoundation\JsonResponse;
+use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\ResponseHeaderBag;
 use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
@@ -65,8 +67,8 @@ final class ExternalResponseController extends ControllerBase {
   /**
    * Lists responses using the current session account.
    */
-  public function listResponses(ApplicationInterface $application): JsonResponse {
-    $this->assertView($application);
+  public function listResponses(ApplicationInterface $application, ?Request $request = NULL): JsonResponse {
+    $this->assertView($application, $request);
     $can_release = $this->releaseAccess($application, $this->account)->isAllowed();
     $meta = [
       'canRelease' => $can_release,
@@ -86,8 +88,8 @@ final class ExternalResponseController extends ControllerBase {
   /**
    * Makes a response available without changing its original release time.
    */
-  public function release(ApplicationInterface $application, string $response_id): JsonResponse {
-    $this->assertView($application);
+  public function release(ApplicationInterface $application, string $response_id, ?Request $request = NULL): JsonResponse {
+    $this->assertView($application, $request);
     if (!$this->releaseAccess($application, $this->account)->isAllowed()) {
       throw new AccessDeniedHttpException();
     }
@@ -117,8 +119,8 @@ final class ExternalResponseController extends ControllerBase {
   /**
    * Serves a verified private document as a protected attachment.
    */
-  public function download(ApplicationInterface $application, string $response_id, string $file_uuid): Response {
-    $this->assertView($application);
+  public function download(ApplicationInterface $application, string $response_id, string $file_uuid, ?Request $request = NULL): Response {
+    $this->assertView($application, $request);
     try {
       ['file' => $file, 'bytes' => $bytes] = $this->responses->downloadContents($application, $response_id, $file_uuid, $this->isStaff($application, $this->account), $this->account);
     }
@@ -142,8 +144,20 @@ final class ExternalResponseController extends ControllerBase {
   /**
    * Rejects accounts without application-scoped response access.
    */
-  private function assertView(ApplicationInterface $application): void {
+  private function assertView(ApplicationInterface $application, ?Request $request): void {
     if (!$this->access($application, $this->account)->isAllowed()) {
+      throw new NotFoundHttpException();
+    }
+
+    $query = $request?->query->all() ?? [];
+    if (!array_key_exists('jurisdiction', $query)) {
+      return;
+    }
+    $slug = $query['jurisdiction'];
+    $group = $application->hasField('field_jurisdiction') ? $application->get('field_jurisdiction')->entity : NULL;
+    if (!is_string($slug) || $slug === '' || $slug === 'tenant-reserved'
+      || !$group instanceof GroupInterface || $group->bundle() !== 'jur'
+      || !$group->hasField('field_slug') || $group->get('field_slug')->value !== $slug) {
       throw new NotFoundHttpException();
     }
   }

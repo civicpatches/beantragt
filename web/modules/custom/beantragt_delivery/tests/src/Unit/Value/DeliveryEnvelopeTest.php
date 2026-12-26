@@ -6,12 +6,12 @@ namespace Drupal\Tests\beantragt_delivery\Unit\Value;
 
 use Drupal\beantragt_delivery\Value\DeliveryEnvelope;
 use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\Group;
 
 /**
  * Tests delivery envelope guards.
- *
- * @group beantragt_delivery
  */
+#[Group('beantragt_delivery')]
 final class DeliveryEnvelopeTest extends UnitTestCase {
 
   /**

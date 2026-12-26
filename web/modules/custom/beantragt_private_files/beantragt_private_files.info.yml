@@ -1,7 +1,7 @@
 name: 'Beantragt Private Files'
 type: module
 description: 'Authenticated storage for private case payloads.'
-core_version_requirement: ^11
+core_version_requirement: '^11.2 || ^12'
 package: Beantragt
 # Set up strict mode before dependent modules create their entity tables.
 container_rebuild_required: true

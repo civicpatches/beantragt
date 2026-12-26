@@ -123,9 +123,11 @@ final class SsoIdentityLinker {
           $verified_mail->verify($user, $mapped['email'], 'sso:' . $provider_id);
         }
         $applicant = $this->ensureApplicant($user, $mapped, $provider_id, $provider);
+        // @todo https://www.drupal.org/node/3379194 Use LoginFinalizer from Drupal 11.5.
         user_login_finalize($user);
       }
       catch (\Throwable $exception) {
+        // @todo https://www.drupal.org/node/3379194 Use LogoutFinalizer from Drupal 11.5.
         user_logout();
         throw $exception;
       }

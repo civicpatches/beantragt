@@ -8,11 +8,13 @@ use Drupal\beantragt_private_files\PrivateFileStore;
 use Drupal\Core\Installer\InstallerKernel;
 use Drupal\Tests\BrowserTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Tests the module installation phase used by self-host and public demo.
  */
 #[Group('beantragt_private_files')]
+#[RunTestsInSeparateProcesses]
 final class PrivateFileFreshInstallTest extends BrowserTestBase {
 
   /**

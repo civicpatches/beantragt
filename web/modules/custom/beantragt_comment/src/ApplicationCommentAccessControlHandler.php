@@ -83,9 +83,11 @@ final class ApplicationCommentAccessControlHandler extends EntityAccessControlHa
             ->addCacheableDependency($entity)
             ->addCacheableDependency($application);
         }
+        $account_id = (int) $account->id();
         return AccessResult::allowedIf(
           $account->hasPermission('delete own application_comment entities') &&
-          (int) $account->id() === (int) $entity->getOwnerId()
+          $account_id > 0 &&
+          $account_id === (int) $entity->getOwnerId()
         )->cachePerPermissions()->cachePerUser()->addCacheableDependency($entity);
 
       default:
@@ -120,7 +122,8 @@ final class ApplicationCommentAccessControlHandler extends EntityAccessControlHa
       return $application->access('view', $account, TRUE);
     }
 
-    return AccessResult::allowedIf((int) $application->getOwnerId() === (int) $account->id())
+    $account_id = (int) $account->id();
+    return AccessResult::allowedIf($account_id > 0 && (int) $application->getOwnerId() === $account_id)
       ->cachePerUser()->addCacheableDependency($application);
   }
 

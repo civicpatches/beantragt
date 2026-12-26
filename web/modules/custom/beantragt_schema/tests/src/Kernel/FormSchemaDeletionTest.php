@@ -13,12 +13,14 @@ use Drupal\KernelTests\KernelTestBase;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Tests form schema deletion invariants against entity storage.
  */
 #[CoversClass(FormSchema::class)]
 #[Group('beantragt_schema')]
+#[RunTestsInSeparateProcesses]
 final class FormSchemaDeletionTest extends KernelTestBase {
 
   /**

@@ -85,7 +85,7 @@ final class ConditionCasesTest extends UnitTestCase {
     $method = new \ReflectionMethod(ApplicationDataEditValidator::class, 'validateFieldValue');
     $validator = new ApplicationDataEditValidator();
     foreach (['select', 'radio', 'checkbox'] as $type) {
-      $method->invoke($validator, ['id' => 'choice', 'type' => $type, 'options' => ['a', 'b']], '');
+      $method->invoke($validator, ['id' => 'choice', 'type' => $type, 'required' => FALSE, 'options' => ['a', 'b']], '');
     }
     $this->addToAssertionCount(3);
   }

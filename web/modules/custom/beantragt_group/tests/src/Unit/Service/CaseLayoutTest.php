@@ -44,6 +44,43 @@ final class CaseLayoutTest extends UnitTestCase {
   }
 
   /**
+   * Legacy 12-section layouts remain valid and normalize by inserting agent.
+   */
+  public function testLegacyLayoutNormalizationInsertsAgentAfterAttachments(): void {
+    $legacy_sections = array_values(array_filter(
+      CaseLayout::SECTIONS,
+      static fn(string $section): bool => $section !== 'agent',
+    ));
+    $this->assertCount(12, $legacy_sections);
+    $this->assertCount(13, CaseLayout::SECTIONS);
+
+    $left_legacy = ['version' => 1, 'left' => $legacy_sections, 'right' => []];
+    $this->assertTrue(CaseLayout::valid($left_legacy));
+    $normalized_left = CaseLayout::normalize($left_legacy);
+    $this->assertSame(
+      array_search('attachments', $normalized_left['left'], TRUE) + 1,
+      array_search('agent', $normalized_left['left'], TRUE),
+    );
+    $this->assertSame([], $normalized_left['right']);
+
+    $right_legacy = [
+      'version' => 1,
+      'left' => array_values(array_filter($legacy_sections, static fn(string $s): bool => $s !== 'attachments')),
+      'right' => ['attachments'],
+    ];
+    $this->assertTrue(CaseLayout::valid($right_legacy));
+    $normalized_right = CaseLayout::normalize($right_legacy);
+    $this->assertSame(['attachments', 'agent'], $normalized_right['right']);
+
+    // Missing any other section remains invalid.
+    $missing_data = array_values(array_filter(
+      CaseLayout::SECTIONS,
+      static fn(string $section): bool => $section !== 'data',
+    ));
+    $this->assertFalse(CaseLayout::valid(['version' => 1, 'left' => $missing_data, 'right' => []]));
+  }
+
+  /**
    * Native jurisdiction editing shares the same staff settings validator.
    */
   public function testWorkspaceStorageValidation(): void {
@@ -52,7 +89,16 @@ final class CaseLayoutTest extends UnitTestCase {
     $this->assertSame('staffForms', $validator->sectionName());
     $this->assertSame([], $validator->validateSection(['caseLayouts' => [12 => $layout]]));
     $this->assertSame([], $validator->validateSection(['caseLayouts' => []]));
-    foreach ([[], ['unknown' => []], ['caseLayouts' => ['bad' => $layout]], ['caseLayouts' => [12 => []]]] as $invalid) {
+    $this->assertSame([], $validator->validateSection(['eventRailMode' => 'dynamic']));
+    $this->assertSame([], $validator->validateSection(['caseLayouts' => [], 'eventRailMode' => 'off']));
+    foreach ([
+      [],
+      ['eventRailMode' => NULL],
+      ['eventRailMode' => 'other'],
+      ['unknown' => []],
+      ['caseLayouts' => ['bad' => $layout]],
+      ['caseLayouts' => [12 => []]],
+    ] as $invalid) {
       $this->assertNotEmpty($validator->validateSection($invalid));
     }
   }

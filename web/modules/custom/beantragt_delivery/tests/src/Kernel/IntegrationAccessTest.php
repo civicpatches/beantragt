@@ -17,6 +17,7 @@ use Drupal\Core\Session\AnonymousUserSession;
 use Drupal\Tests\beantragt_delivery\SyntheticDataContractRegistry;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpKernel\HttpKernelInterface;
@@ -27,6 +28,7 @@ use Symfony\Component\Routing\RouteCollection;
  * Exercises production route access and tenant membership against real groups.
  */
 #[Group('beantragt_delivery')]
+#[RunTestsInSeparateProcesses]
 final class IntegrationAccessTest extends GroupKernelTestBase {
 
   /**

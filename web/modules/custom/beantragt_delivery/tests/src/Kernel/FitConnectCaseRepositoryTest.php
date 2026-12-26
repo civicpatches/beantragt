@@ -7,6 +7,7 @@ namespace Drupal\Tests\beantragt_delivery\Kernel;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_delivery\Exception\FitConnectTransportException;
 use Drupal\beantragt_delivery\Service\FitConnectCaseRepository;
+use Drupal\beantragt_delivery\Service\FitConnectJose;
 use Drupal\beantragt_delivery\Value\FitConnectSettings;
 use Drupal\beantragt_application\Service\ApplicationDataProtectionService;
 use Drupal\beantragt_delivery\Gateway\FitConnectDeliveryGateway;
@@ -26,6 +27,7 @@ use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Field\FieldItemListInterface;
 use Drupal\KernelTests\KernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use GuzzleHttp\Client;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
@@ -35,7 +37,6 @@ use Jose\Component\Encryption\Algorithm\ContentEncryption\A256GCM;
 use Jose\Component\Encryption\Algorithm\KeyEncryption\RSAOAEP256;
 use Jose\Component\Encryption\JWEDecrypter;
 use Jose\Component\Encryption\Serializer\CompactSerializer;
-use Jose\Component\KeyManagement\JWKFactory;
 use Psr\Http\Message\RequestInterface;
 use Psr\Log\NullLogger;
 
@@ -43,6 +44,7 @@ use Psr\Log\NullLogger;
  * Verifies encrypted per-case key durability and immutable transport bindings.
  */
 #[Group('beantragt_delivery')]
+#[RunTestsInSeparateProcesses]
 final class FitConnectCaseRepositoryTest extends KernelTestBase {
 
   /**
@@ -234,7 +236,7 @@ final class FitConnectCaseRepositoryTest extends KernelTestBase {
     $payload = json_decode((string) $fixture['requests'][4]['request']->getBody(), TRUE, flags: JSON_THROW_ON_ERROR);
     $jwe = (new CompactSerializer())->unserialize($payload['encryptedMetadata']);
     $decrypter = new JWEDecrypter(new AlgorithmManager([new RSAOAEP256(), new A256GCM()]));
-    self::assertTrue($decrypter->decryptUsingKey($jwe, $fixture['receiverKey'], 0));
+    self::assertTrue(FitConnectJose::decrypt($decrypter, $jwe, $fixture['receiverKey']));
     $metadata = json_decode($jwe->getPayload(), TRUE, flags: JSON_THROW_ON_ERROR);
     $channel = $metadata['replyChannel']['fitConnect'];
     self::assertSame(['urn:beantragt:process:decision:1'], $channel['processStandards']);
@@ -328,7 +330,7 @@ final class FitConnectCaseRepositoryTest extends KernelTestBase {
     $factory->method('get')->with('beantragt_delivery.settings')->willReturn($config);
     static $receiver_key;
     if ($receiver_key === NULL) {
-      $receiver_key = JWKFactory::createRSAKey(4096, ['kid' => 'test-destination-key', 'alg' => 'RSA-OAEP-256']);
+      $receiver_key = FitConnectJose::rsa(4096, ['kid' => 'test-destination-key', 'alg' => 'RSA-OAEP-256']);
     }
     $public = $receiver_key->toPublic()->all();
     $public['key_ops'] = ['wrapKey'];

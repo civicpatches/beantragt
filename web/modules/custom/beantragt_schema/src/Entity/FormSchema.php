@@ -362,7 +362,13 @@ class FormSchema extends ContentEntityBase implements FormSchemaInterface {
   protected const ALLOWED_CONTEXT_SOURCE_USAGES = [
     'editor',
     'citizen_assistant',
+    'casework_agent',
   ];
+
+  /**
+   * Maximum character length for optional agentInstructions text.
+   */
+  public const MAX_AGENT_INSTRUCTIONS_LENGTH = 2000;
 
   /**
    * Metadata keys accepted for one context source selection.
@@ -972,6 +978,20 @@ class FormSchema extends ContentEntityBase implements FormSchemaInterface {
     }
     if (array_key_exists('contextSources', $schema)) {
       self::validateContextSources($schema['contextSources']);
+    }
+    if (array_key_exists('agentInstructions', $schema)) {
+      if (!is_string($schema['agentInstructions'])) {
+        throw new \InvalidArgumentException('The field_schema agentInstructions value must be a string.');
+      }
+      if (mb_strlen($schema['agentInstructions'], 'UTF-8') > self::MAX_AGENT_INSTRUCTIONS_LENGTH) {
+        throw new \InvalidArgumentException(sprintf(
+          'The field_schema agentInstructions value must not exceed %d characters.',
+          self::MAX_AGENT_INSTRUCTIONS_LENGTH,
+        ));
+      }
+      if (preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/u', $schema['agentInstructions']) === 1) {
+        throw new \InvalidArgumentException('The field_schema agentInstructions value contains forbidden control characters.');
+      }
     }
     if (array_key_exists('precheckSchema', $schema)) {
       self::validatePrecheckSchema(

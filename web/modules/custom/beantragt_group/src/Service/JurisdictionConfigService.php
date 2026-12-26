@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Drupal\beantragt_group\Service;
 
+use Drupal\Core\Database\Connection;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Lock\LockBackendInterface;
 use Drupal\group\Entity\GroupInterface;
@@ -45,24 +46,45 @@ class JurisdictionConfigService implements JurisdictionConfigServiceInterface {
    * {@inheritdoc}
    */
   public function withLockedGroup(GroupInterface $group, callable $callback): mixed {
-    $lock_name = $this->lockName($group);
-    if (isset($this->heldLocks[$lock_name])) {
+    if (isset($this->heldLocks[$this->lockName($group)])) {
       return $callback($group->getUntranslated());
     }
 
-    $this->acquireLock($lock_name);
-    try {
+    return $this->withGroupLock($group, function () use ($group, $callback): mixed {
       $fresh = $this->entityTypeManager->getStorage('group')->loadUnchanged($group->id());
       if (!$fresh instanceof GroupInterface) {
         throw new \RuntimeException('The jurisdiction could not be reloaded for mutation.');
       }
-
-      $this->heldLocks[$lock_name] = TRUE;
       return $callback($fresh->getUntranslated());
+    });
+  }
+
+  /**
+   * {@inheritdoc}
+   */
+  public function withGroupLock(GroupInterface $group, callable $callback, ?Connection $transaction = NULL): mixed {
+    $lock_name = $this->lockName($group);
+    if (isset($this->heldLocks[$lock_name])) {
+      return $callback();
     }
-    finally {
+
+    $this->acquireLock($lock_name);
+    $this->heldLocks[$lock_name] = TRUE;
+    $release = function () use ($lock_name): void {
       unset($this->heldLocks[$lock_name]);
       $this->lock->release($lock_name);
+    };
+    try {
+      if ($transaction !== NULL && $transaction->inTransaction()) {
+        $transaction->transactionManager()->addPostTransactionCallback($release);
+        $release = NULL;
+      }
+      return $callback();
+    }
+    finally {
+      if ($release !== NULL) {
+        $release();
+      }
     }
   }
 
@@ -106,21 +128,7 @@ class JurisdictionConfigService implements JurisdictionConfigServiceInterface {
    * Writes one section while holding the jurisdiction config lock.
    */
   protected function writeSection(GroupInterface $group, string $section, array $values, bool $merge): array {
-    $lock_name = $this->lockName($group);
-    $owns_lock = isset($this->heldLocks[$lock_name]);
-    if (!$owns_lock) {
-      $this->acquireLock($lock_name);
-    }
-
-    try {
-      // Merge onto the freshest stored blob. The lock protects both updates
-      // to different sections and partial updates to the same section.
-      $fresh = $owns_lock
-        ? $group->getUntranslated()
-        : $this->entityTypeManager->getStorage('group')->loadUnchanged($group->id());
-      if (!$fresh instanceof GroupInterface) {
-        throw new \RuntimeException('The jurisdiction could not be reloaded for mutation.');
-      }
+    return $this->withLockedGroup($group, function (GroupInterface $fresh) use ($section, $values, $merge): array {
       $config = $this->readConfig($fresh);
       $stored_values = $values;
       if ($merge) {
@@ -133,12 +141,7 @@ class JurisdictionConfigService implements JurisdictionConfigServiceInterface {
       $fresh->save();
 
       return $stored_values;
-    }
-    finally {
-      if (!$owns_lock) {
-        $this->lock->release($lock_name);
-      }
-    }
+    });
   }
 
   /**

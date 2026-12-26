@@ -12,13 +12,14 @@ use Drupal\KernelTests\KernelTestBase;
 use Drupal\Core\DependencyInjection\ContainerBuilder;
 use Drupal\user\Entity\User;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Verifies persisted mailbox provenance using the real database.
- *
- * @group beantragt_passwordless
  */
 #[Group('beantragt_passwordless')]
+#[Group('beantragt_passwordless')]
+#[RunTestsInSeparateProcesses]
 final class VerifiedAccountMailKernelTest extends KernelTestBase {
 
   /**

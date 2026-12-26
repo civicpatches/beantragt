@@ -368,7 +368,6 @@ class ApplicationCrmDataTest extends UnitTestCase {
    */
   public function testFieldDataShapeRejectsNonObjectJson(): void {
     $method = new \ReflectionMethod(Application::class, 'assertValidFieldDataJsonShape');
-    $method->setAccessible(TRUE);
 
     $method->invoke(NULL, '{"destination":"Dunkelstadt"}');
 
@@ -382,9 +381,7 @@ class ApplicationCrmDataTest extends UnitTestCase {
    */
   public function testExistingFieldDataChangesRequireExplicitCrmRefresh(): void {
     $requires_refresh = new \ReflectionMethod(Application::class, 'fieldDataChangeRequiresExplicitCrmRefresh');
-    $requires_refresh->setAccessible(TRUE);
     $auto_extract = new \ReflectionMethod(Application::class, 'shouldAutoExtractCrmDataOnPreSave');
-    $auto_extract->setAccessible(TRUE);
 
     $this->assertTrue($requires_refresh->invoke(NULL, FALSE, TRUE, FALSE));
     $this->assertFalse($requires_refresh->invoke(NULL, FALSE, TRUE, TRUE));

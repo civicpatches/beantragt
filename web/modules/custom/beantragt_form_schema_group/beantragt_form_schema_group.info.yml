@@ -1,7 +1,7 @@
 name: Beantragt Form Schema Group
 type: module
 description: 'Groups multiple form_schema entities into one application flow.'
-core_version_requirement: ^11
+core_version_requirement: '^11.2 || ^12'
 package: Beantragt
 dependencies:
   - beantragt_schema:beantragt_schema

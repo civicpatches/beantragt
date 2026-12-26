@@ -17,12 +17,15 @@ use Drupal\Core\Database\Query\SelectInterface;
 use Drupal\Core\Database\Query\Update;
 use Drupal\Core\Database\StatementInterface;
 use Drupal\Core\Database\Transaction;
+use Drupal\Core\DependencyInjection\ContainerBuilder;
 use Drupal\Core\Entity\EntityStorageInterface;
 use Drupal\Core\Entity\EntityStorageException;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Language\Language;
 use Drupal\Core\Language\LanguageManagerInterface;
+use Drupal\Core\Logger\LoggerChannelFactoryInterface;
 use Drupal\Core\Mail\MailManagerInterface;
+use Drupal\Core\Session\AccountInterface;
 use Drupal\Core\Session\AccountProxyInterface;
 use Drupal\Core\Session\AnonymousUserSession;
 use Drupal\Core\Session\SessionManagerInterface;
@@ -30,14 +33,24 @@ use Drupal\Tests\UnitTestCase;
 use Drupal\Core\Site\Settings;
 use Drupal\user\Entity\User;
 use Drupal\user\UserInterface;
+use PHPUnit\Framework\Attributes\CoversMethod;
+use PHPUnit\Framework\Attributes\Group;
 use Psr\Log\LoggerInterface;
 
 /**
  * Tests the OTP service.
- *
- * @coversDefaultClass \Drupal\beantragt_passwordless\Service\OtpService
- * @group beantragt_passwordless
  */
+#[Group('beantragt_passwordless')]
+#[CoversMethod(OtpService::class, 'requestCode')]
+#[CoversMethod(OtpService::class, 'verifyCode')]
+#[CoversMethod(OtpService::class, 'assertApplicantEncryptionRuntimeAvailable')]
+#[CoversMethod(OtpService::class, 'completeAuthentication')]
+#[CoversMethod(OtpService::class, 'finalizeLogin')]
+#[CoversMethod(OtpService::class, 'claimUnclaimedApplicants')]
+#[CoversMethod(OtpService::class, 'commitAndCompleteAuthentication')]
+#[CoversMethod(OtpService::class, 'clearFailedLogin')]
+#[CoversMethod(OtpService::class, 'cleanupExpiredCodes')]
+#[CoversMethod(OtpService::class, 'isNonInteractiveAccount')]
 class OtpServiceTest extends UnitTestCase {
 
   /**
@@ -170,8 +183,6 @@ class OtpServiceTest extends UnitTestCase {
 
   /**
    * Tests that unknown users are not mailed when auto-registration is disabled.
-   *
-   * @covers ::requestCode
    */
   public function testRequestCodeSuppressesUnknownUserWhenAutoRegisterDisabled(): void {
     $this->existingUserEmails = [];
@@ -199,8 +210,6 @@ class OtpServiceTest extends UnitTestCase {
 
   /**
    * Tests that blocked existing users are not mailed.
-   *
-   * @covers ::requestCode
    */
   public function testRequestCodeSuppressesBlockedUserWhenAutoRegisterDisabled(): void {
     $this->existingUserEmails = [
@@ -223,8 +232,6 @@ class OtpServiceTest extends UnitTestCase {
 
   /**
    * Tests that blocked existing users cannot be finalized into a session.
-   *
-   * @covers ::verifyCode
    */
   public function testAuthenticateUserRejectsBlockedExistingUser(): void {
     $blocked = $this->createMock(User::class);
@@ -235,15 +242,12 @@ class OtpServiceTest extends UnitTestCase {
     ];
 
     $method = new \ReflectionMethod(OtpService::class, 'authenticateUser');
-    $method->setAccessible(TRUE);
 
     $this->assertNull($method->invoke($this->otpService, 'blocked@example.com', TRUE));
   }
 
   /**
    * Applicant encryption readiness failures abort OTP authentication.
-   *
-   * @covers ::assertApplicantEncryptionRuntimeAvailable
    */
   public function testApplicantEncryptionFailurePropagatesBeforeLogin(): void {
     $applicant_manager = $this->createMock(ApplicantManager::class);
@@ -283,9 +287,6 @@ class OtpServiceTest extends UnitTestCase {
 
   /**
    * First-time users get a session without creating an unscoped applicant.
-   *
-   * @covers ::completeAuthentication
-   * @covers ::finalizeLogin
    */
   public function testFirstTimeLoginFinalizesWithoutCreatingApplicant(): void {
     $applicant_manager = $this->createMock(ApplicantManager::class);
@@ -333,9 +334,6 @@ class OtpServiceTest extends UnitTestCase {
 
   /**
    * A finished OTP login takes over unclaimed profiles with the proven email.
-   *
-   * @covers ::completeAuthentication
-   * @covers ::claimUnclaimedApplicants
    */
   public function testLoginTakesOverUnclaimedProfilesWithProvenEmail(): void {
     $applicant_manager = $this->createMock(ApplicantManager::class);
@@ -351,8 +349,6 @@ class OtpServiceTest extends UnitTestCase {
 
   /**
    * A completed OTP records mailbox provenance before claiming profiles.
-   *
-   * @covers ::completeAuthentication
    */
   public function testOtpCompletionRecordsVerifiedMailbox(): void {
     $verified_mail = $this->createMock(VerifiedAccountMail::class);
@@ -366,8 +362,6 @@ class OtpServiceTest extends UnitTestCase {
 
   /**
    * The Nuxt service account never takes over citizen profiles.
-   *
-   * @covers ::claimUnclaimedApplicants
    */
   public function testServiceAccountNeverTakesOverProfiles(): void {
     $applicant_manager = $this->createMock(ApplicantManager::class);
@@ -380,8 +374,6 @@ class OtpServiceTest extends UnitTestCase {
 
   /**
    * A failing takeover is logged and never blocks the login.
-   *
-   * @covers ::claimUnclaimedApplicants
    */
   public function testTakeoverFailureDoesNotBlockLogin(): void {
     $applicant_manager = $this->createMock(ApplicantManager::class);
@@ -394,8 +386,6 @@ class OtpServiceTest extends UnitTestCase {
 
   /**
    * A login that fails to finalize takes over nothing.
-   *
-   * @covers ::completeAuthentication
    */
   public function testFailedFinalizeTakesOverNothing(): void {
     $applicant_manager = $this->createMock(ApplicantManager::class);
@@ -477,8 +467,6 @@ class OtpServiceTest extends UnitTestCase {
 
   /**
    * A successful first-time OTP verification returns a usable nullable profile.
-   *
-   * @covers ::verifyCode
    */
   public function testFirstTimeVerifyCodeReturnsSessionWithoutApplicant(): void {
     $code = '654321';
@@ -638,8 +626,6 @@ class OtpServiceTest extends UnitTestCase {
 
   /**
    * A failed root commit is not followed by an invalid rollback or login.
-   *
-   * @covers ::commitAndCompleteAuthentication
    */
   public function testCommitFailureDoesNotRollbackOrFinalizeSession(): void {
     $transaction_state = (object) ['rolled_back' => FALSE];
@@ -716,8 +702,6 @@ class OtpServiceTest extends UnitTestCase {
 
   /**
    * Partial login finalization clears session state before propagating errors.
-   *
-   * @covers ::finalizeLogin
    */
   public function testFinalizeLoginFailureClearsPartialSession(): void {
     $service = new class(
@@ -771,8 +755,6 @@ class OtpServiceTest extends UnitTestCase {
 
   /**
    * Failed login cleanup destroys the session and resets the account.
-   *
-   * @covers ::clearFailedLogin
    */
   public function testClearFailedLoginDestroysSessionAndResetsAccount(): void {
     $current_user = $this->createMock(AccountProxyInterface::class);
@@ -807,8 +789,6 @@ class OtpServiceTest extends UnitTestCase {
 
   /**
    * Tests that requestCode() stores a bcrypt hash, not plaintext.
-   *
-   * @covers ::requestCode
    */
   public function testRequestCodeStoresBcryptHash(): void {
     $stored_code_hash = NULL;
@@ -849,8 +829,6 @@ class OtpServiceTest extends UnitTestCase {
 
   /**
    * Tests that requestCode() handles DB insert failure.
-   *
-   * @covers ::requestCode
    */
   public function testRequestCodeHandlesDbFailure(): void {
     $delete = $this->createMock(Delete::class);
@@ -884,8 +862,6 @@ class OtpServiceTest extends UnitTestCase {
 
   /**
    * Tests that requestCode() logs mail failures and responds neutrally.
-   *
-   * @covers ::requestCode
    */
   public function testRequestCodeHandlesMailFailure(): void {
     $delete = $this->createMock(Delete::class);
@@ -929,8 +905,6 @@ class OtpServiceTest extends UnitTestCase {
    * against bcrypt hashes stored in the database. This test verifies
    * the cryptographic properties in isolation without needing a database
    * transaction (which requires a real Connection instance).
-   *
-   * @covers ::verifyCode
    */
   public function testBcryptVerificationRoundtrip(): void {
     $code = (string) random_int(100000, 999999);
@@ -953,8 +927,6 @@ class OtpServiceTest extends UnitTestCase {
    * Tests that multiple generated codes are all valid 6-digit numbers.
    *
    * Verifies the random_int(100000, 999999) range used by generateCode().
-   *
-   * @covers ::requestCode
    */
   public function testGeneratedCodesAre6Digits(): void {
     for ($i = 0; $i < 100; $i++) {
@@ -967,8 +939,6 @@ class OtpServiceTest extends UnitTestCase {
 
   /**
    * Tests that bcrypt hashes are unique for the same input (random salt).
-   *
-   * @covers ::requestCode
    */
   public function testBcryptHashesAreUnique(): void {
     $code = '123456';
@@ -1086,8 +1056,6 @@ class OtpServiceTest extends UnitTestCase {
 
   /**
    * Tests cleanupExpiredCodes() deletes codes older than 1 hour past expiry.
-   *
-   * @covers ::cleanupExpiredCodes
    */
   public function testCleanupExpiredCodes(): void {
     $delete = $this->createMock(Delete::class);
@@ -1108,11 +1076,84 @@ class OtpServiceTest extends UnitTestCase {
 
   /**
    * Tests that the OTP code length default is set to 6.
-   *
-   * @covers ::requestCode
    */
   public function testCodeLengthConstant(): void {
     $this->assertEquals(6, OtpService::CODE_LENGTH);
+  }
+
+  /**
+   * Unreadable ingest registry fails closed without throwing or issuing OTPs.
+   */
+  public function testUnreadableIngestRegistryFailsClosedWithoutThrowing(): void {
+    $citizen = $this->createMock(User::class);
+    $citizen->method('id')->willReturn(42);
+    $citizen->method('isActive')->willReturn(TRUE);
+    $citizen->method('getRoles')->willReturn(['authenticated']);
+    $this->existingUserEntities = [
+      'citizen@example.test' => $citizen,
+    ];
+
+    $throwingRegistry = new class() {
+
+      /**
+       * Simulates an unreadable ingest identity registry.
+       */
+      public function isIngestActor(AccountInterface $account): bool {
+        throw new \RuntimeException('Unable to read the bulk ingest identity registry.');
+      }
+
+    };
+
+    $channelLogger = $this->createMock(LoggerInterface::class);
+    $channelLogger->expects($this->atLeastOnce())
+      ->method('error')
+      ->with(
+        'Bulk ingest actor check failed closed for uid @uid: @class',
+        [
+          '@uid' => 42,
+          '@class' => \RuntimeException::class,
+        ],
+      );
+    $loggerFactory = $this->createMock(LoggerChannelFactoryInterface::class);
+    $loggerFactory->method('get')
+      ->with('beantragt_passwordless')
+      ->willReturn($channelLogger);
+
+    $container = new ContainerBuilder();
+    $container->set('beantragt_bulk.ingest_account', $throwingRegistry);
+    $container->set('logger.factory', $loggerFactory);
+
+    $hadContainer = \Drupal::hasContainer();
+    $previousContainer = $hadContainer ? \Drupal::getContainer() : NULL;
+    \Drupal::setContainer($container);
+    try {
+      $this->assertTrue(OtpService::isNonInteractiveAccount($citizen));
+
+      $delete = $this->createMock(Delete::class);
+      $delete->method('condition')->willReturnSelf();
+      $delete->method('execute')->willReturn(0);
+      $this->database->method('delete')->willReturn($delete);
+      $this->database->expects($this->never())->method('insert');
+      $this->database->expects($this->never())->method('update');
+      $this->mailManager->expects($this->never())->method('mail');
+
+      $result = $this->otpService->requestCode('citizen@example.test', 'de');
+      $this->assertTrue($result['success']);
+      $this->assertSame('Verification code sent to your email', $result['message']);
+      $this->assertSame(600, $result['expiresIn']);
+      $this->assertSame(6, $result['codeLength']);
+
+      $authenticate = new \ReflectionMethod(OtpService::class, 'authenticateUser');
+      $this->assertNull($authenticate->invoke($this->otpService, 'citizen@example.test', TRUE));
+    }
+    finally {
+      if ($hadContainer && $previousContainer !== NULL) {
+        \Drupal::setContainer($previousContainer);
+      }
+      else {
+        \Drupal::unsetContainer();
+      }
+    }
   }
 
 }

@@ -7,11 +7,13 @@ namespace Drupal\Tests\beantragt_workflow_status\Kernel;
 use Drupal\beantragt_workflow_status\Entity\WorkflowStatusInterface;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Citizen texts, the hand-over and filing statuses and their updates.
  */
 #[Group('beantragt_workflow_status')]
+#[RunTestsInSeparateProcesses]
 final class CitizenLabelKernelTest extends GroupKernelTestBase {
 
   /**

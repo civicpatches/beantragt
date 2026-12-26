@@ -17,12 +17,14 @@ use Drupal\Core\File\FileExists;
 use Drupal\user\Entity\User;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\Request;
 
 /**
  * Checks staff v1 route access against the same case for each account profile.
  */
 #[Group('beantragt_application')]
+#[RunTestsInSeparateProcesses]
 final class StaffApiAccessMatrixKernelTest extends StaffApiKernelTestBase {
 
   use StaffMessageFilesTrait;

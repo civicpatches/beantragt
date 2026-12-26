@@ -13,6 +13,7 @@ use Drupal\beantragt_workflow_status\Entity\WorkflowStatusInterface;
 use Drupal\group\Entity\GroupInterface;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * The case system's acceptance on a form without the hand-over function.
@@ -27,6 +28,7 @@ use PHPUnit\Framework\Attributes\Group;
  * recording double: the real subscriber decides which mail goes out.
  */
 #[Group('beantragt_workflow')]
+#[RunTestsInSeparateProcesses]
 final class StandardAcceptanceKernelTest extends GroupKernelTestBase {
 
   private const KEY_ENV = 'BEANTRAGT_APPLICATION_DATA_ENCRYPTION_KEY';

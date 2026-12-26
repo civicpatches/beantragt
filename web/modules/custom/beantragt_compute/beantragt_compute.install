@@ -25,5 +25,6 @@ function beantragt_compute_install(): void {
   // Weight -10 ensures compute presave fires before beantragt_workflow (weight
   // 0 by default), so the workflow router always sees authoritative computed
   // values rather than whatever the client submitted.
+  // @todo https://www.drupal.org/node/3595653 Use ModuleWeight::set() from Drupal 11.5.
   module_set_weight('beantragt_compute', -10);
 }

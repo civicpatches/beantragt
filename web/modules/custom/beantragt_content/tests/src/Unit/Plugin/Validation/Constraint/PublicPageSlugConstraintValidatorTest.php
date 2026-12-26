@@ -17,7 +17,7 @@ use Drupal\Tests\UnitTestCase;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
 use Symfony\Component\Validator\Context\ExecutionContextInterface;
-use Symfony\Component\Validator\Violation\ConstraintViolationBuilderInterface;
+use Symfony\Component\Validator\Violation\ConstraintViolationBuilder;
 
 /**
  * Tests public page slug validation.
@@ -60,7 +60,8 @@ final class PublicPageSlugConstraintValidatorTest extends UnitTestCase {
     $duplicate = $this->pageNode(78, 'datenschutz');
     $this->mockPublishedPages([$node, $duplicate]);
 
-    $builder = $this->createMock(ConstraintViolationBuilderInterface::class);
+    // Symfony 8.2 exposes setParameter() only via PHPDoc on the interface.
+    $builder = $this->createMock(ConstraintViolationBuilder::class);
     $builder->expects($this->once())
       ->method('setParameter')
       ->with('%slug', 'datenschutz')
@@ -110,7 +111,7 @@ final class PublicPageSlugConstraintValidatorTest extends UnitTestCase {
     $duplicate = $this->pageNode(78, 'datenschutz-buergerbuero', pageKey: 'privacy');
     $this->mockPublishedPages([$node, $duplicate]);
 
-    $builder = $this->createMock(ConstraintViolationBuilderInterface::class);
+    $builder = $this->createMock(ConstraintViolationBuilder::class);
     $builder->expects($this->once())
       ->method('setParameter')
       ->with('%key', 'privacy')
@@ -140,7 +141,7 @@ final class PublicPageSlugConstraintValidatorTest extends UnitTestCase {
     $node = $this->pageNode(77, 'datenschutz', organisationId: 11);
     $this->mockOrganisation(11, 4);
 
-    $builder = $this->createMock(ConstraintViolationBuilderInterface::class);
+    $builder = $this->createMock(ConstraintViolationBuilder::class);
     $builder->expects($this->once())
       ->method('atPath')
       ->with('field_organisation')
@@ -165,7 +166,7 @@ final class PublicPageSlugConstraintValidatorTest extends UnitTestCase {
     $constraint = new PublicPageSlugConstraint();
     $node = $this->pageNode(77, '');
 
-    $builder = $this->createMock(ConstraintViolationBuilderInterface::class);
+    $builder = $this->createMock(ConstraintViolationBuilder::class);
     $builder->expects($this->once())
       ->method('atPath')
       ->with('field_public_slug')
@@ -204,7 +205,7 @@ final class PublicPageSlugConstraintValidatorTest extends UnitTestCase {
     $constraint = new PublicPageSlugConstraint();
     $node = $this->pageNode(77, 'bad slug');
 
-    $builder = $this->createMock(ConstraintViolationBuilderInterface::class);
+    $builder = $this->createMock(ConstraintViolationBuilder::class);
     $builder->expects($this->once())
       ->method('setParameter')
       ->with('%slug', 'bad slug')

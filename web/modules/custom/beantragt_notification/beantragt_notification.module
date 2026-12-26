@@ -140,23 +140,9 @@ function beantragt_notification_mail(string $key, array &$message, array $params
 }
 
 /**
- * Implements hook_module_implements_alter().
- */
-function beantragt_notification_module_implements_alter(array &$implementations, string $hook): void {
-  if ($hook !== 'mail_alter' || !isset($implementations['beantragt_notification'])) {
-    return;
-  }
-
-  // The staging recipient fence must be the last word on recipients after
-  // other mail alters have finished composing, branding, or routing messages.
-  $implementation = $implementations['beantragt_notification'];
-  unset($implementations['beantragt_notification']);
-  $implementations['beantragt_notification'] = $implementation;
-}
-
-/**
  * Implements hook_mail_alter().
  */
+#[\Drupal\Core\Hook\Attribute\LegacyHook]
 function beantragt_notification_mail_alter(array &$message): void {
   // Compose tenant-branded HTML first. The recipient fence below deliberately
   // remains the final operation so branding can never undo staging routing.
@@ -568,30 +554,30 @@ function beantragt_notification_application_insert(EntityInterface $entity): voi
     return;
   }
 
-  if ($entity->hasField('field_origin') && $entity->get('field_origin')->value === 'bulk') {
-    $id = (int) $entity->id();
-    $transactions = \Drupal::database()->transactionManager();
-    if ($transactions->inTransaction()) {
-      $transactions->addPostTransactionCallback(static function (bool $success) use ($id): void {
-        if (!$success) {
-          return;
-        }
-        try {
-          $storage = \Drupal::entityTypeManager()->getStorage('application');
-          $storage->resetCache([$id]);
-          $fresh = $storage->load($id);
-          if ($fresh instanceof ApplicationInterface) {
-            _beantragt_notification_send_confirmed_application_mails($fresh);
-          }
-        }
-        catch (\Throwable) {
-          \Drupal::logger('beantragt_notification')->warning('Bulk receipt notification could not be delivered for application @id.', ['@id' => $id]);
-        }
-      });
+  $transactions = \Drupal::database()->transactionManager();
+  if (!$transactions->inTransaction()) {
+    _beantragt_notification_send_confirmed_application_mails($entity);
+    return;
+  }
+
+  // Attachment claims and the replay record can still fail after save().
+  // The bearer URL exists only on the submitted object, never in storage.
+  $id = (int) $entity->id();
+  $submit_status_url = $entity->getSubmitStatusUrl();
+  $transactions->addPostTransactionCallback(static function (bool $success) use ($id, $submit_status_url): void {
+    if (!$success) {
       return;
     }
-  }
-  _beantragt_notification_send_confirmed_application_mails($entity);
+    try {
+      $fresh = \Drupal::entityTypeManager()->getStorage('application')->loadUnchanged($id);
+      if ($fresh instanceof ApplicationInterface && $fresh->isEmailConfirmed()) {
+        _beantragt_notification_send_confirmed_application_mails($fresh, $submit_status_url);
+      }
+    }
+    catch (\Throwable) {
+      \Drupal::logger('beantragt_notification')->error('Could not prepare receipt notifications for application @id.', ['@id' => $id]);
+    }
+  });
 }
 
 /**
@@ -613,26 +599,31 @@ function beantragt_notification_beantragt_application_confirmed(ApplicationInter
 /**
  * Sends citizen receipt and staff alert for confirmed applications.
  */
-function _beantragt_notification_send_confirmed_application_mails(ApplicationInterface $entity): void {
+function _beantragt_notification_send_confirmed_application_mails(ApplicationInterface $entity, ?string $submit_status_url = NULL): void {
   /** @var \Drupal\beantragt_notification\Service\NotificationMailer $mailer */
   $mailer = \Drupal::service('beantragt_notification.mailer');
 
   // Staff intake has no citizen notification channel for these applications.
-  if ($entity->hasField('field_origin') && $entity->get('field_origin')->value === 'bulk') {
+  if (!$entity->hasField('field_origin') || $entity->get('field_origin')->value !== 'bulk') {
+    try {
+      $extra_tokens = [];
+      $submit_status_url ??= $entity->getSubmitStatusUrl();
+      if ($submit_status_url !== NULL) {
+        $extra_tokens['@citizen_application_url'] = $submit_status_url;
+      }
+      $mailer->sendCitizenNotification($entity, 'application_confirmation', $extra_tokens);
+    }
+    catch (\Throwable) {
+      \Drupal::logger('beantragt_notification')->error('Citizen receipt failed for application @id.', ['@id' => $entity->id()]);
+    }
+  }
+
+  try {
     $mailer->sendStaffNotification($entity, 'new_application_alert');
-    return;
   }
-
-  // Citizen confirmation.
-  $extra_tokens = [];
-  $submit_status_url = $entity->getSubmitStatusUrl();
-  if ($submit_status_url !== NULL) {
-    $extra_tokens['@citizen_application_url'] = $submit_status_url;
+  catch (\Throwable) {
+    \Drupal::logger('beantragt_notification')->error('Staff alert failed for application @id.', ['@id' => $entity->id()]);
   }
-  $mailer->sendCitizenNotification($entity, 'application_confirmation', $extra_tokens);
-
-  // Staff alert about new application.
-  $mailer->sendStaffNotification($entity, 'new_application_alert');
 }
 
 /**
@@ -679,7 +670,7 @@ function _beantragt_notification_is_manual_assignment_revision(ApplicationInterf
  * Returns TRUE when the person or team assignment changed.
  */
 function _beantragt_notification_application_assignment_changed(ApplicationInterface $application): bool {
-  $original = $application->original ?? NULL;
+  $original = $application->getOriginal();
   if (!$original instanceof ApplicationInterface) {
     return FALSE;
   }

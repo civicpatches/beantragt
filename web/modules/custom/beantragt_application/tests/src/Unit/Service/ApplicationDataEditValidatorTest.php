@@ -68,7 +68,7 @@ final class ApplicationDataEditValidatorTest extends UnitTestCase {
             'value' => TRUE,
           ],
         ],
-        ['id' => 'homepage', 'type' => 'url', 'label' => 'Homepage'],
+        ['id' => 'homepage', 'type' => 'text', 'format' => 'url', 'label' => 'Homepage'],
       ],
     );
 
@@ -77,7 +77,7 @@ final class ApplicationDataEditValidatorTest extends UnitTestCase {
       [
         'has_note' => FALSE,
         'note' => 'Previously hidden',
-        'homepage' => 'example.org',
+        'homepage' => 'https://other.example.org',
         'legacy_pdf_field' => ['keep' => TRUE],
       ],
       [
@@ -141,12 +141,12 @@ final class ApplicationDataEditValidatorTest extends UnitTestCase {
   }
 
   /**
-   * URL schema aliases are normalized and validated.
+   * Explicit URL formats are validated.
    */
-  public function testValidateRejectsInvalidInferredUrlFormat(): void {
+  public function testValidateRejectsInvalidUrlFormat(): void {
     $schema = $this->schemaEntity(
       [
-        ['id' => 'homepage', 'type' => 'url', 'label' => 'Homepage'],
+        ['id' => 'homepage', 'type' => 'text', 'format' => 'url', 'label' => 'Homepage'],
       ],
     );
 
@@ -211,7 +211,7 @@ final class ApplicationDataEditValidatorTest extends UnitTestCase {
     $stored = ['quantity' => '1.200', 'note' => 'Before'];
     $edited = ['quantity' => '1.200', 'note' => 'After'];
     $this->validator->validate($schema, $edited, $stored);
-    self::assertSame($edited, $this->validator->normalizeData($schema, $edited));
+    self::assertSame($edited, $this->validator->normalizeData($schema, $edited, $stored));
   }
 
   /**
@@ -226,25 +226,26 @@ final class ApplicationDataEditValidatorTest extends UnitTestCase {
       $stored = ['quantity' => $value, 'note' => 'Before'];
       $edited = ['quantity' => $value, 'note' => 'After'];
       $this->validator->validate($schema, $edited, $stored);
-      self::assertSame($edited, $this->validator->normalizeData($schema, $edited));
+      self::assertSame($edited, $this->validator->normalizeData($schema, $edited, $stored));
     }
   }
 
   /**
-   * Preserving a value never bypasses the original numeric requirement.
+   * Only the changed answer needs to satisfy the numeric contract.
    */
-  public function testValidateRejectsStoredNonNumericValue(): void {
+  public function testValidatePreservesStoredNonNumericValue(): void {
     $schema = $this->schemaEntity([
       ['id' => 'quantity', 'type' => 'number', 'label' => 'Quantity'],
     ]);
     $stored = ['quantity' => 'abc'];
+    $this->validator->validate($schema, $stored, $stored);
     $this->expectException(UnprocessableEntityHttpException::class);
     $this->expectExceptionMessage('Field "quantity" must be numeric.');
-    $this->validator->validate($schema, $stored, $stored);
+    $this->validator->validate($schema, ['quantity' => 'def'], $stored);
   }
 
   /**
-   * Unambiguous numbers remain valid without changing their stored shape.
+   * Numeric strings keep their scale and use the public decimal separator.
    */
   public function testValidateAcceptsUnambiguousNumbers(): void {
     $schema = $this->schemaEntity([
@@ -253,7 +254,8 @@ final class ApplicationDataEditValidatorTest extends UnitTestCase {
     foreach ([1200, 1.2, 9.995, '1200', '1200.50', '1200,50', '0.125', '0,125', '1.200e3'] as $value) {
       $data = ['quantity' => $value];
       $this->validator->validate($schema, $data, ['quantity' => 0]);
-      self::assertSame($data, $this->validator->normalizeData($schema, $data));
+      $expected = is_string($value) ? str_replace(',', '.', $value) : $value;
+      self::assertSame(['quantity' => $expected], $this->validator->normalizeData($schema, $data));
     }
   }
 
@@ -390,6 +392,25 @@ final class ApplicationDataEditValidatorTest extends UnitTestCase {
         ),
       ),
     );
+  }
+
+  /**
+   * Only a checked single box satisfies an affirmative requirement.
+   */
+  public function testRequiredCheckbox(): void {
+    $schema = $this->schemaEntity([['id' => 'agree', 'type' => 'checkbox', 'required' => TRUE]]);
+    $this->validator->validate($schema, ['agree' => TRUE], ['agree' => FALSE]);
+    $this->expectExceptionMessage('Required field "agree" is empty.');
+    $this->validator->validate($schema, ['agree' => FALSE], ['agree' => TRUE]);
+  }
+
+  /**
+   * Reject unknown types instead of guessing a validator from their labels.
+   */
+  public function testUnsupportedType(): void {
+    $schema = $this->schemaEntity([['id' => 'value', 'type' => 'upload', 'label' => 'Betrag']]);
+    $this->expectExceptionMessage('Application schema contains an invalid field type.');
+    $this->validator->validate($schema, ['value' => '12'], []);
   }
 
   /**

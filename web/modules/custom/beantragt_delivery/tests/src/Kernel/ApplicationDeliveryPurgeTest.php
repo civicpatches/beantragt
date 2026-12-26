@@ -22,6 +22,7 @@ use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use GuzzleHttp\ClientInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\Session\Session;
@@ -31,6 +32,7 @@ use Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage;
  * Enforces complete delivery erasure through real application lifecycle exits.
  */
 #[Group('beantragt_delivery')]
+#[RunTestsInSeparateProcesses]
 final class ApplicationDeliveryPurgeTest extends GroupKernelTestBase {
 
   /**
@@ -64,6 +66,8 @@ final class ApplicationDeliveryPurgeTest extends GroupKernelTestBase {
     $this->originalKey = getenv('BEANTRAGT_APPLICATION_DATA_ENCRYPTION_KEY');
     putenv('BEANTRAGT_APPLICATION_DATA_ENCRYPTION_KEY=' . str_repeat('k', 32));
     parent::setUp();
+    // Create the key-value table before testing rollback to avoid a DDL commit.
+    $this->container->get('keyvalue.database')->get('beantragt_private_files.test')->set('fixture', TRUE);
     $this->setSetting('file_private_path', $this->siteDirectory . '/private');
     $this->container->get('stream_wrapper_manager')->register();
     $this->installConfig(['user', 'system', 'file', 'beantragt_group', 'beantragt_application', 'beantragt_delivery']);
@@ -173,6 +177,50 @@ final class ApplicationDeliveryPurgeTest extends GroupKernelTestBase {
       $this->container->get('beantragt_delivery.application_purger')->cleanup();
     }
     $this->assertPurged($application, $evidence);
+  }
+
+  /**
+   * Both lifecycle hooks leave the document and its usages intact on rollback.
+   */
+  public function testDeliveryDeletionWaitsForRootCommit(): void {
+    $application = $this->application(FALSE, FALSE, FALSE);
+    $evidence = $this->seedAllStores($application);
+    $database = $this->container->get('database');
+    $repository = $this->container->get('beantragt_delivery.external_response_repository');
+    $files = $this->entityTypeManager()->getStorage('file');
+    $usage = $this->container->get('file.usage');
+    $bytes = file_get_contents($evidence['uri']);
+    self::assertNotEmpty($bytes);
+    foreach (['anonymize', 'delete'] as $exit) {
+      $outer = $database->startTransaction();
+      if ($exit === 'delete') {
+        $application->delete();
+      }
+      else {
+        $application->set('field_data', '{"_anonymized":true}')->save();
+      }
+      self::assertSame([], $repository->documents($evidence['response_uuid']));
+      self::assertTrue($database->inTransaction(), $exit);
+      self::assertNotNull($files->loadUnchanged($evidence['file_id']), $exit);
+      self::assertSame([], $usage->listUsage($files->loadUnchanged($evidence['file_id'])));
+      self::assertSame($bytes, file_get_contents($evidence['uri']));
+      $outer->rollBack();
+      unset($outer);
+      $this->entityTypeManager()->getStorage('application')->resetCache([$application->id()]);
+      $application = $this->entityTypeManager()->getStorage('application')->loadUnchanged($application->id());
+      self::assertInstanceOf(ApplicationInterface::class, $application);
+      self::assertCount(1, $repository->documents($evidence['response_uuid']));
+      self::assertArrayHasKey('beantragt_delivery', $usage->listUsage($files->loadUnchanged($evidence['file_id'])));
+      self::assertSame($bytes, file_get_contents($evidence['uri']));
+    }
+
+    // A surviving usage vetoes deletion even after the response is gone.
+    $file = $files->loadUnchanged($evidence['file_id']);
+    $usage->add($file, 'beantragt_delivery', 'application', 98765);
+    $application->delete();
+    self::assertSame([98765], array_keys($usage->listUsage($file)['beantragt_delivery']['application']));
+    self::assertNotNull($files->loadUnchanged($file->id()));
+    self::assertSame($bytes, file_get_contents($evidence['uri']));
   }
 
   /**
@@ -348,7 +396,15 @@ final class ApplicationDeliveryPurgeTest extends GroupKernelTestBase {
     $status->save();
     $form = $this->entityTypeManager()->getStorage('form_schema')->create([
       'label' => 'Synthetic form',
-      'field_schema' => '{"sections":[]}',
+      'field_schema' => json_encode([
+        'sections' => [
+          [
+            'id' => 'main',
+            'title' => 'Main',
+            'fields' => [['id' => 'synthetic', 'type' => 'text', 'label' => 'Synthetic value']],
+          ],
+        ],
+      ], JSON_THROW_ON_ERROR),
       'field_jurisdiction' => $jurisdiction->id(),
       'field_group' => $jurisdiction->id(),
     ]);

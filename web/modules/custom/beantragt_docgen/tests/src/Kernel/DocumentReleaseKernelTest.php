@@ -48,6 +48,7 @@ use Drupal\Core\Lock\LockBackendInterface;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\MockObject\MockObject;
 use Symfony\Component\DependencyInjection\Reference;
 use Symfony\Component\HttpFoundation\Session\Session;
@@ -68,6 +69,7 @@ use Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage;
  * applicant is identified positively.
  */
 #[Group('beantragt_docgen')]
+#[RunTestsInSeparateProcesses]
 final class DocumentReleaseKernelTest extends GroupKernelTestBase {
 
   use \Drupal\Tests\beantragt_docgen\Traits\DocgenReleaseTestTrait;
@@ -1222,7 +1224,7 @@ final class DocumentReleaseKernelTest extends GroupKernelTestBase {
     return new ExternalResponseService(
       $this->responses,
       $manager,
-      $this->container->get('file_system'),
+      $this->container->get('beantragt_private_files.deferred_file_delete'),
       $this->container->get('beantragt_private_files.store'),
       $scanner,
       new ApplicationDependentMutationLock($manager, $lock),

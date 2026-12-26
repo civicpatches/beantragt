@@ -181,6 +181,22 @@ final class StatusHardeningTest extends UnitTestCase {
   }
 
   /**
+   * Passes the requested jurisdiction to the public reference lookup.
+   */
+  public function testVerificationUsesRequestedJurisdiction(): void {
+    $builder = $this->createMock(StatusBuilder::class);
+    $builder->expects($this->once())
+      ->method('buildByReferenceAndApplicantEmail')
+      ->with('TEST-1', 'citizen@example.test', 'region')
+      ->willReturn(NULL);
+    $controller = $this->controller($builder, $this->verificationService(TRUE, 1));
+    $request = $this->request('citizen@example.test', '123456');
+    $request->query->set('jurisdiction', 'region');
+
+    self::assertSame(404, $controller->verifyReferenceCode('TEST-1', $request)->getStatusCode());
+  }
+
+  /**
    * An atomic successful claim allows only whitelisted timeline keys.
    */
   #[DataProvider('timelineActors')]

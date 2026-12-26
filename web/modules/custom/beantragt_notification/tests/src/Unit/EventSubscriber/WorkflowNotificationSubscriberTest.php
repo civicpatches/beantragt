@@ -72,7 +72,7 @@ final class WorkflowNotificationSubscriberTest extends UnitTestCase {
     $mailer = $this->createMock(NotificationMailer::class);
     $mailer->expects($this->once())
       ->method('sendCitizenNotification')
-      ->with($application, 'approval', $this->isType('array'));
+      ->with($application, 'approval', $this->isArray());
 
     $subscriber = new WorkflowNotificationSubscriber(
       $mailer,
@@ -156,7 +156,7 @@ final class WorkflowNotificationSubscriberTest extends UnitTestCase {
     $mailer = $this->createMock(NotificationMailer::class);
     $mailer->expects($this->once())
       ->method('sendCitizenNotification')
-      ->with($application, 'status_change', $this->isType('array'));
+      ->with($application, 'status_change', $this->isArray());
 
     $this->subscriber($mailer)->onWorkflowTransition(new WorkflowTransitionEvent(
       $application,
@@ -186,7 +186,7 @@ final class WorkflowNotificationSubscriberTest extends UnitTestCase {
     $mailer = $this->createMock(NotificationMailer::class);
     $mailer->expects($this->once())
       ->method('sendCitizenNotification')
-      ->with($application, 'status_change', $this->isType('array'));
+      ->with($application, 'status_change', $this->isArray());
 
     $this->subscriber($mailer)->onWorkflowTransition(new WorkflowTransitionEvent(
       $application,
@@ -207,7 +207,7 @@ final class WorkflowNotificationSubscriberTest extends UnitTestCase {
     $mailer = $this->createMock(NotificationMailer::class);
     $mailer->expects($this->once())
       ->method('sendCitizenNotification')
-      ->with($application, 'status_change', $this->isType('array'));
+      ->with($application, 'status_change', $this->isArray());
 
     $subscriber = new WorkflowNotificationSubscriber(
       $mailer,

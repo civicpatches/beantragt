@@ -87,6 +87,10 @@ networks:
         - subnet: 10.246.242.32/28
 ```
 
+## Adressen für eine Einzel-Jurisdiktion
+
+Mit `BEANTRAGT_SINGLE_JURISDICTION=<slug>` in `.env` entfällt der Jurisdiktions-Slug aus Seitenadressen und Mail-Links. Die Dienststelle bleibt Teil der Adresse. Neben `tenant-reserved` darf höchstens die eingestellte Jurisdiktion veröffentlicht sein. Ein leerer Wert verwendet die bisherigen Adressen. `NUXT_PUBLIC_DEFAULT_WORKSPACE` muss bei diesem Modus leer bleiben.
+
 ## Quellcode nach § 13 AGPL
 
 `BEANTRAGT_VERSION` in `.env` wird auf den Tag der installierten Fassung gesetzt, etwa `v0.3.0`. Compose übergibt den Tag und `NUXT_PUBLIC_SOURCE_URL` beim Start an Nuxt. Die Beispielkonfiguration verwendet `https://github.com/civicpatches/beantragt-ui-base/tree/{version}`. Nuxt ersetzt `{version}` durch den Tag und zeigt den Link **Quellcode (AGPL)** an. Die Vorlage benötigt einen Tag im Format `vX.Y.Z`. Bei leerem oder ungültigem Tag blendet die UI den Link zur Vorlage aus.
@@ -126,7 +130,7 @@ docker compose up -d --wait --wait-timeout 300
 
 Schließe den externen Zugang, pausiere Hintergrundprozesse und stoppe die alte UI sowie nginx und Drupal. Die Datenbank bleibt aktiv. Verwende durchgehend das bestehende Compose-Projekt mit seinen bisherigen Overrides. Gleiche den privaten Mount vor dem Stoppen mit der Konfiguration der laufenden Altinstallation ab. Prüfe die Wiederherstellung einer zusammengehörigen Sicherung aus Datenbank, privatem Volume und Anwendungsschlüssel mit dem alten Image. Verwahre den Anwendungsschlüssel separat. Das Update prüft damit einen bestehenden verschlüsselten Antragsdatensatz. Fehlt der Datensatz oder der passende Schlüssel, stoppt das Upgrade bis zur Wiederherstellung aus dem gesicherten Bestand.
 
-Erfasse die Volume-ID einmalig **im Verzeichnis des alten Releases**, im geschlossenen Wartungsfenster mit dem verifizierten Altvolume. Die ID ist unabhängig vom Anwendungsschlüssel. Gibt es bereits eine Markierung oder ID in der Datenbank, prüfe die Zuordnung anhand der dokumentierten Altinstallation, bevor du fortfährst.
+Erfasse die Volume-ID einmalig **im Verzeichnis des alten Releases**, im geschlossenen Wartungsfenster mit dem verifizierten Altvolume. Die ID ist unabhängig vom Anwendungsschlüssel. Gibt es bereits eine Markierung oder ID in der Datenbank, prüfe die Zuordnung anhand der dokumentierten Altinstallation vor dem Fortfahren.
 
 ```sh
 docker compose stop ui nginx drupal
@@ -211,6 +215,20 @@ Unter `DRUPAL_REVERSE_PROXY_ADDRESSES` werden die stabilen Quelladressen der ver
 Der Installer übernimmt `UI_PUBLIC_URL` beim ersten Start. Bei einer bestehenden Installation wird auch `beantragt_group.settings:frontend_base_url` aktualisiert. Die Links in Bestätigungs- und Einladungsmails werden geprüft.
 
 Für Test- oder Staging-Installationen, die nicht in Suchmaschinen erscheinen sollen, kann `NUXT_PUBLIC_ROBOTS_NOINDEX=true` in `.env` gesetzt werden, sodass `/robots.txt` alle Crawler sperrt und Antworten `noindex, nofollow` senden. Auf öffentlichen kommunalen Portalen bleibt der Wert leer oder `false`.
+
+## Dimensionierung des RAM-tmpfs für die maschinelle Falleinlieferung
+
+Die maschinelle Falleinlieferung (`POST /api/v1/staff/bulk/ingest/cases`) puffert eingehende Multipart-Anfragen (bis zu 68 MB je Aufruf) im RAM-basierten `/tmp` von nginx und verarbeitet hochgeladene Dokumente sowie das temporäre unkomprimierte interne Paket (bis zu 60 MiB) im RAM-basierten `/tmp` von Drupal, bevor es streamend verschlüsselt im privaten Speicher abgelegt wird. Um den gleichzeitigen tmpfs-Verbrauch zu begrenzen, beschränkt `docker/nginx.conf` die Parallelität auf `/api/v1/staff/bulk/ingest/cases` per `limit_conn` auf `2` gleichzeitige Anfragen (weitere erhalten HTTP `503`).
+
+Die mitgelieferte `compose.yaml` bindet `/tmp` bei `nginx` und `drupal` jeweils mit `256m` tmpfs ein. Diese `256m` sind das Minimum für den Standardbetrieb mit geringer Parallelität (2 gleichzeitige Falleinlieferungen in nginx und serialisierter Paketbau in Drupal). Wenn die maschinelle Falleinlieferung parallel zu laufenden Entpackvorgängen betrieben oder `limit_conn` über `2` erhöht wird, sollte `/tmp` über `compose.override.yaml` auf mindestens `512m` bei `drupal` (und bei erhöhtem `limit_conn` auch `512m` bei `nginx`) vergrößert werden:
+
+```yaml
+services:
+  drupal:
+    tmpfs: ["/tmp:size=512m,mode=1777"]
+  nginx:
+    tmpfs: ["/tmp:size=512m,mode=1777"]
+```
 
 ## Datenschutz vor der Formularfreigabe
 

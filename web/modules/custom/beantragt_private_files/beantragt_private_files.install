@@ -34,12 +34,9 @@ function beantragt_private_files_install(): void {
 }
 
 /**
- * Implements hook_requirements().
+ * Implements hook_runtime_requirements().
  */
-function beantragt_private_files_requirements(string $phase): array {
-  if ($phase !== 'runtime') {
-    return [];
-  }
+function beantragt_private_files_runtime_requirements(): array {
   $requirements = [];
   try {
     \Drupal::service('beantragt_private_files.store')->key();

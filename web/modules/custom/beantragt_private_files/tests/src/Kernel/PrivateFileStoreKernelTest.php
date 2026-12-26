@@ -23,11 +23,13 @@ use Drupal\file\FileInterface;
 use Drupal\jsonapi\JsonApiResource\ResourceObject;
 use Drupal\KernelTests\KernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Exercises file metadata, reference transactions, migration and access.
  */
 #[Group('beantragt_private_files')]
+#[RunTestsInSeparateProcesses]
 final class PrivateFileStoreKernelTest extends KernelTestBase {
 
   /**
@@ -395,7 +397,7 @@ final class PrivateFileStoreKernelTest extends KernelTestBase {
     $state->set(PrivateFileStore::LEGACY_STATE, TRUE);
     $state->set(PrivateFileStore::KEY_CHECK_STATE, 'invalid');
 
-    $requirements = beantragt_private_files_requirements('runtime');
+    $requirements = beantragt_private_files_runtime_requirements();
     self::assertSame(RequirementSeverity::Error, $requirements['beantragt_private_files_key']['severity']);
     self::assertSame(RequirementSeverity::Warning, $requirements['beantragt_private_files_transition']['severity']);
     self::assertSame(RequirementSeverity::Warning, $requirements['beantragt_private_files_verification']['severity']);
@@ -407,7 +409,7 @@ final class PrivateFileStoreKernelTest extends KernelTestBase {
       'timestamp' => $this->container->get('datetime.time')->getRequestTime(),
       'counts' => [],
     ]);
-    $requirements = beantragt_private_files_requirements('runtime');
+    $requirements = beantragt_private_files_runtime_requirements();
     self::assertSame(RequirementSeverity::OK, $requirements['beantragt_private_files_verification']['severity']);
   }
 

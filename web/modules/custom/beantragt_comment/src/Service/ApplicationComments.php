@@ -483,8 +483,10 @@ class ApplicationComments {
           return new JsonResponse(['error' => 'Attachment claim is invalid.'], Response::HTTP_UNPROCESSABLE_ENTITY);
         }
         $file = $file_storage->load($fid);
+        $account_id = (int) $this->account->id();
         if (!$file instanceof FileInterface
-          || (int) $file->getOwnerId() !== (int) $this->account->id()
+          || $account_id <= 0
+          || (int) $file->getOwnerId() !== $account_id
           || !$this->legacyCommentUploadMatchesApplication($file, $application_entity_id)) {
           return new JsonResponse(['error' => 'Attachment claim is invalid.'], Response::HTTP_UNPROCESSABLE_ENTITY);
         }
@@ -1470,7 +1472,9 @@ class ApplicationComments {
       return FALSE;
     }
 
-    if ($this->hasStaffCommentAccess($application) || (int) $application->getOwnerId() === (int) $account->id()) {
+    $account_id = (int) $account->id();
+    if ($this->hasStaffCommentAccess($application)
+      || ($account_id > 0 && (int) $application->getOwnerId() === $account_id)) {
       return TRUE;
     }
     if ($this->confirmedMailbox?->allowsRead($application, $account) !== TRUE) {
@@ -1934,10 +1938,12 @@ class ApplicationComments {
     $fresh_files = [];
     $fresh_reservations = [];
     $plaintext_bytes = 0;
+    $account_id = (int) $this->account->id();
     foreach ($file_ids as $file_id) {
       $file = $file_storage->load($file_id);
       if (!$file instanceof FileInterface
-        || (int) $file->getOwnerId() !== (int) $this->account->id()
+        || $account_id <= 0
+        || (int) $file->getOwnerId() !== $account_id
         || ($staff_receipt
           ? !str_starts_with((string) $file->getFileUri(), self::STAFF_RECEIPT_DIRECTORY . $application->id() . '/')
           : !$this->legacyCommentUploadMatchesApplication($file, (int) $application->id()))) {
@@ -1958,7 +1964,7 @@ class ApplicationComments {
         $attachment_id = $attachment instanceof ApplicationAttachmentInterface ? (int) $attachment->id() : 0;
         if ($attachment instanceof ApplicationAttachmentInterface
           && isset($reservations[$attachment_id])
-          && (int) $attachment->getOwnerId() === (int) $this->account->id()
+          && (int) $attachment->getOwnerId() === $account_id
           && (int) ($attachment->get('field_file')->target_id ?? 0) === $file_id
           && (int) ($attachment->get('field_claim_expires')->value ?? 0) > $this->requestTime()
           && $this->attachmentScanStatus($attachment) === AttachmentScanResult::STATUS_CLEAN
@@ -2425,6 +2431,7 @@ class ApplicationComments {
         || !$this->commentAttachmentMatchesApplication($attachment, $application)
         || (string) $attachment->get('field_field_id')->value !== self::COMMENT_ATTACHMENT_FIELD_ID
         || (string) $attachment->get('field_upload_status')->value !== 'uploaded'
+        || (int) $this->account->id() <= 0
         || (int) $attachment->getOwnerId() !== (int) $this->account->id()) {
         return $this->apiV1Error(
           'attachment.claim_invalid',

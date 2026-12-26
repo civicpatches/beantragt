@@ -7,6 +7,7 @@
 
 declare(strict_types=1);
 
+use Drupal\Core\Extension\Requirement\RequirementSeverity;
 use Drupal\beantragt_nachreichung\Repository\CoverCodeRepository;
 use Drupal\beantragt_nachreichung\Repository\EingangRepository;
 use Drupal\beantragt_nachreichung\Repository\NachforderungRepository;
@@ -62,16 +63,13 @@ function beantragt_nachreichung_update_10001(): string {
 }
 
 /**
- * Implements hook_requirements().
+ * Implements hook_runtime_requirements().
  *
  * Errors when identifiers of a stored key version can no longer be resolved
  * (key material missing or changed); warns per jurisdiction with cover
  * sheets on and no holiday region.
  */
-function beantragt_nachreichung_requirements(string $phase): array {
-  if ($phase !== 'runtime') {
-    return [];
-  }
+function beantragt_nachreichung_runtime_requirements(): array {
   $requirements = [];
   $hasher = \Drupal::service('beantragt_nachreichung.hasher');
   $broken = [];
@@ -83,7 +81,7 @@ function beantragt_nachreichung_requirements(string $phase): array {
   $requirements['beantragt_nachreichung_keys'] = [
     'title' => t('Cover sheet identifiers'),
     'value' => $broken === [] ? t('All key versions resolvable') : t('Cover sheet identifiers of key version @versions can no longer be resolved', ['@versions' => implode(', ', $broken)]),
-    'severity' => $broken === [] ? REQUIREMENT_OK : REQUIREMENT_ERROR,
+    'severity' => $broken === [] ? RequirementSeverity::OK : RequirementSeverity::Error,
   ];
   $section = \Drupal::service('beantragt_nachreichung.section');
   $missing = [];
@@ -101,7 +99,7 @@ function beantragt_nachreichung_requirements(string $phase): array {
       'title' => t('Cover sheets'),
       'value' => t('No holiday region for: @list', ['@list' => implode(', ', $missing)]),
       'description' => t('Cover sheets are on, but docgen.holidayRegion is missing; request letters and reprints are refused until it is set.'),
-      'severity' => REQUIREMENT_WARNING,
+      'severity' => RequirementSeverity::Warning,
     ];
   }
   return $requirements;

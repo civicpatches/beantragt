@@ -6,15 +6,15 @@ namespace Drupal\Tests\beantragt_compute\Unit\Plugin\ComputeFunction;
 
 use Drupal\beantragt_compute\Plugin\ComputeFunction\ApprovalTier;
 use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\CoversMethod;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 
 /**
  * Unit tests for the ApprovalTier compute function plugin.
- *
- * @coversDefaultClass \Drupal\beantragt_compute\Plugin\ComputeFunction\ApprovalTier
  */
 #[Group('beantragt_compute')]
+#[CoversMethod(ApprovalTier::class, 'compute')]
 class ApprovalTierTest extends UnitTestCase {
 
   /**
@@ -73,8 +73,6 @@ class ApprovalTierTest extends UnitTestCase {
 
   /**
    * Tests tier boundary resolution.
-   *
-   * @covers ::compute
    */
   #[DataProvider('tierBoundaryProvider')]
   public function testTierBoundaries(mixed $amount, string $expected): void {
@@ -102,8 +100,6 @@ class ApprovalTierTest extends UnitTestCase {
 
   /**
    * Tests that non-numeric/missing input defaults to the lowest tier.
-   *
-   * @covers ::compute
    */
   #[DataProvider('nonNumericProvider')]
   public function testNonNumericDefaultsToTeamLead(mixed $input): void {

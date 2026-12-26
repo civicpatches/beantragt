@@ -13,6 +13,7 @@ use Drupal\Core\Logger\RfcLoggerTrait;
 use Drupal\group\Entity\GroupInterface;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -24,6 +25,7 @@ use Psr\Log\LoggerInterface;
  * A status of the catalogue outside that set is no target of automation.
  */
 #[Group('beantragt_workflow')]
+#[RunTestsInSeparateProcesses]
 final class GoverningWorkflowLookupKernelTest extends GroupKernelTestBase {
 
   private const KEY_ENV = 'BEANTRAGT_APPLICATION_DATA_ENCRYPTION_KEY';

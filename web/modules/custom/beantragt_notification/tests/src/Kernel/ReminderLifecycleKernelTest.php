@@ -10,11 +10,13 @@ use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Core\Mail\MailManagerInterface;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Actual entity hooks and revisions maintain due dates across the lifecycle.
  */
 #[Group('beantragt_notification')]
+#[RunTestsInSeparateProcesses]
 final class ReminderLifecycleKernelTest extends GroupKernelTestBase {
 
   /**
@@ -62,7 +64,7 @@ final class ReminderLifecycleKernelTest extends GroupKernelTestBase {
       'label' => 'Schedule case',
       'field_reference_number' => 'TEST-127',
       'field_schema' => $form->id(),
-      'field_data' => '{"note":"synthetic"}',
+      'field_data' => '{}',
       'field_crm_data' => '{}',
       'field_workflow_status' => $first->id(),
       'field_email_confirmed' => FALSE,
@@ -196,7 +198,7 @@ final class ReminderLifecycleKernelTest extends GroupKernelTestBase {
         'label' => 'Cron fixture',
         'field_schema' => $form->id(),
         'field_reference_number' => 'CRON-' . count($apps),
-        'field_data' => '{"note":"synthetic"}',
+        'field_data' => '{}',
         'field_crm_data' => '{}',
         'field_workflow_status' => $workflow->id(),
         'field_email_confirmed' => $confirmed,
@@ -256,7 +258,7 @@ final class ReminderLifecycleKernelTest extends GroupKernelTestBase {
       'label' => 'User reminder fixture',
       'field_reference_number' => 'USER-REMINDER',
       'field_schema' => $form->id(),
-      'field_data' => '{"note":"synthetic"}',
+      'field_data' => '{}',
       'field_crm_data' => '{}',
       'field_workflow_status' => $status->id(),
       'field_email_confirmed' => TRUE,

@@ -21,6 +21,7 @@ use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use Opis\JsonSchema\CompliantValidator;
 use Opis\JsonSchema\Errors\ErrorFormatter;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\Yaml\Yaml;
@@ -35,6 +36,7 @@ use Symfony\Component\Yaml\Yaml;
  * publish (tests/fixtures/openapi, see the README there).
  */
 #[Group('beantragt_application')]
+#[RunTestsInSeparateProcesses]
 final class PublicFormContractFixtureKernelTest extends GroupKernelTestBase {
 
   use NativePrivateFilesTrait;
@@ -46,7 +48,7 @@ final class PublicFormContractFixtureKernelTest extends GroupKernelTestBase {
     'basic_auth', 'datetime', 'file', 'jsonapi', 'json_form_widget',
     'serialization', 'beantragt_schema', 'beantragt_workflow',
     'beantragt_workflow_status', 'beantragt_application', 'beantragt_group',
-    'beantragt_roles_api', 'beantragt_private_files',
+    'beantragt_roles_api', 'beantragt_private_files', 'beantragt_compute',
   ];
 
   /**
@@ -250,6 +252,17 @@ final class PublicFormContractFixtureKernelTest extends GroupKernelTestBase {
     $this->assertSame(['pattern' => '^5'], $fields['postal']['validation']);
     $this->assertSame(['minLength' => 5, 'maxLength' => 50], $fields['note']['validation']);
     $this->assertSame(['min' => 1, 'max' => 10, 'step' => 1], $fields['count']['validation']);
+    $this->assertArrayNotHasKey('computed', $fields['count']);
+    $this->assertTrue($fields['count']['required']);
+    $this->assertSame([
+      'id' => 'internal_tier',
+      'type' => 'text',
+      'label' => 'Tier',
+      'required' => FALSE,
+      'privacy' => ['kind' => 'other_personal'],
+      'computed' => TRUE,
+      'conditionalOn' => ['fieldId' => 'consent', 'value' => FALSE],
+    ], $fields['internal_tier']);
     $this->assertSame(['de' => ['label' => 'Art', 'options' => ['A' => 'Art A', 'B' => 'Art B']]], $fields['kind']['i18n']);
     $this->assertArrayNotHasKey('options', $fields['legacy_choice']);
     $this->assertSame(['autocomplete' => TRUE, 'map' => TRUE, 'boundary' => 'advisory'], $fields['address']['widget']);
@@ -277,6 +290,16 @@ final class PublicFormContractFixtureKernelTest extends GroupKernelTestBase {
       'unknown field type' => static function (object $body): void {
         $body->data->schema->sections[0]->fields[0]->type = 'signature';
       },
+      'exposed computation' => static function (object $body): void {
+        $field = $body->data->schema->sections[0]->fields[0];
+        $field->computed = (object) ['fn' => 'approvalTier', 'args' => ['count']];
+        $field->required = FALSE;
+      },
+      'required computed answer' => static function (object $body): void {
+        $field = $body->data->schema->sections[0]->fields[0];
+        $field->computed = TRUE;
+        $field->required = TRUE;
+      },
       'non-numeric file limit' => static function (object $body): void {
         $body->data->schema->sections[0]->fields[0]->validation = (object) ['maxFileSizeBytes' => 'large'];
       },
@@ -299,8 +322,14 @@ final class PublicFormContractFixtureKernelTest extends GroupKernelTestBase {
     $accepted = $submit->createApplication($request);
     $this->assertSame(201, $accepted->getStatusCode(), (string) $accepted->getContent());
     $this->assertMatchesContract($accepted, '/api/v1/applications', 'post');
+    $applications = $this->entityTypeManager()->getStorage('application')->loadMultiple();
+    $saved = reset($applications);
+    $this->assertSame('team_lead', json_decode($saved->getData(), TRUE)['internal_tier']);
 
     $cases = [
+      'unchecked required checkbox' => [['consent' => FALSE], 'consent', 'required'],
+      'missing required checkbox' => [['consent' => NULL], 'consent', 'required'],
+      'hidden calculation controls a required answer' => [['tier_reason' => NULL], 'tier_reason', 'required'],
       'missing required date' => [['start_date' => NULL], 'start_date', 'required'],
       'required field behind a dangling dependency' => [['callback_time' => NULL], 'callback_time', 'required'],
       'shown by a condition in the same section' => [['kind' => 'B'], 'kind_b_reason', 'required'],
@@ -316,7 +345,7 @@ final class PublicFormContractFixtureKernelTest extends GroupKernelTestBase {
       'number below min' => [['count' => 0], 'count', 'min'],
       'number above max' => [['count' => 11], 'count', 'max'],
       'number off step' => [['count' => '2.5'], 'count', 'step'],
-      'not a number' => [['count' => 'many'], 'count', 'number_format'],
+      'not a number' => [['count' => '3sdsdsds'], 'count', 'number_format'],
       'ambiguous decimal separator' => [['count' => '1.234'], 'count', 'number_ambiguous'],
       'invalid calendar date' => [['start_date' => '2026-02-30'], 'start_date', 'date'],
     ];
@@ -520,7 +549,22 @@ final class PublicFormContractFixtureKernelTest extends GroupKernelTestBase {
             ],
             ['id' => 'legacy_choice', 'type' => 'select', 'label' => 'Legacy choice'],
             ['id' => 'channel', 'type' => 'radio', 'label' => 'Channel', 'options' => ['mail', 'phone']],
-            ['id' => 'consent', 'type' => 'checkbox', 'label' => 'I agree to be contacted'],
+            ['id' => 'consent', 'type' => 'checkbox', 'required' => TRUE, 'label' => 'I agree to be contacted'],
+            [
+              'id' => 'internal_tier',
+              'type' => 'text',
+              'label' => 'Tier',
+              'required' => TRUE,
+              'computed' => ['fn' => 'approvalTier', 'args' => ['count']],
+              'conditionalOn' => ['fieldId' => 'consent', 'value' => FALSE],
+            ],
+            [
+              'id' => 'tier_reason',
+              'type' => 'text',
+              'label' => 'Reason',
+              'required' => TRUE,
+              'conditionalOn' => ['fieldId' => 'internal_tier', 'value' => 'team_lead'],
+            ],
             [
               'id' => 'consent_detail',
               'type' => 'text',
@@ -644,6 +688,7 @@ final class PublicFormContractFixtureKernelTest extends GroupKernelTestBase {
       'kind' => 'A',
       'channel' => 'phone',
       'consent' => TRUE,
+      'tier_reason' => 'Example',
       'consent_detail' => 'Mornings',
       'topics' => ['noise'],
       'address' => ['street' => 'Musterweg', 'houseNumber' => '1', 'postcode' => '12345', 'city' => 'Musterstadt'],

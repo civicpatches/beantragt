@@ -7,12 +7,12 @@ namespace Drupal\Tests\beantragt_delivery\Unit\Service;
 use Drupal\beantragt_delivery\Service\FitConnectMetadataDocumentBuilder;
 use Drupal\beantragt_delivery\Value\FitConnectSettings;
 use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\Group;
 
 /**
  * Tests FITKO metadata against the exact bytes selected for encryption.
- *
- * @group beantragt_delivery
  */
+#[Group('beantragt_delivery')]
 final class FitConnectMetadataDocumentBuilderTest extends UnitTestCase {
 
   /**

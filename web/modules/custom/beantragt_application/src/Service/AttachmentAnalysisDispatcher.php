@@ -384,8 +384,12 @@ final class AttachmentAnalysisDispatcher {
         '@exception' => get_class($e),
       ]);
     }
+    // Guzzle 8 exposes getResponse() only on ResponseException. With
+    // Guzzle 7, RequestException itself returns NULL for transport errors.
+    $has_response = $e !== NULL && method_exists($e, 'getResponse')
+      && $e instanceof RequestException && $e->getResponse() !== NULL;
     $dispatch_uncertain = $e instanceof ConnectException
-      || ($e instanceof RequestException && !$e->hasResponse());
+      || ($e instanceof RequestException && !$has_response);
     if ($dispatch_uncertain) {
       // The downstream request may still be running. Keep the initial durable
       // pending state and consume this queue item so the same private bytes are

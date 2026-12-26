@@ -32,9 +32,8 @@ use Symfony\Component\HttpFoundation\Request;
 
 /**
  * Tests workspace invite controller grant validation.
- *
- * @group beantragt_group
  */
+#[Group('beantragt_group')]
 #[Group('beantragt_group')]
 final class WorkspaceInviteControllerTest extends UnitTestCase {
 
@@ -571,7 +570,6 @@ final class WorkspaceInviteControllerTest extends UnitTestCase {
    */
   private function invokePrivate(WorkspaceInviteController $controller, string $method, array $args): mixed {
     $reflection = new \ReflectionMethod($controller, $method);
-    $reflection->setAccessible(TRUE);
 
     return $reflection->invokeArgs($controller, $args);
   }

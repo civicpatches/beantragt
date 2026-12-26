@@ -14,12 +14,14 @@ use Drupal\language\Entity\ConfigurableLanguage;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Psr\Log\LoggerInterface;
 
 /**
  * Verifies that Mailpit mode only allows internal PHP mail plugins.
  */
 #[Group('beantragt_notification')]
+#[RunTestsInSeparateProcesses]
 final class ForcedPhpMailManagerTest extends GroupKernelTestBase {
 
   /**

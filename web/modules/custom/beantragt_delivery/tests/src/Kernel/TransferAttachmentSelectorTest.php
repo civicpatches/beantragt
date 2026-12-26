@@ -20,6 +20,7 @@ use Drupal\Tests\beantragt_delivery\SyntheticDataContractRegistry;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use GuzzleHttp\ClientInterface;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Session\Session;
 use Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage;
@@ -28,6 +29,7 @@ use Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage;
  * Uses real original claims, revisioned applications and private managed files.
  */
 #[Group('beantragt_delivery')]
+#[RunTestsInSeparateProcesses]
 final class TransferAttachmentSelectorTest extends GroupKernelTestBase {
 
   /**
@@ -197,7 +199,10 @@ final class TransferAttachmentSelectorTest extends GroupKernelTestBase {
     $this->assertTrue($late->get('field_submission_revision_id')->isEmpty());
     $application->setNewRevision(TRUE);
     $files = [$original, $comment, $reply, $late];
-    $current_claims = array_map(static fn($file): array => ['attachmentId' => $file->uuid()], $files);
+    $current_claims = array_map(static fn($file): array => [
+      'attachmentId' => $file->uuid(),
+      'filename' => 'synthetic.pdf',
+    ], $files);
     $data = json_encode(['proof' => $current_claims], JSON_THROW_ON_ERROR);
     $application->set('field_data', $data);
     $application->refreshCrmDataFromSchema($data, $form);
@@ -236,7 +241,7 @@ final class TransferAttachmentSelectorTest extends GroupKernelTestBase {
     $this->claimAttachment($bound, $application, TRUE);
     $this->assertFalse($bound->get('field_submission_revision_id')->isEmpty());
 
-    $data = json_encode(['proof' => [['attachmentId' => $original->uuid()]]], JSON_THROW_ON_ERROR);
+    $data = json_encode(['proof' => [['attachmentId' => $original->uuid(), 'filename' => 'synthetic.pdf']]], JSON_THROW_ON_ERROR);
     $application->setNewRevision(TRUE);
     $application->set('field_data', $data);
     $application->refreshCrmDataFromSchema($data, $form);
@@ -274,8 +279,8 @@ final class TransferAttachmentSelectorTest extends GroupKernelTestBase {
     $late = $this->attachment($form);
     $this->claimAttachment($late, $application);
     $data = $this->container->get('beantragt_application.data_protection')->revealData(json_decode($application->getData(), TRUE));
-    $data['proof'][] = ['attachmentId' => $comment->uuid()];
-    $data['proof'][] = ['attachmentId' => $late->uuid()];
+    $data['proof'][] = ['attachmentId' => $comment->uuid(), 'filename' => 'synthetic.pdf'];
+    $data['proof'][] = ['attachmentId' => $late->uuid(), 'filename' => 'synthetic.pdf'];
     $json = json_encode($data, JSON_THROW_ON_ERROR);
     $application->setNewRevision(TRUE);
     $application->set('field_data', $json);
@@ -448,6 +453,7 @@ final class TransferAttachmentSelectorTest extends GroupKernelTestBase {
       'field_email_confirmed' => TRUE,
       'created' => time(),
     ]);
+    $application->setAttachmentClaims(['proof' => [$claim]]);
     $application->save();
     $this->claimAttachment($attachment, $application, TRUE);
     return [$form, $application, $attachment];

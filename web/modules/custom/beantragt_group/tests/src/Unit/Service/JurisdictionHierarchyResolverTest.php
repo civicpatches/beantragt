@@ -16,14 +16,20 @@ use Drupal\Core\Field\FieldItemListInterface;
 use Drupal\Core\Logger\LoggerChannelFactoryInterface;
 use Drupal\group\Entity\GroupInterface;
 use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\CoversMethod;
+use PHPUnit\Framework\Attributes\Group;
 use Psr\Log\LoggerInterface;
 
 /**
  * Tests the JurisdictionHierarchyResolver service.
- *
- * @group beantragt_group
- * @coversDefaultClass \Drupal\beantragt_group\Service\JurisdictionHierarchyResolver
  */
+#[Group('beantragt_group')]
+#[CoversMethod(JurisdictionHierarchyResolver::class, 'getRootJurisdictionId')]
+#[CoversMethod(JurisdictionHierarchyResolver::class, 'isChildJurisdiction')]
+#[CoversMethod(JurisdictionHierarchyResolver::class, 'getAllRootJurisdictionIds')]
+#[CoversMethod(JurisdictionHierarchyResolver::class, 'getDescendantIds')]
+#[CoversMethod(JurisdictionHierarchyResolver::class, 'getTermJurisdictionIds')]
+#[CoversMethod(JurisdictionHierarchyResolver::class, 'isSameOrDescendantById')]
 final class JurisdictionHierarchyResolverTest extends UnitTestCase {
 
   /**
@@ -284,7 +290,7 @@ final class JurisdictionHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getRootJurisdictionId
+   * A root jurisdiction resolves to itself.
    */
   public function testRootJurisdictionReturnsItself(): void {
     $root = $this->createMockGroup(10);
@@ -296,7 +302,7 @@ final class JurisdictionHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getRootJurisdictionId
+   * A direct child resolves to its parent.
    */
   public function testChildResolvesToParent(): void {
     $child = $this->createMockGroup(20, 'jur', 10);
@@ -312,7 +318,7 @@ final class JurisdictionHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getRootJurisdictionId
+   * Parent lookup respects the configured jurisdiction bundle.
    */
   public function testConfiguredJurisdictionBundleResolvesToParent(): void {
     $this->jurisdictionGroupType = 'jurisdiction';
@@ -329,7 +335,7 @@ final class JurisdictionHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getRootJurisdictionId
+   * Lookup follows multiple parent links to the root.
    */
   public function testDeepHierarchyResolvesToRoot(): void {
     $grandchild = $this->createMockGroup(30, 'jur', 20);
@@ -347,7 +353,7 @@ final class JurisdictionHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getRootJurisdictionId
+   * A cycle cannot supply a valid root.
    */
   public function testCircularReferenceDetection(): void {
     $groupA = $this->createMockGroup(1, 'jur', 2);
@@ -370,7 +376,7 @@ final class JurisdictionHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getRootJurisdictionId
+   * The resolver rejects a parent chain beyond the depth limit.
    */
   public function testParentDepthGuardFailsClosed(): void {
     $map = [];
@@ -392,7 +398,7 @@ final class JurisdictionHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getRootJurisdictionId
+   * A missing group yields no root or warning.
    */
   public function testNonExistentGroupFailsClosedWithoutWarning(): void {
     $this->groupStorage->method('load')
@@ -406,7 +412,7 @@ final class JurisdictionHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getRootJurisdictionId
+   * A group outside the jurisdiction bundle cannot supply a root.
    */
   public function testNonJurGroupTypeFailsClosed(): void {
     $org = $this->createMockGroup(5, 'org');
@@ -425,7 +431,7 @@ final class JurisdictionHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getRootJurisdictionId
+   * The resolver rejects a parent from another bundle.
    */
   public function testParentOfWrongBundleFailsClosed(): void {
     $child = $this->createMockGroup(20, 'jur', 10);
@@ -448,7 +454,7 @@ final class JurisdictionHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getRootJurisdictionId
+   * A missing parent yields no root or warning.
    */
   public function testMissingParentFailsClosedWithoutWarning(): void {
     $child = $this->createMockGroup(20, 'jur', 99);
@@ -466,7 +472,7 @@ final class JurisdictionHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::isChildJurisdiction
+   * A jurisdiction with a valid parent counts as a child.
    */
   public function testIsChildReturnsTrueForChild(): void {
     $child = $this->createMockGroup(20, 'jur', 10);
@@ -478,7 +484,7 @@ final class JurisdictionHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::isChildJurisdiction
+   * A root jurisdiction has no parent.
    */
   public function testIsChildReturnsFalseForRoot(): void {
     $root = $this->createMockGroup(10);
@@ -490,7 +496,7 @@ final class JurisdictionHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::isChildJurisdiction
+   * A missing group cannot count as a child.
    */
   public function testIsChildReturnsFalseForNonExistent(): void {
     $this->groupStorage->method('load')
@@ -504,7 +510,7 @@ final class JurisdictionHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::isChildJurisdiction
+   * Only jurisdiction groups can count as children.
    */
   public function testIsChildReturnsFalseForNonJurGroup(): void {
     $org = $this->createMockGroup(5, 'org');
@@ -523,7 +529,7 @@ final class JurisdictionHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getAllRootJurisdictionIds
+   * Each root ID occurs once in the result.
    */
   public function testGetAllRootJurisdictionIdsUsesDistinctIds(): void {
     $subSelect = $this->createMock(Select::class);
@@ -551,7 +557,7 @@ final class JurisdictionHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getDescendantIds
+   * A leaf has no descendants beyond itself.
    */
   public function testGetDescendantIdsLeafNode(): void {
     $root = $this->createMockGroup(10);
@@ -566,7 +572,7 @@ final class JurisdictionHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getDescendantIds
+   * Traversal includes the child jurisdictions.
    */
   public function testGetDescendantIdsWithChildren(): void {
     $root = $this->createMockGroup(10);
@@ -585,7 +591,7 @@ final class JurisdictionHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getDescendantIds
+   * Traversal respects the configured jurisdiction bundle.
    */
   public function testGetDescendantIdsAcceptsConfiguredJurisdictionChildren(): void {
     $this->jurisdictionGroupType = 'jurisdiction';
@@ -603,7 +609,7 @@ final class JurisdictionHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getDescendantIds
+   * Traversal stops when a child link closes a cycle.
    */
   public function testGetDescendantIdsCircularChildDetection(): void {
     $root = $this->createMockGroup(10);
@@ -628,7 +634,7 @@ final class JurisdictionHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getDescendantIds
+   * Traversal skips children outside the jurisdiction bundle.
    */
   public function testGetDescendantIdsSkipsNonJurChildren(): void {
     $root = $this->createMockGroup(10);
@@ -653,7 +659,7 @@ final class JurisdictionHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getDescendantIds
+   * The resolver warns about missing children and skips them.
    */
   public function testGetDescendantIdsSkipsMissingChildrenWithWarning(): void {
     $root = $this->createMockGroup(10);
@@ -676,7 +682,7 @@ final class JurisdictionHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getDescendantIds
+   * Traversal rejects a root from the wrong bundle.
    */
   public function testGetDescendantIdsRejectsWrongRootBundle(): void {
     $org = $this->createMockGroup(10, 'org');
@@ -700,7 +706,7 @@ final class JurisdictionHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getDescendantIds
+   * Descendant traversal stops at the depth limit.
    */
   public function testGetDescendantIdsDepthGuardStopsTraversal(): void {
     $root = $this->createMockGroup(1);
@@ -741,7 +747,7 @@ final class JurisdictionHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getTermJurisdictionIds
+   * Term lookup resolves a child jurisdiction through its root.
    */
   public function testGetTermJurisdictionIdsFromChildRoot(): void {
     $child = $this->createMockGroup(20, 'jur', 10);
@@ -761,7 +767,7 @@ final class JurisdictionHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getTermJurisdictionIds
+   * An invalid group yields no term jurisdictions.
    */
   public function testGetTermJurisdictionIdsFailsClosedForInvalidGroup(): void {
     $this->groupStorage->method('load')
@@ -772,7 +778,7 @@ final class JurisdictionHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::isSameOrDescendantById
+   * Equal IDs need no subtree lookup.
    */
   public function testIsSameOrDescendantAcceptsSameIdWithoutTreeLookup(): void {
     $this->groupStorage->expects($this->never())
@@ -782,7 +788,7 @@ final class JurisdictionHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::isSameOrDescendantById
+   * Invalid IDs cannot establish a subtree relationship.
    */
   public function testIsSameOrDescendantRejectsInvalidIds(): void {
     $this->assertFalse($this->resolver->isSameOrDescendantById(0, 10));
@@ -790,7 +796,7 @@ final class JurisdictionHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::isSameOrDescendantById
+   * The descendant tree determines membership for distinct IDs.
    */
   public function testIsSameOrDescendantUsesDescendantTree(): void {
     $root = $this->createMockGroup(10);

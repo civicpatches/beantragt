@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Drupal\beantragt_application\Controller;
 
+use Drupal\beantragt_schema\Service\FrontendLinks;
 use Drupal\beantragt_application\Delivery\DeliveryRoute;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
+use Drupal\beantragt_application\Exception\ApplicationDataValidationException;
 use Drupal\beantragt_application\ProfileConsentOffer;
 use Drupal\beantragt_application\ProfileConsentScope;
 use Drupal\beantragt_application\ProfileConsentText;
@@ -53,6 +55,36 @@ final class PublicApplicationApiController extends ControllerBase {
   private const IDENTITY_EMAIL_MAX_LENGTH = 254;
   private const UUID_PATTERN = '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i';
   private const EMAIL_PATTERN = '/^[^\s@]+@[^\s@]+\.[^\s@]+$/u';
+  private const GIVEN_NAME_IDS = [
+    'given_name',
+    'first_name',
+    'firstname',
+    'vorname',
+    'applicant_given_name',
+    'applicant_first_name',
+  ];
+  private const GIVEN_NAME_LABELS = [
+    'vorname',
+    'given name',
+    'first name',
+  ];
+  private const FAMILY_NAME_IDS = [
+    'family_name',
+    'last_name',
+    'lastname',
+    'surname',
+    'nachname',
+    'familienname',
+    'applicant_family_name',
+    'applicant_last_name',
+  ];
+  private const FAMILY_NAME_LABELS = [
+    'familienname',
+    'nachname',
+    'family name',
+    'last name',
+    'surname',
+  ];
 
   /**
    * Locales a submission may carry; each needs a profile consent text.
@@ -112,6 +144,7 @@ final class PublicApplicationApiController extends ControllerBase {
     ?PublicApplicationAttachmentClaimService $attachment_claims = NULL,
     ?EmailConfirmationTokenService $email_confirmation_tokens = NULL,
     ?ApplicantProfileSwitch $applicant_profile_switch = NULL,
+    private readonly FrontendLinks $frontendLinks = new FrontendLinks(),
   ) {
     $this->entityTypeManager = $entity_type_manager;
     $this->configFactory = $config_factory;
@@ -178,6 +211,7 @@ final class PublicApplicationApiController extends ControllerBase {
           $container->get('beantragt_application.public_attachment_claims'),
           $email_confirmation_tokens,
           $applicant_profile_switch,
+          $container->get('beantragt_schema.frontend_links'),
       );
   }
 
@@ -282,7 +316,7 @@ final class PublicApplicationApiController extends ControllerBase {
             $bounded['error']['details'] ?? [],
         );
     }
-    $bounded_data = $this->applyComputedSubmittedData($bounded['data'], $context);
+    $bounded_data = $this->submissionValidator->computedData($bounded['data'], $context['schemaDefinition'] ?? [], $this->computedEvaluator);
 
     $attachment_validation = $this->attachmentClaims->validateClaims($attributes['attachments'] ?? NULL, $form, $context, $trusted_owner_id);
     if ($attachment_validation['error'] !== NULL) {
@@ -305,8 +339,15 @@ final class PublicApplicationApiController extends ControllerBase {
     }
     $sanitized_data = $validation['data'];
 
+    $sensitive_ids = is_array($context['sensitiveFieldIds']) ? $context['sensitiveFieldIds'] : [];
     $identity = $this->normalizeIdentity($attributes['identity'] ?? NULL);
-    $full_name_match = $this->firstStringValueMatch($sanitized_data, $context['fullNameFieldIds']);
+    $direct_name_match = $this->firstStringValueMatch($sanitized_data, $context['fullNameFieldIds']);
+    $full_name_match = $direct_name_match ?? $this->composedNameMatch(
+      $sanitized_data,
+      $context['firstNameFieldIds'],
+      $context['lastNameFieldIds'],
+      $sensitive_ids,
+    );
     $email_match = $this->firstStringValueMatch($sanitized_data, $context['emailFieldIds']);
     $submitted_full_name = $full_name_match['value'] ?? $identity['fullName'] ?? NULL;
     $schema_email = $this->normalizeEmail($email_match['value'] ?? NULL);
@@ -351,14 +392,16 @@ final class PublicApplicationApiController extends ControllerBase {
         return $this->errorResponse('application.owner_unavailable', 'Application owner is not configured.', Response::HTTP_INTERNAL_SERVER_ERROR);
       }
 
-      $sensitive_ids = is_array($context['sensitiveFieldIds']) ? $context['sensitiveFieldIds'] : [];
       $full_name_source_sensitive = isset($full_name_match['fieldId']) && isset($sensitive_ids[$full_name_match['fieldId']]);
       $email_source_sensitive = isset($email_match['fieldId']) && isset($sensitive_ids[$email_match['fieldId']]);
 
+      $supplemental = [];
       if ($submitted_full_name !== NULL && !$context['hasCrmFullNameField'] && !$full_name_source_sensitive) {
+        $supplemental[] = 'applicant_full_name';
         $sanitized_data['applicant_full_name'] = $submitted_full_name;
       }
       if ($schema_email !== NULL && !$context['hasCrmEmailField'] && !$email_source_sensitive) {
+        $supplemental[] = 'applicant_email';
         $sanitized_data['applicant_email'] = $applicant_email;
       }
 
@@ -400,6 +443,8 @@ final class PublicApplicationApiController extends ControllerBase {
           );
         }
         $attachment_validation = $locked_attachment_validation;
+        // Analysis can change claim metadata while we acquire locks.
+        $sanitized_data = array_replace($sanitized_data, array_intersect_key($attachment_validation['byField'], $sanitized_data));
 
         $transaction = $this->database->startTransaction();
         $application_values = $this->applicationCreateValues($form, $context, $sanitized_data, $applicant_email, $status_token, $owner_id, $submission_locale, $confirmation_values)
@@ -409,6 +454,8 @@ final class PublicApplicationApiController extends ControllerBase {
         if (!$application instanceof ApplicationInterface) {
           throw new EntityStorageException('Application storage returned an invalid entity.');
         }
+        $application->setAttachmentClaims($attachment_validation['byField']);
+        $application->setSupplementalIdentityFields($supplemental);
         $application->setSubmitStatusUrl($this->publicStatusFrontendUrl($form, $context, $status_token));
         $application->save();
         $visible_attachments = $this->attachmentClaims->visibleEntities($attachment_validation['entities'], $sanitized_data);
@@ -442,9 +489,17 @@ final class PublicApplicationApiController extends ControllerBase {
         $this->logger->warning('Public application v1 submission validation failed for form @form.', ['@form' => $form->uuid()]);
         return $this->errorResponse('application.save_failed', 'Application could not be saved.', Response::HTTP_UNPROCESSABLE_ENTITY);
       }
-      catch (EntityStorageException) {
+      catch (EntityStorageException $exception) {
         $this->rollBack($transaction);
-        $this->logger->error('Public application v1 storage failed for form @form.', ['@form' => $form->uuid()]);
+        $cause = $exception->getPrevious();
+        while ($cause instanceof EntityStorageException) {
+          $cause = $cause->getPrevious();
+        }
+        $this->logger->error('Public application v1 storage failed for form @form, field @field, reason @reason.', [
+          '@form' => $form->uuid(),
+          '@field' => $cause instanceof ApplicationDataValidationException ? $cause->field : '',
+          '@reason' => $cause instanceof ApplicationDataValidationException ? $cause->reason : 'storage',
+        ]);
         return $this->errorResponse('application.save_failed', 'Application could not be saved.', Response::HTTP_INTERNAL_SERVER_ERROR);
       }
       catch (\Throwable) {
@@ -557,6 +612,8 @@ final class PublicApplicationApiController extends ControllerBase {
 
     $fields = [];
     $full_name_ids = [];
+    $first_name_ids = [];
+    $last_name_ids = [];
     $email_ids = [];
     $sensitive_ids = [];
     $has_crm_full_name = FALSE;
@@ -585,6 +642,12 @@ final class PublicApplicationApiController extends ControllerBase {
         if (($field['crm_key'] ?? NULL) === 'person.email') {
           $has_crm_email = TRUE;
         }
+        if ($this->isGivenNameField($field)) {
+          $first_name_ids[] = (string) $field['id'];
+        }
+        if ($this->isFamilyNameField($field)) {
+          $last_name_ids[] = (string) $field['id'];
+        }
         if ($this->isFullNameField($field)) {
           $full_name_ids[] = (string) $field['id'];
         }
@@ -598,7 +661,8 @@ final class PublicApplicationApiController extends ControllerBase {
     }
 
     $auth = $this->submissionValidator->normalizeAuth($schema['auth'] ?? NULL);
-    if ($full_name_ids === [] && !array_key_exists('fullName', $auth['collect'])) {
+    $has_name_parts = $first_name_ids !== [] && $last_name_ids !== [];
+    if ($full_name_ids === [] && !$has_name_parts && !array_key_exists('fullName', $auth['collect'])) {
       $auth['collect']['fullName'] = 'required';
     }
     if ($email_ids === [] && !array_key_exists('email', $auth['collect'])) {
@@ -620,6 +684,8 @@ final class PublicApplicationApiController extends ControllerBase {
       'schemaDefinition' => $schema,
       'fields' => $fields,
       'fullNameFieldIds' => $full_name_ids,
+      'firstNameFieldIds' => $first_name_ids,
+      'lastNameFieldIds' => $last_name_ids,
       'emailFieldIds' => $email_ids,
       'sensitiveFieldIds' => $sensitive_ids,
       'protectIdentityLinkage' => $protect_identity_linkage,
@@ -630,66 +696,6 @@ final class PublicApplicationApiController extends ControllerBase {
       'routeOrganisation' => $route_organisation,
       'group' => $legacy_group,
     ];
-  }
-
-  /**
-   * Applies server-authoritative computed field values before validation.
-   *
-   * @param array<string, mixed> $data
-   *   Bounded submitted data.
-   * @param array<string, mixed> $context
-   *   Submission context.
-   *
-   * @return array<string, mixed>
-   *   Submitted data with every declared computed field overwritten.
-   */
-  private function applyComputedSubmittedData(array $data, array $context): array {
-    $schema = $context['schemaDefinition'] ?? NULL;
-    if (!is_array($schema)) {
-      return $data;
-    }
-
-    $computed_ids = $this->computedFieldIds($schema);
-    if ($computed_ids === []) {
-      return $data;
-    }
-
-    $computed = $this->computedEvaluator?->evaluate($schema, $data) ?? [];
-    foreach ($computed_ids as $field_id) {
-      $data[$field_id] = $computed[$field_id] ?? NULL;
-    }
-    return $data;
-  }
-
-  /**
-   * Returns every field id declared as computed in a schema definition.
-   *
-   * @return string[]
-   *   Computed field ids.
-   */
-  private function computedFieldIds(array $schema): array {
-    if ($this->computedEvaluator instanceof ComputedFieldEvaluatorInterface) {
-      return $this->computedEvaluator->computedFieldIds($schema);
-    }
-
-    $ids = [];
-    $seen = [];
-    foreach (($schema['sections'] ?? []) as $section) {
-      if (!is_array($section)) {
-        continue;
-      }
-      foreach (($section['fields'] ?? []) as $field) {
-        if (!is_array($field) || !isset($field['computed']) || !is_string($field['id'] ?? NULL) || $field['id'] === '') {
-          continue;
-        }
-        if (isset($seen[$field['id']])) {
-          continue;
-        }
-        $seen[$field['id']] = TRUE;
-        $ids[] = $field['id'];
-      }
-    }
-    return $ids;
   }
 
   /**
@@ -833,29 +839,22 @@ final class PublicApplicationApiController extends ControllerBase {
    * Builds the public frontend status URL for the initial confirmation mail.
    */
   private function publicStatusFrontendUrl(FormSchemaInterface $form, array $context, string $status_token): ?string {
-    $base_url = $this->frontendBaseUrl();
-    if ($base_url === '') {
-      return NULL;
-    }
-
     $jurisdiction_slug = $this->groupSlug($context['jurisdiction'] ?? NULL);
     if ($jurisdiction_slug === NULL) {
       return NULL;
     }
 
-    $path = '/' . rawurlencode($jurisdiction_slug);
     $route_organisation = $context['routeOrganisation'] ?? NULL;
     $organisation_slug = $route_organisation instanceof GroupInterface ? $this->groupSlug($route_organisation) : NULL;
-    if ($organisation_slug !== NULL) {
-      $path .= '/' . rawurlencode($organisation_slug);
-    }
-
     $form_uuid = $form->uuid();
     if (!is_string($form_uuid) || $form_uuid === '') {
       return NULL;
     }
 
-    return $base_url . $path . '/form/' . rawurlencode($form_uuid) . '/status/' . rawurlencode($status_token);
+    return $this->frontendLinks->absoluteUrl(
+      (string) $this->config('beantragt_group.settings')->get('frontend_base_url'),
+      $this->frontendLinks->formPath($form_uuid, $jurisdiction_slug, $organisation_slug, $status_token),
+    );
   }
 
   /**
@@ -866,26 +865,6 @@ final class PublicApplicationApiController extends ControllerBase {
       $this->dataProtection = new ApplicationDataProtectionService($this->entityTypeManager, $this->logger);
     }
     return $this->dataProtection;
-  }
-
-  /**
-   * Resolves the configured frontend base URL for mail links.
-   */
-  private function frontendBaseUrl(): string {
-    $base_url = trim((string) ($this->config('beantragt_group.settings')->get('frontend_base_url') ?? ''));
-    if ($base_url === '') {
-      return '';
-    }
-
-    $parts = parse_url($base_url);
-    if (!is_array($parts)
-      || empty($parts['scheme'])
-      || empty($parts['host'])
-      || !in_array(strtolower((string) $parts['scheme']), ['http', 'https'], TRUE)) {
-      return '';
-    }
-
-    return rtrim($base_url, '/');
   }
 
   /**
@@ -1072,6 +1051,28 @@ final class PublicApplicationApiController extends ControllerBase {
   }
 
   /**
+   * Builds an applicant name from separate given and family name fields.
+   *
+   * Returns a sensitive field ID whenever either part is sensitive so callers
+   * never copy protected values into synthetic identity keys.
+   *
+   * @return array{value: string, fieldId: string}|null
+   *   Composed full name and representative source field id.
+   */
+  private function composedNameMatch(array $data, array $first_name_ids, array $last_name_ids, array $sensitive_ids): ?array {
+    $first = $this->firstStringValueMatch($data, $first_name_ids);
+    $last = $this->firstStringValueMatch($data, $last_name_ids);
+    if ($first === NULL || $last === NULL || $first['fieldId'] === $last['fieldId']) {
+      return NULL;
+    }
+    $field_id = isset($sensitive_ids[$first['fieldId']]) ? $first['fieldId'] : $last['fieldId'];
+    return [
+      'value' => $first['value'] . ' ' . $last['value'],
+      'fieldId' => $field_id,
+    ];
+  }
+
+  /**
    * Normalizes an email input.
    */
   private function normalizeEmail(mixed $email): ?string {
@@ -1087,6 +1088,32 @@ final class PublicApplicationApiController extends ControllerBase {
    */
   private function isRequiredRequirement(mixed $value): bool {
     return $value === TRUE || $value === 'required';
+  }
+
+  /**
+   * Detects given-name fields matching the frontend identity helper.
+   */
+  private function isGivenNameField(array $field): bool {
+    if (($field['crm_key'] ?? NULL) === 'person.first_name') {
+      return TRUE;
+    }
+    if (in_array($this->normalizedFieldId($field['id'] ?? NULL), self::GIVEN_NAME_IDS, TRUE)) {
+      return TRUE;
+    }
+    return in_array(mb_strtolower(trim((string) ($field['label'] ?? ''))), self::GIVEN_NAME_LABELS, TRUE);
+  }
+
+  /**
+   * Detects family-name fields matching the frontend identity helper.
+   */
+  private function isFamilyNameField(array $field): bool {
+    if (($field['crm_key'] ?? NULL) === 'person.last_name') {
+      return TRUE;
+    }
+    if (in_array($this->normalizedFieldId($field['id'] ?? NULL), self::FAMILY_NAME_IDS, TRUE)) {
+      return TRUE;
+    }
+    return in_array(mb_strtolower(trim((string) ($field['label'] ?? ''))), self::FAMILY_NAME_LABELS, TRUE);
   }
 
   /**

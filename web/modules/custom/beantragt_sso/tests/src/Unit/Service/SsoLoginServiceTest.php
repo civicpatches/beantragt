@@ -25,6 +25,7 @@ use OneLogin\Saml2\Auth;
 use OneLogin\Saml2\ValidationError;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Drupal\beantragt_sso\Exception\SsoAuthenticationException;
+use PHPUnit\Framework\Attributes\Group;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\RequestStack;
@@ -34,9 +35,8 @@ use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 
 /**
  * Tests SSO login coordination.
- *
- * @group beantragt_sso
  */
+#[Group('beantragt_sso')]
 final class SsoLoginServiceTest extends UnitTestCase {
 
   /**

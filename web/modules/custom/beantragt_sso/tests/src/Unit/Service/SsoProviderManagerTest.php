@@ -9,14 +9,14 @@ use Drupal\beantragt_sso\Service\SsoProviderManager;
 use Drupal\Core\Config\Config;
 use Drupal\Core\Config\ConfigFactoryInterface;
 use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\Group;
 use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
 /**
  * Tests SSO provider gating and mock enablement.
- *
- * @group beantragt_sso
  */
+#[Group('beantragt_sso')]
 final class SsoProviderManagerTest extends UnitTestCase {
 
   /**

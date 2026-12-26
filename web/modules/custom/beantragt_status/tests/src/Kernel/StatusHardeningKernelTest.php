@@ -8,6 +8,7 @@ use Drupal\beantragt_status\Controller\StatusController;
 use Drupal\Core\Entity\ContentEntityInterface;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Event\TerminateEvent;
@@ -18,6 +19,7 @@ use Symfony\Component\HttpKernel\KernelEvents;
  * Exercises real OTP storage, termination mail and token expiry queries.
  */
 #[Group('beantragt_status')]
+#[RunTestsInSeparateProcesses]
 final class StatusHardeningKernelTest extends GroupKernelTestBase {
 
   /**

@@ -13,12 +13,12 @@ use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
 use GuzzleHttp\Psr7\Response;
+use PHPUnit\Framework\Attributes\Group;
 
 /**
  * Verifies bounded reply transport contracts without external requests.
- *
- * @group beantragt_delivery
  */
+#[Group('beantragt_delivery')]
 final class FitConnectReplyApiClientTest extends UnitTestCase {
 
   private const ID = '11111111-1111-4111-8111-111111111111';

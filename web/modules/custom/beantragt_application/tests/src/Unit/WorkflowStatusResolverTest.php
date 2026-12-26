@@ -9,12 +9,12 @@ use Drupal\Core\Entity\EntityInterface;
 use Drupal\Core\Entity\FieldableEntityInterface;
 use Drupal\Core\Field\FieldItemListInterface;
 use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\Group;
 
 /**
  * Tests workflow status resolution for application entities.
- *
- * @group beantragt_application
  */
+#[Group('beantragt_application')]
 class WorkflowStatusResolverTest extends UnitTestCase {
 
   /**

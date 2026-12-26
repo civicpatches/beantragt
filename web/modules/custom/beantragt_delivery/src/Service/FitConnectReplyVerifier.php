@@ -286,7 +286,7 @@ final class FitConnectReplyVerifier {
       $private_parameters = ['kty', 'n', 'e', 'd', 'p', 'q', 'dp', 'dq', 'qi', 'alg', 'kid'];
       $key = new JWK(array_intersect_key($private, array_flip($private_parameters)));
       $decrypter = new JWEDecrypter(new AlgorithmManager([new RSAOAEP256(), new A256GCM()]));
-      if (!$decrypter->decryptUsingKey($jwe, $key, 0)) {
+      if (!FitConnectJose::decrypt($decrypter, $jwe, $key)) {
         $this->fail();
       }
       $bytes = $jwe->getPayload();

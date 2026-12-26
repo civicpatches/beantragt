@@ -301,11 +301,32 @@ class OtpService {
   }
 
   /**
-   * Returns TRUE for service and agent accounts excluded from mail login.
+   * Returns TRUE for technical accounts excluded from interactive mail login.
    */
   public static function isNonInteractiveAccount(AccountInterface $account): bool {
-    return BeantragtRoles::isServiceAccount($account)
-      || in_array('bulk_agent', $account->getRoles(), TRUE);
+    if (BeantragtRoles::isServiceAccount($account)
+      || in_array('bulk_agent', $account->getRoles(), TRUE)
+      || in_array('bulk_ingest', $account->getRoles(), TRUE)) {
+      return TRUE;
+    }
+    if (\Drupal::hasContainer() && \Drupal::hasService('beantragt_bulk.ingest_account')) {
+      try {
+        return (bool) \Drupal::service('beantragt_bulk.ingest_account')->isIngestActor($account);
+      }
+      catch (\Throwable $error) {
+        if (\Drupal::hasService('logger.factory')) {
+          \Drupal::logger('beantragt_passwordless')->error(
+            'Bulk ingest actor check failed closed for uid @uid: @class',
+            [
+              '@uid' => (int) $account->id(),
+              '@class' => $error::class,
+            ],
+          );
+        }
+        return TRUE;
+      }
+    }
+    return FALSE;
   }
 
   /**
@@ -632,6 +653,7 @@ class OtpService {
    * Runs Drupal's login finalizer behind a testable boundary.
    */
   protected function performLoginFinalize(User $user): void {
+    // @todo https://www.drupal.org/node/3379194 Use LoginFinalizer from Drupal 11.5.
     user_login_finalize($user);
   }
 

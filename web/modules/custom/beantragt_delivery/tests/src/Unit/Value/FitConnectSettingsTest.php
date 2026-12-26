@@ -8,12 +8,12 @@ use Drupal\beantragt_delivery\Value\FitConnectSettings;
 use Drupal\Core\Config\ConfigFactoryInterface;
 use Drupal\Core\Config\ImmutableConfig;
 use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\Group;
 
 /**
  * Tests FIT-Connect settings normalization.
- *
- * @group beantragt_delivery
  */
+#[Group('beantragt_delivery')]
 final class FitConnectSettingsTest extends UnitTestCase {
 
   /**

@@ -11,6 +11,7 @@ use Drupal\user\Entity\User;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\JsonResponse;
 
@@ -19,6 +20,7 @@ use Symfony\Component\HttpFoundation\JsonResponse;
  */
 #[CoversClass(ApplicationAssignmentController::class)]
 #[Group('beantragt_application')]
+#[RunTestsInSeparateProcesses]
 final class AssignmentNoteKernelTest extends GroupKernelTestBase {
 
   /**

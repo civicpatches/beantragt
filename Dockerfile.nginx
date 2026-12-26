@@ -33,6 +33,7 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
     CMD wget -q -O /dev/null http://127.0.0.1:8080/user/login || exit 1
 
 LABEL ai.beantragt.php-fpm.transports="tcp socket"
+LABEL ai.beantragt.worker-proxy.config="true"
 
 USER nginx
 

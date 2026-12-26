@@ -8,13 +8,15 @@ use Drupal\beantragt_workflow_status\Entity\WorkflowStatusInterface;
 use Drupal\group\Entity\GroupInterface;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use Drupal\user\UserInterface;
+use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Tests tenant access against real workflow status entities.
- *
- * @group beantragt_group
- * @group beantragt_workflow_status
  */
+#[Group('beantragt_group')]
+#[Group('beantragt_workflow_status')]
+#[RunTestsInSeparateProcesses]
 final class WorkflowStatusCrossJurisdictionAccessTest extends GroupKernelTestBase {
 
   /**

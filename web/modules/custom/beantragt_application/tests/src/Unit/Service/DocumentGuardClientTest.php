@@ -44,6 +44,8 @@ final class DocumentGuardClientTest extends UnitTestCase {
       'BEANTRAGT_RAG_SERVICE_API_KEY',
       'BEANTRAGT_RAG_SERVICE_ALLOW_HTTP',
       'BEANTRAGT_RAG_SERVICE_TIMEOUT_SECONDS',
+      'BEANTRAGT_RAG_ENABLED',
+      'BEANTRAGT_DOCUMENT_GUARD_BASE_URL',
       'BEANTRAGT_DOCUMENT_GUARD_LOCAL_HOSTS',
       'IS_DDEV_PROJECT',
       'BEANTRAGT_ENV',
@@ -64,10 +66,17 @@ final class DocumentGuardClientTest extends UnitTestCase {
   }
 
   /**
-   * A valid derivative is authenticated and verified byte for byte.
+   * Both transports verify a valid derivative byte for byte.
    */
-  public function testCreateDerivativeUsesTenantAuthAndValidatesDerivative(): void {
-    $this->configure();
+  #[DataProvider('guardTransports')]
+  public function testCreateDerivativeUsesLocalGuardAndValidatesDerivative(bool $direct): void {
+    if ($direct) {
+      putenv('BEANTRAGT_RAG_ENABLED=false');
+      putenv('BEANTRAGT_DOCUMENT_GUARD_BASE_URL=http://rag-extractor:8090');
+    }
+    else {
+      $this->configure();
+    }
     $source = '%PDF- original';
     $derivative = '%PDF- derivative';
     $report = $this->report('redacted', [
@@ -78,11 +87,17 @@ final class DocumentGuardClientTest extends UnitTestCase {
     $client = $this->createMock(ClientInterface::class);
     $client->expects($this->once())
       ->method('request')
-      ->willReturnCallback(function (string $method, string $url, array $options) use ($source, $report, $derivative): Response {
+      ->willReturnCallback(function (string $method, string $url, array $options) use ($source, $report, $derivative, $direct): Response {
         $this->assertSame('POST', $method);
-        $this->assertSame('http://rag-service:8080/v1/document-guard/derivatives', $url);
-        $this->assertSame('Bearer test-rag-service-key-with-at-least-thirty-two-bytes', $options[RequestOptions::HEADERS]['Authorization']);
-        $this->assertSame('kommune-a', $options[RequestOptions::HEADERS]['X-Beantragt-Tenant']);
+        if ($direct) {
+          $this->assertSame('http://rag-extractor:8090/v1/redact', $url);
+          $this->assertSame(['Accept' => 'application/json'], $options[RequestOptions::HEADERS]);
+        }
+        else {
+          $this->assertSame('http://rag-service:8080/v1/document-guard/derivatives', $url);
+          $this->assertSame('Bearer test-rag-service-key-with-at-least-thirty-two-bytes', $options[RequestOptions::HEADERS]['Authorization']);
+          $this->assertSame('kommune-a', $options[RequestOptions::HEADERS]['X-Beantragt-Tenant']);
+        }
         $this->assertFalse($options[RequestOptions::ALLOW_REDIRECTS]);
         $this->assertFalse($options[RequestOptions::HTTP_ERRORS]);
         $this->assertSame('', $options[RequestOptions::PROXY]);
@@ -107,6 +122,56 @@ final class DocumentGuardClientTest extends UnitTestCase {
       json_encode($report, JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR),
       $result['reportJson'],
     );
+  }
+
+  /**
+   * Supplies the existing RAG transport and the isolated extractor.
+   */
+  public static function guardTransports(): array {
+    return ['RAG service' => [FALSE], 'direct extractor' => [TRUE]];
+  }
+
+  /**
+   * A misconfigured extractor endpoint fails before bytes can be sent.
+   */
+  public function testDirectExtractorRejectsNonLocalEndpoint(): void {
+    putenv('BEANTRAGT_RAG_ENABLED=false');
+    putenv('BEANTRAGT_DOCUMENT_GUARD_BASE_URL=https://guard.example.test');
+    $client = $this->createMock(ClientInterface::class);
+    $client->expects($this->never())->method('request');
+
+    $this->expectException(\RuntimeException::class);
+    $this->expectExceptionMessage('document_guard.invalid_configuration');
+    (new DocumentGuardClient($client))->createDerivative('%PDF- original', 'application/pdf');
+  }
+
+  /**
+   * The direct transport preserves the stable errors used by callers.
+   */
+  #[DataProvider('extractorFailures')]
+  public function testDirectExtractorPreservesStableErrors(string $method, array $args, string $path, string $raw, string $code): void {
+    putenv('BEANTRAGT_RAG_ENABLED=false');
+    putenv('BEANTRAGT_DOCUMENT_GUARD_BASE_URL=http://rag-extractor:8090');
+    $client = $this->createMock(ClientInterface::class);
+    $client->expects($this->once())
+      ->method('request')
+      ->with('POST', 'http://rag-extractor:8090/v1/' . $path)
+      ->willReturn(new Response(422, [], json_encode(['error' => ['code' => $raw]], JSON_THROW_ON_ERROR)));
+
+    $this->expectException(\RuntimeException::class);
+    $this->expectExceptionMessage('document_guard.' . $code);
+    (new DocumentGuardClient($client))->$method('%PDF- original', ...$args);
+  }
+
+  /**
+   * Supplies each operation with an allowlisted extractor failure.
+   */
+  public static function extractorFailures(): array {
+    return [
+      'render' => ['renderPages', [], 'render', 'render.output_limit', 'render_output_limit'],
+      'codes' => ['readCodes', ['application/pdf'], 'codes', 'source.invalid_pdf', 'invalid_pdf'],
+      'split' => ['splitPdf', [[[1, 1]]], 'split', 'split.invalid_ranges', 'invalid_ranges'],
+    ];
   }
 
   /**
@@ -419,6 +484,58 @@ final class DocumentGuardClientTest extends UnitTestCase {
       ],
       ],
     ];
+  }
+
+  /**
+   * Oversized valid page images report render_output_limit; bad bytes do not.
+   */
+  public function testRenderPagesDistinguishesOutputLimitFromInvalidEnvelope(): void {
+    $this->configure();
+    $jpeg_prefix = "\xFF\xD8\xFF\xE0";
+    $page_entry = static fn (int $number, string $data): array => [
+      'page' => $number,
+      'mediaType' => 'image/jpeg',
+      'data' => base64_encode($data),
+    ];
+    $three_mib = $jpeg_prefix . str_repeat("\x00", 3145728 - strlen($jpeg_prefix));
+    $cases = [
+      'single page over 4 MiB' => [
+        [
+          'pages' => [$page_entry(1, $jpeg_prefix . str_repeat("\x00", 4194305 - strlen($jpeg_prefix)))],
+          'pageCount' => 1,
+          'truncated' => FALSE,
+        ],
+        'document_guard.render_output_limit',
+      ],
+      'total over 8 MiB' => [
+        [
+          'pages' => [$page_entry(1, $three_mib), $page_entry(2, $three_mib), $page_entry(3, $three_mib)],
+          'pageCount' => 3,
+          'truncated' => FALSE,
+        ],
+        'document_guard.render_output_limit',
+      ],
+      'oversized bad signature' => [
+        [
+          'pages' => [$page_entry(1, 'GIF89a' . str_repeat("\x00", 4194305 - 6))],
+          'pageCount' => 1,
+          'truncated' => FALSE,
+        ],
+        'document_guard.invalid_envelope',
+      ],
+    ];
+
+    foreach ($cases as $label => [$envelope, $expected_code]) {
+      $client = $this->createMock(ClientInterface::class);
+      $client->method('request')->willReturn(new Response(200, [], json_encode($envelope, JSON_THROW_ON_ERROR)));
+      try {
+        (new DocumentGuardClient($client))->renderPages('%PDF- original');
+        $this->fail($label . ' was unexpectedly accepted.');
+      }
+      catch (\RuntimeException $exception) {
+        $this->assertSame($expected_code, $exception->getMessage(), $label);
+      }
+    }
   }
 
   /**

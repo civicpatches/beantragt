@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Drupal\beantragt_notification\Service;
 
+use Drupal\beantragt_schema\Service\FrontendLinks;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_application\Service\ApplicationDataProtectionService;
 use Drupal\beantragt_workflow_status\Entity\WorkflowStatusInterface;
@@ -55,6 +56,8 @@ class NotificationMailer {
    *   The acting account, when assignment self-notifications can be checked.
    * @param \Drupal\beantragt_notification\Service\NotificationOutcomeCollector|null $outcomeCollector
    *   Optional request-scoped staff notification outcome collector.
+   * @param \Drupal\beantragt_schema\Service\FrontendLinks $frontendLinks
+   *   Frontend link builder.
    */
   public function __construct(
     protected readonly MailManagerInterface $mailManager,
@@ -66,6 +69,7 @@ class NotificationMailer {
     protected readonly ?NotificationTemplateResolver $templateResolver = NULL,
     protected readonly ?AccountInterface $currentUser = NULL,
     protected readonly ?NotificationOutcomeCollector $outcomeCollector = NULL,
+    private readonly FrontendLinks $frontendLinks = new FrontendLinks(),
   ) {
     $this->logger = $logger;
   }
@@ -504,8 +508,9 @@ class NotificationMailer {
     $tokens = array_merge($tokens, $this->resolveApplicationUrlTokens($application, $orgGroup));
 
     // Old status from original entity (available during presave/event).
-    if (isset($application->original) && $application->original instanceof ApplicationInterface) {
-      $tokens['@old_status'] = $application->original->getWorkflowStatus();
+    $previous = $application->getOriginal();
+    if ($previous instanceof ApplicationInterface) {
+      $tokens['@old_status'] = $previous->getWorkflowStatus();
     }
 
     // Citizen mails name statuses with the text applicants see, in their
@@ -515,7 +520,7 @@ class NotificationMailer {
       $tokens['@status_internal'] = $this->sanitizeToken((string) ($current->label() ?? ''));
       $tokens['@new_status'] = $this->sanitizeToken($current->getCitizenLabel($this->citizenNotificationLangcode($application)));
     }
-    $original = isset($application->original) && $application->original instanceof ApplicationInterface ? $this->statusEntity($application->original) : NULL;
+    $original = $previous instanceof ApplicationInterface ? $this->statusEntity($previous) : NULL;
     if ($original instanceof WorkflowStatusInterface) {
       $tokens['@old_status'] = $this->sanitizeToken($original->getCitizenLabel($this->citizenNotificationLangcode($application)));
     }
@@ -534,7 +539,8 @@ class NotificationMailer {
    */
   private function staffStatusTokens(ApplicationInterface $application, array $tokens): array {
     $tokens['@new_status'] = $tokens['@status_internal'] ?? $application->getWorkflowStatus();
-    $original = isset($application->original) && $application->original instanceof ApplicationInterface ? $this->statusEntity($application->original) : NULL;
+    $previous = $application->getOriginal();
+    $original = $previous instanceof ApplicationInterface ? $this->statusEntity($previous) : NULL;
     if ($original instanceof WorkflowStatusInterface) {
       $tokens['@old_status'] = $this->sanitizeToken((string) ($original->label() ?? ''));
     }
@@ -597,12 +603,7 @@ class NotificationMailer {
     }
 
     $organisation_slug = $this->entitySlug($orgGroup);
-    $path = '/' . rawurlencode($jurisdiction_slug);
-    if ($organisation_slug !== NULL) {
-      $path .= '/' . rawurlencode($organisation_slug);
-    }
-
-    return $path;
+    return $this->frontendLinks->workspacePrefix($jurisdiction_slug, $organisation_slug);
   }
 
   /**
@@ -708,36 +709,10 @@ class NotificationMailer {
    * Prefixes a frontend route path with the configured frontend base URL.
    */
   private function buildFrontendUrl(string $path): string {
-    $base_url = $this->frontendBaseUrl();
-    return $base_url !== '' ? $base_url . $path : '';
-  }
-
-  /**
-   * Resolves the configured frontend base URL.
-   */
-  private function frontendBaseUrl(): string {
-    $settings = $this->configFactory->get('beantragt_group.settings');
-    return $this->normalizeFrontendBaseUrl((string) ($settings->get('frontend_base_url') ?? ''));
-  }
-
-  /**
-   * Allows only absolute HTTP(S) frontend base URLs.
-   */
-  private function normalizeFrontendBaseUrl(string $baseUrl): string {
-    $baseUrl = trim($baseUrl);
-    if ($baseUrl === '') {
-      return '';
-    }
-
-    $parts = parse_url($baseUrl);
-    if (!is_array($parts)
-      || empty($parts['scheme'])
-      || empty($parts['host'])
-      || !in_array(strtolower((string) $parts['scheme']), ['http', 'https'], TRUE)) {
-      return '';
-    }
-
-    return rtrim($baseUrl, '/');
+    return $this->frontendLinks->absoluteUrl(
+      (string) $this->configFactory->get('beantragt_group.settings')->get('frontend_base_url'),
+      $path,
+    ) ?? '';
   }
 
   /**

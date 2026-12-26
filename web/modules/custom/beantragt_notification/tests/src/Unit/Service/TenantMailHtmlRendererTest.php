@@ -7,13 +7,14 @@ namespace Drupal\Tests\beantragt_notification\Unit\Service;
 use Drupal\beantragt_notification\Service\TenantMailHtmlRenderer;
 use Drupal\Core\Render\RendererInterface;
 use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\Group;
 
 /**
  * Tests deterministic HTML mail content projection.
- *
- * @coversDefaultClass \Drupal\beantragt_notification\Service\TenantMailHtmlRenderer
- * @group beantragt_notification
  */
+#[Group('beantragt_notification')]
+#[CoversClass(TenantMailHtmlRenderer::class)]
 final class TenantMailHtmlRendererTest extends UnitTestCase {
 
   /**

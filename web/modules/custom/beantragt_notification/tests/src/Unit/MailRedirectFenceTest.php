@@ -9,6 +9,9 @@ use Drupal\Core\Entity\EntityStorageInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Logger\LoggerChannelFactoryInterface;
 use Drupal\Core\Logger\LoggerChannelInterface;
+use Drupal\beantragt_notification\Hook\MailRouting;
+use Drupal\Core\Hook\Attribute\Hook;
+use Drupal\Core\Hook\Order\Order;
 use Drupal\Tests\UnitTestCase;
 use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -297,15 +300,10 @@ final class MailRedirectFenceTest extends UnitTestCase {
    * The mail alter hook is ordered after other implementations.
    */
   public function testMailAlterImplementationIsMovedToEnd(): void {
-    $implementations = [
-      'beantragt_notification' => FALSE,
-      'system' => FALSE,
-      'user' => FALSE,
-    ];
-
-    beantragt_notification_module_implements_alter($implementations, 'mail_alter');
-
-    $this->assertSame(['system', 'user', 'beantragt_notification'], array_keys($implementations));
+    $method = new \ReflectionMethod(MailRouting::class, 'mailAlter');
+    $attribute = $method->getAttributes(Hook::class)[0]->newInstance();
+    self::assertSame('mail_alter', $attribute->hook);
+    self::assertSame(Order::Last, $attribute->order);
   }
 
   /**

@@ -1,4 +1,4 @@
-ARG BASE_IMAGE=php:8.4.28-fpm-alpine
+ARG BASE_IMAGE=php:8.4.29-fpm-alpine
 
 FROM ${BASE_IMAGE} AS builder
 WORKDIR /app/data
@@ -97,6 +97,7 @@ RUN { \
         echo 'max_execution_time=600'; \
         echo 'upload_max_filesize=64M'; \
         echo 'post_max_size=64M'; \
+        echo 'max_file_uploads=20'; \
         echo 'upload_tmp_dir=/tmp/drupal'; \
         echo 'sys_temp_dir=/tmp/drupal'; \
         echo 'display_errors=Off'; \
@@ -157,6 +158,7 @@ COPY docker/php-fpm-transport.conf /usr/local/etc/php-fpm.d/zzz-transport.conf
 ENV PHP_FPM_TRANSPORT=tcp \
     PHP_FPM_LISTEN=9000
 LABEL ai.beantragt.php-fpm.transports="tcp socket"
+LABEL ai.beantragt.document-guard.direct-extractor="true"
 
 EXPOSE 9000
 
@@ -164,6 +166,9 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=1m --retries=3 \
     CMD [ "${PHP_FPM_TRANSPORT:-tcp}" != socket ] || [ -S /run/php-fpm/php-fpm.sock ] || exit 1; php-fpm -t && kill -0 1 || exit 1
 
 USER app
+
+ARG BEANTRAGT_BUILD_ID=""
+ENV BEANTRAGT_BUILD_ID=${BEANTRAGT_BUILD_ID}
 
 LABEL org.opencontainers.image.source="https://github.com/civicpatches/beantragt"
 LABEL org.opencontainers.image.description="beantragt.ai Drupal application"

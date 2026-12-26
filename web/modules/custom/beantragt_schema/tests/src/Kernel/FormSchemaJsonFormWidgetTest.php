@@ -13,12 +13,14 @@ use Drupal\KernelTests\KernelTestBase;
 use Drupal\user\Entity\User;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Tests the form schema JSON widget through Drupal's entity form pipeline.
  */
 #[CoversClass(FormSchemaJsonFormWidget::class)]
 #[Group('beantragt_schema')]
+#[RunTestsInSeparateProcesses]
 final class FormSchemaJsonFormWidgetTest extends KernelTestBase {
 
   /**

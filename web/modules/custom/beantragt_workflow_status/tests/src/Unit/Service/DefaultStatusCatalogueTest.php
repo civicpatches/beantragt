@@ -6,6 +6,8 @@ namespace Drupal\Tests\beantragt_workflow_status\Unit\Service;
 
 use Drupal\beantragt_workflow_status\Service\WorkflowStatusSeeder;
 use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\Group;
 
 /**
  * Pins the default status catalogue of a new organisation.
@@ -14,10 +16,9 @@ use Drupal\Tests\UnitTestCase;
  * and are all an untouched form ever sees. Eight library statuses sit in the
  * catalogue without any incoming edge from the standard; a form switches
  * them on in its own workflow.
- *
- * @coversDefaultClass \Drupal\beantragt_workflow_status\Service\WorkflowStatusSeeder
- * @group beantragt_workflow_status
  */
+#[Group('beantragt_workflow_status')]
+#[CoversClass(WorkflowStatusSeeder::class)]
 final class DefaultStatusCatalogueTest extends UnitTestCase {
 
   /**

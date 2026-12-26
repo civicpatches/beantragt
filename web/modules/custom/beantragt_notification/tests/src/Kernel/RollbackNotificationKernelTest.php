@@ -7,15 +7,18 @@ namespace Drupal\Tests\beantragt_notification\Kernel;
 use Drupal\beantragt_application\Controller\ApplicationDataController;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_application\RevisionLog;
+use Drupal\beantragt_notification\Service\NotificationMailer;
 use Drupal\beantragt_notification\Service\ReminderSchedule;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\Request;
 
 /**
  * Exercises rejection and rollback through the staff controller and mail hooks.
  */
 #[Group('beantragt_notification')]
+#[RunTestsInSeparateProcesses]
 final class RollbackNotificationKernelTest extends GroupKernelTestBase {
 
   private const KEY_ENV = 'BEANTRAGT_APPLICATION_DATA_ENCRYPTION_KEY';
@@ -51,6 +54,96 @@ final class RollbackNotificationKernelTest extends GroupKernelTestBase {
   protected function tearDown(): void {
     putenv($this->originalKey === FALSE ? self::KEY_ENV : self::KEY_ENV . '=' . $this->originalKey);
     parent::tearDown();
+  }
+
+  /**
+   * A failure after save rolls back both the submission and its notifications.
+   */
+  public function testSubmissionMailsWaitForRootCommit(): void {
+    $this->installConfig(['user', 'beantragt_group', 'beantragt_notification', 'beantragt_workflow']);
+    foreach (['form_schema', 'workflow_status', 'application', 'file', 'application_attachment'] as $type) {
+      $this->installEntitySchema($type);
+    }
+    $this->installSchema('beantragt_notification', [ReminderSchedule::TABLE]);
+    $this->installSchema('file', ['file_usage']);
+    $this->config('system.site')->set('mail', 'system@example.test')->save();
+    $this->setCurrentUser($this->createUser(['bypass beantragt group scope']));
+    $workspace = $this->createGroup([
+      'type' => 'jur',
+      'label' => 'Test office',
+      'field_slug' => 'test-office',
+      'field_org_email' => 'staff@example.test',
+    ]);
+    $statuses = $this->container->get('beantragt_workflow_status.status_seeder')->seedForGroup($workspace);
+    $form = $this->entityTypeManager()->getStorage('form_schema')->create([
+      'label' => 'Test form',
+      'field_schema' => '{"sections":[]}',
+      'field_jurisdiction' => $workspace->id(),
+      'field_group' => $workspace->id(),
+    ]);
+    $form->save();
+    $storage = $this->entityTypeManager()->getStorage('application');
+    $state = $this->container->get('state');
+    $url = 'https://office.example.test/status/receipt';
+    foreach (['rollback', 'savepoint', 'commit'] as $scenario) {
+      $application = $storage->create([
+        'field_schema' => $form->id(),
+        'field_reference_number' => 'TEST-123',
+        'field_jurisdiction' => $workspace->id(),
+        'field_group' => $workspace->id(),
+        'field_data' => '{}',
+        'field_workflow_status' => $statuses['eingegangen']->id(),
+        'field_applicant_email' => 'applicant@example.test',
+        'field_email_confirmed' => TRUE,
+      ]);
+      $application->setSubmitStatusUrl($url);
+      $transaction = $this->container->get('database')->startTransaction();
+      if ($scenario === 'savepoint') {
+        $savepoint = $this->container->get('database')->startTransaction();
+      }
+      try {
+        $application->save();
+        self::assertSame([], $state->get('system.test_mail_collector', []));
+        if (isset($savepoint)) {
+          $savepoint->rollBack();
+          unset($savepoint, $transaction);
+          self::assertNull($storage->loadUnchanged($application->id()));
+          self::assertSame([], $state->get('system.test_mail_collector', []));
+          continue;
+        }
+        if ($scenario === 'rollback') {
+          throw new \RuntimeException('Simulated attachment claim failure');
+        }
+        unset($transaction);
+      }
+      catch (\RuntimeException $error) {
+        $transaction->rollBack();
+        unset($transaction);
+        self::assertSame('Simulated attachment claim failure', $error->getMessage());
+        self::assertNull($storage->loadUnchanged($application->id()));
+        self::assertSame([], $state->get('system.test_mail_collector', []));
+      }
+    }
+    self::assertNotNull($storage->loadUnchanged($application->id()));
+    $mails = $state->get('system.test_mail_collector', []);
+    self::assertSame(['application_confirmation', 'new_application_alert'], array_column($mails, 'key'));
+    self::assertSame(['applicant@example.test', 'staff@example.test'], array_column($mails, 'to'));
+    self::assertSame($url, $mails[0]['params']['replacements']['@citizen_application_url']);
+
+    // Neither transport failure may escape the commit callback or suppress
+    // the other channel. A subsequent reload must see the committed record.
+    $mailer = $this->createMock(NotificationMailer::class);
+    $mailer->expects(self::once())->method('sendCitizenNotification')
+      ->willThrowException(new \RuntimeException('Citizen transport failure'));
+    $mailer->expects(self::once())->method('sendStaffNotification')
+      ->willThrowException(new \RuntimeException('Staff transport failure'));
+    $this->container->set('beantragt_notification.mailer', $mailer);
+    $second = $application->createDuplicate();
+    $second->set('field_reference_number', 'TEST-124');
+    $transaction = $this->container->get('database')->startTransaction();
+    $second->save();
+    unset($transaction);
+    self::assertNotNull($storage->loadUnchanged($second->id()));
   }
 
   /**
@@ -90,7 +183,7 @@ final class RollbackNotificationKernelTest extends GroupKernelTestBase {
       'field_reference_number' => 'TEST-182',
       'field_jurisdiction' => $workspace->id(),
       'field_group' => $workspace->id(),
-      'field_data' => '{"fixture":"test"}',
+      'field_data' => '{}',
       'field_workflow_status' => $received->id(),
       'field_applicant_email' => 'applicant@example.test',
       'field_email_confirmed' => TRUE,

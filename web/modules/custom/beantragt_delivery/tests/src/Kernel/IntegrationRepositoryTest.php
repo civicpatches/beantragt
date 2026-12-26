@@ -23,12 +23,14 @@ use Drupal\group\Entity\GroupInterface;
 use Drupal\KernelTests\KernelTestBase;
 use Drupal\Tests\beantragt_delivery\SyntheticDataContractRegistry;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\Process\Process;
 
 /**
  * Exercises SQL version immutability, scope binding and active uniqueness.
  */
 #[Group('beantragt_delivery')]
+#[RunTestsInSeparateProcesses]
 final class IntegrationRepositoryTest extends KernelTestBase {
 
   /**

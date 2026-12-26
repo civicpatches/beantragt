@@ -15,12 +15,14 @@ use Drupal\Core\Entity\EntityStorageInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\KernelTests\KernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Psr\Log\NullLogger;
 
 /**
  * Corrupt checkpoint storage remains readable but cannot regain send privilege.
  */
 #[Group('beantragt_delivery')]
+#[RunTestsInSeparateProcesses]
 final class TransferMetadataIntegrityTest extends KernelTestBase {
 
   /**

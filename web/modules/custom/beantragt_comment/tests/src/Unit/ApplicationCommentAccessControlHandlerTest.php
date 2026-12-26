@@ -124,6 +124,30 @@ final class ApplicationCommentAccessControlHandlerTest extends UnitTestCase {
   }
 
   /**
+   * Anonymous and foreign citizens are denied on uid 0 comments and apps.
+   */
+  public function testAnonymousAndForeignCitizenDeniedOnUidZeroCommentAndUnconfirmedApplication(): void {
+    $confirmed = $this->comment(0, $this->application(0, TRUE));
+    $unconfirmed = $this->comment(0, $this->application(0, FALSE));
+    $anonymous = $this->account(0, self::CITIZEN_PERMISSIONS);
+    $foreign = $this->account(6, self::CITIZEN_PERMISSIONS);
+
+    foreach ([$confirmed, $unconfirmed] as $comment) {
+      $this->handler->resetCache();
+      foreach (['view', 'update', 'delete'] as $operation) {
+        $this->assertTrue(
+          $this->handler->access($comment, $operation, $anonymous, TRUE)->isForbidden(),
+          'Anonymous must be forbidden for ' . $operation,
+        );
+        $this->assertFalse(
+          $this->handler->access($comment, $operation, $foreign, TRUE)->isAllowed(),
+          'Foreign citizen must be denied for ' . $operation,
+        );
+      }
+    }
+  }
+
+  /**
    * Builds a comment mock on an application.
    */
   private function comment(int $owner_id, ApplicationInterface $application, bool $internal = FALSE): ApplicationCommentInterface {

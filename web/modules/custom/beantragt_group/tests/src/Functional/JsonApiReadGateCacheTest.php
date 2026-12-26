@@ -15,6 +15,7 @@ use Drupal\user\Entity\Role;
 use Drupal\user\UserInterface;
 use GuzzleHttp\Cookie\CookieJar;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Psr\Http\Message\ResponseInterface;
 
 /**
@@ -25,6 +26,7 @@ use Psr\Http\Message\ResponseInterface;
  */
 #[Group('beantragt_group')]
 #[Group('beantragt_schema')]
+#[RunTestsInSeparateProcesses]
 final class JsonApiReadGateCacheTest extends BrowserTestBase {
 
   use GroupTestTrait;

@@ -29,6 +29,7 @@ use Drupal\beantragt_application\Service\ProtectedDataGate;
 use Drupal\beantragt_application\Service\PublicApplicationAttachmentClaimService;
 use Drupal\beantragt_application\Service\AttachmentStorageQuota;
 use Drupal\beantragt_application\Service\StaffAttachmentAnalysis;
+use Drupal\beantragt_private_files\DeferredFileDelete;
 use Drupal\beantragt_private_files\Paths;
 use Drupal\beantragt_private_files\PrivateFileException;
 use Drupal\beantragt_private_files\PrivateFileStore;
@@ -114,6 +115,7 @@ final class ApplicationAttachmentApiController extends ControllerBase {
     private readonly ?ProtectedAccessLog $accessLog = NULL,
     private readonly ?AttachmentPrecheck $precheck = NULL,
     private readonly ?StaffAttachmentAnalysis $staffAnalysis = NULL,
+    private readonly ?DeferredFileDelete $deferredDelete = NULL,
   ) {
     $this->entityTypeManager = $entity_type_manager;
     $this->configFactory = $config_factory;
@@ -142,6 +144,7 @@ final class ApplicationAttachmentApiController extends ControllerBase {
       $container->get('beantragt_application.protected_access_log'),
       $container->get('beantragt_application.attachment_precheck'),
       $container->get('beantragt_application.staff_attachment_analysis'),
+      $container->get('beantragt_private_files.deferred_file_delete'),
     );
   }
 
@@ -1727,9 +1730,10 @@ final class ApplicationAttachmentApiController extends ControllerBase {
     catch (BadRequestHttpException $e) {
       return $this->errorResponse('attachment.invalid_request', $e->getMessage(), Response::HTTP_BAD_REQUEST);
     }
-    $file = NULL;
-    if (!$attachment->get('field_file')->isEmpty()) {
-      $file = $this->entityTypeManager->getStorage('file')->load($attachment->get('field_file')->target_id);
+    $file_ids = [];
+    $field = $attachment->get('field_file');
+    if (!$field->isEmpty()) {
+      $file_ids[] = (int) $field->target_id;
     }
 
     $account = $this->currentUser();
@@ -1744,9 +1748,10 @@ final class ApplicationAttachmentApiController extends ControllerBase {
       $application->save();
 
       $this->entityTypeManager->getStorage('application_attachment')->delete([$attachment]);
-      if ($file instanceof FileInterface) {
-        $this->entityTypeManager->getStorage('file')->delete([$file]);
+      if ($file_ids !== []) {
+        $this->deferredDelete()->schedule($file_ids);
       }
+      $transaction->commitOrRelease();
       unset($transaction);
     }
     catch (\Exception $e) {
@@ -1783,6 +1788,14 @@ final class ApplicationAttachmentApiController extends ControllerBase {
         'revisionId' => (int) $application->getRevisionId(),
       ],
     ]));
+  }
+
+  /**
+   * Resolves the post-commit file deletion service.
+   */
+  private function deferredDelete(): DeferredFileDelete {
+    return $this->deferredDelete
+      ?? throw new \LogicException('DeferredFileDelete service is unavailable.');
   }
 
   /**

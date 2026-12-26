@@ -9,11 +9,13 @@ use Drupal\Core\File\FileSystemInterface;
 use Drupal\Tests\BrowserTestBase;
 use Drupal\Tests\group\Traits\GroupTestTrait;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Exercises flood denials through the real anonymous Internal Page Cache.
  */
 #[Group('beantragt_content')]
+#[RunTestsInSeparateProcesses]
 final class PublicApiFloodPageCacheTest extends BrowserTestBase {
 
   use GroupTestTrait;

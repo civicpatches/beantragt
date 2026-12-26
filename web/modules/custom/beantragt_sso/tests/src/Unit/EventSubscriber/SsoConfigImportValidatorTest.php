@@ -10,12 +10,12 @@ use Drupal\Core\Config\StorageComparerInterface;
 use Drupal\Core\Config\StorageInterface;
 use Drupal\beantragt_sso\EventSubscriber\SsoConfigImportValidator;
 use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\Group;
 
 /**
  * Tests import-time SSO mailbox-provenance validation.
- *
- * @group beantragt_sso
  */
+#[Group('beantragt_sso')]
 final class SsoConfigImportValidatorTest extends UnitTestCase {
 
   /**

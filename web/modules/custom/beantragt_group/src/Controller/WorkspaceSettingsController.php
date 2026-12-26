@@ -4,9 +4,14 @@ declare(strict_types=1);
 
 namespace Drupal\beantragt_group\Controller;
 
+use Drupal\beantragt_group\Service\EventRailMode;
+use Drupal\beantragt_group\Service\JurisdictionConfigService;
+use Drupal\beantragt_group\Service\JurisdictionConfigServiceInterface;
+use Drupal\beantragt_schema\Service\FrontendLinks;
 use Drupal\beantragt_application\Access\ApplicationCaseScope;
 use Drupal\beantragt_application\Service\ReferenceNumberGenerator;
 use Drupal\beantragt_group\Service\WorkspaceReferencePattern;
+use Drupal\beantragt_group\Service\WorkspaceSlug;
 use Drupal\beantragt_group\Service\JurisdictionHierarchyResolverInterface;
 use Drupal\beantragt_roles_api\BeantragtRoles;
 use Drupal\Component\Utility\EmailValidatorInterface;
@@ -34,28 +39,6 @@ final class WorkspaceSettingsController extends ControllerBase {
   private const SLUG_PATTERN = '/^[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?$/';
 
   /**
-   * Route and app segments that cannot be used as workspace slugs.
-   */
-  private const RESERVED_SLUGS = [
-    'admin',
-    'api',
-    'auth',
-    'documents',
-    'form',
-    'forms',
-    'login',
-    'logout',
-    'meine-antraege',
-    'meine-daten',
-    'pages',
-    'schema',
-    'schemas',
-    'start',
-    'status',
-    'workspace',
-  ];
-
-  /**
    * Max generated reference number length.
    */
   private const REFERENCE_NUMBER_MAX_LENGTH = 64;
@@ -73,6 +56,8 @@ final class WorkspaceSettingsController extends ControllerBase {
     protected readonly JurisdictionHierarchyResolverInterface $hierarchyResolver,
     protected readonly EmailValidatorInterface $emailValidator,
     protected readonly LoggerInterface $logger,
+    private readonly JurisdictionConfigServiceInterface $jurisdictionConfig,
+    private readonly FrontendLinks $frontendLinks = new FrontendLinks(),
   ) {
     $this->entityTypeManager = $entity_type_manager;
     $this->currentUser = $current_user;
@@ -88,6 +73,8 @@ final class WorkspaceSettingsController extends ControllerBase {
       $container->get('beantragt_group.jurisdiction_hierarchy_resolver'),
       $container->get('email.validator'),
       $container->get('logger.channel.beantragt_group'),
+      $container->get('beantragt_group.jurisdiction_config'),
+      $container->get('beantragt_schema.frontend_links'),
     );
   }
 
@@ -144,7 +131,7 @@ final class WorkspaceSettingsController extends ControllerBase {
 
     $allowed = $workspace->bundle() === 'org'
       ? ['label', 'slug', 'orgEmail', 'referencePrefix', 'referencePattern']
-      : ['label', 'slug'];
+      : ['label', 'slug', 'eventRailMode'];
     foreach (array_keys($data) as $key) {
       if (!in_array((string) $key, $allowed, TRUE)) {
         return $this->errorResponse(
@@ -154,28 +141,49 @@ final class WorkspaceSettingsController extends ControllerBase {
       }
     }
 
+    $single_jurisdiction = $this->frontendLinks->singleJurisdiction();
     $updates = [];
     foreach ($data as $key => $value) {
+      $normalized = $this->normalizeWorkspaceFieldValue((string) $key, $value);
+      if ($key === 'slug' && is_string($normalized) && $workspace->bundle() === 'jur'
+        && $single_jurisdiction !== '' && $normalized !== $single_jurisdiction) {
+        return $this->errorResponse(
+          'The jurisdiction slug must match BEANTRAGT_SINGLE_JURISDICTION.',
+          'slug',
+          code: 'errors.admin.workspaceJurisdictionSlugLocked',
+        );
+      }
       $error = $this->validateWorkspaceField($workspace, (string) $key, $value);
       if ($error !== NULL) {
         return $this->errorResponse($error, (string) $key);
       }
-      $updates[(string) $key] = $this->normalizeWorkspaceFieldValue((string) $key, $value);
-    }
-
-    foreach ($updates as $key => $value) {
-      match ($key) {
-        'label' => $workspace->set('label', $value),
-        'slug' => $workspace->set('field_slug', $value),
-        'orgEmail' => $workspace->set('field_org_email', $value),
-        'referencePrefix' => $workspace->set('field_reference_prefix', $value),
-        'referencePattern' => $workspace->set('field_reference_pattern', $value),
-        default => NULL,
-      };
+      $updates[(string) $key] = $normalized;
     }
 
     try {
-      $workspace->save();
+      // Save identity changes and the rail preference together on a fresh
+      // entity under the same lock used for case layouts and branding.
+      if ($workspace->bundle() === 'jur') {
+        $workspace = $this->jurisdictionConfig->withLockedGroup($workspace, function (GroupInterface $fresh) use ($updates): GroupInterface {
+          $this->applyMetadata($fresh, $updates);
+          if (isset($updates['eventRailMode'])) {
+            $raw = trim((string) $fresh->get(JurisdictionConfigService::CONFIG_FIELD)->value);
+            $config = $raw === '' ? new \stdClass() : json_decode($raw, FALSE, flags: JSON_THROW_ON_ERROR);
+            if (!is_object($config) || (property_exists($config, 'staffForms') && !is_object($config->staffForms))) {
+              throw new \UnexpectedValueException('Invalid jurisdiction settings.');
+            }
+            $this->jurisdictionConfig->mergeSection($fresh, 'staffForms', ['eventRailMode' => $updates['eventRailMode']]);
+          }
+          else {
+            $this->jurisdictionConfig->saveGroup($fresh);
+          }
+          return $fresh;
+        });
+      }
+      else {
+        $this->applyMetadata($workspace, $updates);
+        $workspace->save();
+      }
     }
     catch (\Throwable $exception) {
       $this->logger->error(
@@ -207,10 +215,32 @@ final class WorkspaceSettingsController extends ControllerBase {
   }
 
   /**
+   * Applies validated scalar metadata before the single workspace save.
+   *
+   * @param \Drupal\group\Entity\GroupInterface $workspace
+   *   The target workspace.
+   * @param array<string, mixed> $updates
+   *   Validated workspace settings.
+   */
+  private function applyMetadata(GroupInterface $workspace, array $updates): void {
+    foreach ($updates as $key => $value) {
+      match ($key) {
+        'label' => $workspace->set('label', $value),
+        'slug' => $workspace->set('field_slug', $value),
+        'orgEmail' => $workspace->set('field_org_email', $value),
+        'referencePrefix' => $workspace->set('field_reference_prefix', $value),
+        'referencePattern' => $workspace->set('field_reference_pattern', $value),
+        default => NULL,
+      };
+    }
+  }
+
+  /**
    * Validates one workspace settings value.
    */
   private function validateWorkspaceField(GroupInterface $workspace, string $key, mixed $value): ?string {
     return match ($key) {
+      'eventRailMode' => EventRailMode::valid($value) ? NULL : 'eventRailMode must be off, static or dynamic.',
       'label' => $this->validatePlainString('label', $value, 255, TRUE),
       'slug' => $this->validateSlug($workspace, $value),
       'orgEmail' => $this->validateEmailValue('orgEmail', $value),
@@ -246,7 +276,9 @@ final class WorkspaceSettingsController extends ControllerBase {
     if (preg_match(self::SLUG_PATTERN, $slug) !== 1) {
       return 'slug must contain lowercase letters, numbers, and inner hyphens only.';
     }
-    if (in_array($slug, self::RESERVED_SLUGS, TRUE)) {
+    // The configured slug is an additional route reservation for organisations.
+    $reserved_jurisdiction = $workspace->bundle() === 'org' ? $this->frontendLinks->singleJurisdiction() : '';
+    if (WorkspaceSlug::isReserved($slug, $reserved_jurisdiction)) {
       return 'slug is reserved for application routes.';
     }
 
@@ -634,7 +666,7 @@ final class WorkspaceSettingsController extends ControllerBase {
         'label' => $workspace->label(),
         'slug' => $slug,
         'key' => $jurisdiction_slug . '/' . $slug,
-        'path' => '/' . $jurisdiction_slug . '/' . $slug,
+        'path' => $this->frontendLinks->workspacePath($jurisdiction_slug, $slug),
         'jurisdictionId' => $jurisdiction?->uuid(),
         'jurisdictionInternalId' => $jurisdiction ? (int) $jurisdiction->id() : NULL,
         'jurisdictionSlug' => $jurisdiction_slug,
@@ -665,7 +697,7 @@ final class WorkspaceSettingsController extends ControllerBase {
       'label' => $workspace->label(),
       'slug' => $slug,
       'key' => $slug,
-      'path' => '/' . $slug,
+      'path' => $this->frontendLinks->workspacePath($slug),
       'jurisdictionId' => $workspace->uuid(),
       'jurisdictionInternalId' => (int) $workspace->id(),
       'jurisdictionSlug' => $slug,
@@ -683,6 +715,7 @@ final class WorkspaceSettingsController extends ControllerBase {
         'slug' => $this->fieldString($parent, 'field_slug'),
       ] : NULL,
       'settings' => [
+        'eventRailMode' => EventRailMode::read($workspace),
         'label' => $workspace->label(),
         'slug' => $slug,
       ],
@@ -727,11 +760,12 @@ final class WorkspaceSettingsController extends ControllerBase {
   /**
    * Builds an error response.
    */
-  private function errorResponse(string $message, ?string $field = NULL, int $status = Response::HTTP_BAD_REQUEST): JsonResponse {
+  private function errorResponse(string $message, ?string $field = NULL, int $status = Response::HTTP_BAD_REQUEST, ?string $code = NULL): JsonResponse {
     return $this->json([
       'error' => [
         'message' => $message,
         ...($field ? ['field' => $field] : []),
+        ...($code ? ['code' => $code] : []),
       ],
     ], $status);
   }

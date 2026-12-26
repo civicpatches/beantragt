@@ -12,13 +12,15 @@ use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Field\FieldItemListInterface;
 use Drupal\group\Entity\GroupInterface;
 use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
 
 /**
  * Tests the ReferenceNumberGenerator service.
- *
- * @coversDefaultClass \Drupal\beantragt_application\Service\ReferenceNumberGenerator
- * @group beantragt_application
  */
+#[Group('beantragt_application')]
+#[CoversClass(ReferenceNumberGenerator::class)]
 class ReferenceNumberGeneratorTest extends UnitTestCase {
 
   /**
@@ -137,8 +139,6 @@ class ReferenceNumberGeneratorTest extends UnitTestCase {
 
   /**
    * Tests default format BEA-YYYY-00001 without org context.
-   *
-   * @covers ::generate
    */
   public function testGenerateDefaultWithoutOrg(): void {
     $this->mockDatabaseSequence(1);
@@ -151,8 +151,6 @@ class ReferenceNumberGeneratorTest extends UnitTestCase {
 
   /**
    * Tests format matches the default pattern without org.
-   *
-   * @covers ::generate
    */
   public function testGenerateMatchesDefaultFormat(): void {
     $this->mockDatabaseSequence(1);
@@ -163,8 +161,6 @@ class ReferenceNumberGeneratorTest extends UnitTestCase {
 
   /**
    * Tests sequential numbering increments.
-   *
-   * @covers ::generate
    */
   public function testGenerateSequentialNumber(): void {
     $this->mockDatabaseSequence(16);
@@ -177,8 +173,6 @@ class ReferenceNumberGeneratorTest extends UnitTestCase {
 
   /**
    * Tests org-specific prefix is used.
-   *
-   * @covers ::generate
    */
   public function testGenerateWithOrgPrefix(): void {
     $group = $this->createMockGroup('FRE');
@@ -194,8 +188,6 @@ class ReferenceNumberGeneratorTest extends UnitTestCase {
 
   /**
    * Tests org-specific custom pattern.
-   *
-   * @covers ::generate
    */
   public function testGenerateWithCustomPattern(): void {
     $group = $this->createMockGroup('ST-HND', '{ORG}-{YEAR}-{SEQ:3}');
@@ -211,8 +203,6 @@ class ReferenceNumberGeneratorTest extends UnitTestCase {
 
   /**
    * Tests pattern with FORM_CODE token.
-   *
-   * @covers ::generate
    */
   public function testGenerateWithFormCode(): void {
     $group = $this->createMockGroup('FRE', '{ORG}-{FORM_CODE}-{YEAR}-{SEQ:3}');
@@ -228,8 +218,6 @@ class ReferenceNumberGeneratorTest extends UnitTestCase {
 
   /**
    * Tests pattern with UUID_SHORT token.
-   *
-   * @covers ::generate
    */
   public function testGenerateWithUuidShort(): void {
     $group = $this->createMockGroup('FRE', '{ORG}-{UUID_SHORT}');
@@ -242,8 +230,6 @@ class ReferenceNumberGeneratorTest extends UnitTestCase {
 
   /**
    * Tests that empty tokens produce clean output without double dashes.
-   *
-   * @covers ::generate
    */
   public function testGenerateCleanupDoubleDashes(): void {
     $group = $this->createMockGroup('FRE', '{ORG}-{FORM_CODE}-{YEAR}-{SEQ:3}');
@@ -260,8 +246,6 @@ class ReferenceNumberGeneratorTest extends UnitTestCase {
 
   /**
    * Tests fallback to default when org group not found.
-   *
-   * @covers ::generate
    */
   public function testGenerateFallbackWhenOrgNotFound(): void {
     $this->groupStorage->method('load')->with(999)->willReturn(NULL);
@@ -276,10 +260,8 @@ class ReferenceNumberGeneratorTest extends UnitTestCase {
 
   /**
    * Tests zero-padding with various sequence numbers.
-   *
-   * @covers ::generate
-   * @dataProvider paddingProvider
    */
+  #[DataProvider('paddingProvider')]
   public function testZeroPadding(int $sequence, string $expected_suffix): void {
     $this->mockDatabaseSequence($sequence);
 
@@ -306,8 +288,6 @@ class ReferenceNumberGeneratorTest extends UnitTestCase {
 
   /**
    * Tests that a per-form pattern override wins over the org pattern.
-   *
-   * @covers ::generate
    */
   public function testFormPatternOverridesOrgPattern(): void {
     // Org has its own pattern, but the per-form override must win.
@@ -328,8 +308,6 @@ class ReferenceNumberGeneratorTest extends UnitTestCase {
    *
    * Verifies the INSERT binds scope_id = form id (collision-safe per-form
    * sequence) while the SELECT returns the assigned value.
-   *
-   * @covers ::generate
    */
   public function testFormPatternUsesFormScopeId(): void {
     $group = $this->createMockGroup('FRE');
@@ -362,8 +340,6 @@ class ReferenceNumberGeneratorTest extends UnitTestCase {
    *
    * Collision-safety: two org-default forms must share scope_id = 0 so they do
    * not both emit "{ORG}-{YEAR}-00001".
-   *
-   * @covers ::generate
    */
   public function testNoFormPatternUsesOrgScopeZero(): void {
     $group = $this->createMockGroup('FRE');
@@ -394,8 +370,6 @@ class ReferenceNumberGeneratorTest extends UnitTestCase {
 
   /**
    * Tests an empty/whitespace override falls back to the org pattern + scope 0.
-   *
-   * @covers ::generate
    */
   public function testEmptyOverrideFallsBackToOrgPattern(): void {
     $group = $this->createMockGroup('FRE', '{ORG}-{YEAR}-{SEQ:4}');
@@ -426,8 +400,6 @@ class ReferenceNumberGeneratorTest extends UnitTestCase {
 
   /**
    * Tests the DEFAULT_PATTERN constant value.
-   *
-   * @covers ::DEFAULT_PATTERN
    */
   public function testDefaultPatternConstant(): void {
     $this->assertEquals('{ORG}-{YEAR}-{SEQ:5}', ReferenceNumberGenerator::DEFAULT_PATTERN);
@@ -435,8 +407,6 @@ class ReferenceNumberGeneratorTest extends UnitTestCase {
 
   /**
    * Tests the DEFAULT_PREFIX constant value.
-   *
-   * @covers ::DEFAULT_PREFIX
    */
   public function testDefaultPrefixConstant(): void {
     $this->assertEquals('BEA', ReferenceNumberGenerator::DEFAULT_PREFIX);

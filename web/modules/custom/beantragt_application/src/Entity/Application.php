@@ -69,6 +69,9 @@ use Drupal\user\EntityOwnerTrait;
  *     "revision_created" = "revision_created",
  *     "revision_log_message" = "revision_log_message",
  *   },
+ *   constraints = {
+ *     "ApplicationData" = {},
+ *   },
  *   links = {
  *     "canonical" = "/admin/content/applications/{application}",
  *     "add-form" = "/admin/content/applications/add",
@@ -353,6 +356,71 @@ class Application extends ContentEntityBase implements ApplicationInterface {
   protected ?string $submitStatusUrl = NULL;
 
   /**
+   * Request-local, never populated from writable entity attributes.
+   */
+  protected array $supplementalIdentityFields = [];
+
+  /**
+   * Request-local permission to record a pending bulk proof review.
+   */
+  protected bool $deferredBulkProofs = FALSE;
+
+  /**
+   * Request-local claims supplied by the upload or bulk assignment path.
+   */
+  protected array $attachmentClaims = [];
+
+  /**
+   * {@inheritdoc}
+   */
+  public function setAttachmentClaims(array $claims): void {
+    $this->attachmentClaims = $claims;
+  }
+
+  /**
+   * {@inheritdoc}
+   */
+  public function getAttachmentClaims(): array {
+    return $this->attachmentClaims;
+  }
+
+  /**
+   * {@inheritdoc}
+   */
+  public function isAnonymization(): bool {
+    return !$this->isNew() && $this->get('field_crm_data')->isEmpty()
+      && json_decode((string) $this->getData(), TRUE) === ['_anonymized' => TRUE];
+  }
+
+  /**
+   * {@inheritdoc}
+   */
+  public function deferBulkProofs(): void {
+    $this->deferredBulkProofs = TRUE;
+  }
+
+  /**
+   * {@inheritdoc}
+   */
+  public function bulkProofsDeferred(): bool {
+    return $this->deferredBulkProofs;
+  }
+
+  /**
+   * {@inheritdoc}
+   */
+  public function setSupplementalIdentityFields(array $ids): void {
+    $this->supplementalIdentityFields = array_intersect(['applicant_full_name', 'applicant_email'], $ids);
+  }
+
+  /**
+   * {@inheritdoc}
+   */
+  public function getSupplementalIdentityFields(): array {
+    return $this->supplementalIdentityFields;
+  }
+
+  /**
    * {@inheritdoc}
    */
   public function preSave(EntityStorageInterface $storage): void {
@@ -373,10 +441,7 @@ class Application extends ContentEntityBase implements ApplicationInterface {
 
     $data_value = $this->get('field_data')->value;
     self::assertValidFieldDataJsonShape($data_value);
-    // Erasure has no remaining source values from which CRM could be derived.
-    // Only the exact marker plus an empty CRM field satisfies this exception.
-    if (json_decode((string) $data_value, TRUE) === ['_anonymized' => TRUE]
-      && $this->get('field_crm_data')->isEmpty()) {
+    if ($this->isAnonymization()) {
       $this->crmDataExplicitlyRefreshed = TRUE;
     }
     $workflow_attributes_value = $this->get('field_workflow_attributes')->value ?? NULL;
@@ -407,14 +472,13 @@ class Application extends ContentEntityBase implements ApplicationInterface {
     $id = $this->id() ?: '?';
     $this->set('label', "Application #{$id} - {$schema_label}");
 
-    if ($this->isNew() && $schema_entity instanceof FormSchemaInterface && empty($this->get('field_schema_version')->value)) {
-      $this->set('field_schema_version', $schema_entity->getVersion());
-    }
-
     if ($this->isNew() && $schema_entity instanceof FormSchemaInterface) {
-      // Capture the default revision at save time. Same-version schema content
-      // is immutable; lifecycle-only revisions may share the same content.
-      $this->set('field_schema_revision_id', $this->getSchemaVersion() === $schema_entity->getVersion() ? $schema_entity->getRevisionId() : NULL);
+      $schema_entity = PublicSubmission::protectedSchema($this, \Drupal::entityTypeManager());
+      if (!$schema_entity instanceof FormSchemaInterface) {
+        throw new \InvalidArgumentException('Invalid submitted schema revision.');
+      }
+      $this->set('field_schema_version', $schema_entity->getVersion());
+      $this->set('field_schema_revision_id', $schema_entity->getRevisionId());
     }
     elseif (!$this->isNew() && $this->getOriginal() instanceof ApplicationInterface
       && (int) $this->get('field_schema_revision_id')->value !== (int) $this->getOriginal()->get('field_schema_revision_id')->value) {
@@ -426,6 +490,24 @@ class Application extends ContentEntityBase implements ApplicationInterface {
     }
     elseif ($this->getOriginal() instanceof ApplicationInterface) {
       $this->set('field_receipt_form_title', $this->getOriginal()->get('field_receipt_form_title')->value);
+    }
+
+    if ($data_value !== NULL && ($this->isNew() || $this->fieldDataChanged()) && !$this->isAnonymization()) {
+      $original = $this->getOriginal();
+      $submitted_form = $original instanceof ApplicationInterface
+        ? PublicSubmission::protectedSchema($original, \Drupal::entityTypeManager())
+        : $schema_entity;
+      if ($submitted_form instanceof FormSchemaInterface) {
+        $answers = json_decode($data_value, TRUE, 512, JSON_THROW_ON_ERROR);
+        $stored = $original instanceof ApplicationInterface
+          ? \Drupal::service('beantragt_application.data_protection')->revealDataJson($original->getData())
+          : [];
+        $normalized = \Drupal::service('beantragt_application.data_edit_validator')->normalizeData($submitted_form, $answers, $stored);
+        if ($normalized !== $answers) {
+          $data_value = json_encode((object) $normalized, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+          $this->setData($data_value);
+        }
+      }
     }
 
     if (self::fieldDataChangeRequiresExplicitCrmRefresh(
@@ -449,7 +531,7 @@ class Application extends ContentEntityBase implements ApplicationInterface {
    * Checks whether stored field data changed on this save.
    */
   private function fieldDataChanged(): bool {
-    $original = $this->original ?? NULL;
+    $original = $this->getOriginal();
     if (!$original instanceof ApplicationInterface) {
       return FALSE;
     }
@@ -491,6 +573,9 @@ class Application extends ContentEntityBase implements ApplicationInterface {
    * {@inheritdoc}
    */
   public function postSave(EntityStorageInterface $storage, $update = TRUE): void {
+    $this->attachmentClaims = [];
+    $this->supplementalIdentityFields = [];
+    $this->deferredBulkProofs = FALSE;
     parent::postSave($storage, $update);
 
     if (!$update && !static::$labelUpdateInProgress) {
@@ -520,7 +605,7 @@ class Application extends ContentEntityBase implements ApplicationInterface {
    * Checks whether stored workflow attributes changed on this save.
    */
   private function workflowAttributesChanged(): bool {
-    $original = $this->original ?? NULL;
+    $original = $this->getOriginal();
     if (!$original instanceof ApplicationInterface) {
       return FALSE;
     }
@@ -533,7 +618,7 @@ class Application extends ContentEntityBase implements ApplicationInterface {
    * Checks whether the workflow status reference changed on this save.
    */
   private function workflowStatusChanged(): bool {
-    $original = $this->original ?? NULL;
+    $original = $this->getOriginal();
     if (!$original instanceof ApplicationInterface) {
       return FALSE;
     }

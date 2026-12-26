@@ -7,12 +7,15 @@ namespace Drupal\Tests\beantragt_group\Unit\Controller;
 use Drupal\beantragt_application\ProfileConsentText;
 use Drupal\beantragt_group\Controller\JurisdictionConfigController;
 use Drupal\beantragt_application\Service\AttachmentStorageQuota;
+use Drupal\beantragt_group\Service\JurisdictionFontStorage;
 use Drupal\beantragt_group\Service\JurisdictionConfigServiceInterface;
 use Drupal\beantragt_group\Service\JurisdictionConfigValidator;
 use Drupal\beantragt_group\Service\JurisdictionHierarchyResolverInterface;
 use Drupal\beantragt_group\Service\NotificationTemplateCatalogInterface;
 use Drupal\Component\Utility\EmailValidator;
 use Drupal\Component\Utility\Xss;
+use Drupal\Core\Database\Connection;
+use Drupal\Core\File\FileSystemInterface;
 use Drupal\Core\Cache\Context\CacheContextsManager;
 use Drupal\Core\DependencyInjection\ContainerBuilder;
 use Drupal\Core\Entity\EntityStorageInterface;
@@ -2013,6 +2016,13 @@ final class JurisdictionConfigControllerTest extends UnitTestCase {
       $this->hierarchyResolver,
       $this->createMock(LoggerInterface::class),
       $attachment_storage_quota,
+      new JurisdictionFontStorage(
+        $this->configService,
+        $this->createMock(FileSystemInterface::class),
+        $this->entityTypeManager,
+        $this->createMock(Connection::class),
+        $this->createMock(LoggerInterface::class),
+      ),
       $notificationTemplateCatalog,
     );
   }
@@ -2071,7 +2081,6 @@ final class JurisdictionConfigControllerTest extends UnitTestCase {
    */
   private function invokePublicJurisdictionName(GroupInterface $group): string {
     $method = new \ReflectionMethod($this->controller, 'publicJurisdictionName');
-    $method->setAccessible(TRUE);
     return (string) $method->invoke($this->controller, $group);
   }
 

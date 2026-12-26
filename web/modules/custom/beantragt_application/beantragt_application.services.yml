@@ -103,6 +103,14 @@ services:
       - '@?beantragt_passwordless.verified_mail'
   beantragt_application.data_edit_validator:
     class: Drupal\beantragt_application\Service\ApplicationDataEditValidator
+    arguments: ['@beantragt_application.public_submission_validator', '@?beantragt_compute.evaluator']
+  beantragt_application.write_validator:
+    class: Drupal\beantragt_application\Service\ApplicationWriteValidator
+    arguments: ['@entity_type.manager', '@beantragt_application.data_protection', '@beantragt_application.data_edit_validator']
+  beantragt_application.data_violation_subscriber:
+    class: Drupal\beantragt_application\EventSubscriber\ApplicationDataViolationSubscriber
+    tags:
+      - { name: event_subscriber }
   beantragt_application.data_edit_access:
     class: Drupal\beantragt_application\Service\ApplicationDataEditAccess
     arguments: ['@entity_type.manager', '@beantragt_application.application_case_scope', '@beantragt_application.data_protection', '@?beantragt_application.dependent_mutation_lock', '@?beantragt_application.correction_transfer_lock']
@@ -189,6 +197,7 @@ services:
       - '@?beantragt_group.org_hierarchy_resolver'
       - '@?beantragt_private_files.store'
       - '@database'
+      - '@?beantragt_private_files.deferred_file_delete'
   beantragt_application.dependent_mutation_lock:
     class: Drupal\beantragt_application\Service\ApplicationDependentMutationLock
     arguments:

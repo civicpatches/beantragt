@@ -6,6 +6,8 @@ Source: documentation repository, branch `docs/api-contract-v1`, commit `2bc37b1
 
 The staff version change adds the required `version` property to `StaffApplicationDetailMetaV1` before running the generator. The patched source has sha256 `b69a72e975327a06cb1e6afefe83a468eb96ad047fcf17a47fcf7354cfe282d0`.
 
+The computed field change also adds the optional `computed: true` marker to `PublicFormFieldV1` and requires `required: false` when present. The source with both changes has sha256 `4d897e4b4a8a9f5bd4851b8a8e0f85e24643039b0ab0780474a8e3a5fa95c99c`.
+
 Refresh it whenever the contract changes. Run from the root of a clean checkout of the documentation repository, then update the commit and hash above:
 
 ```sh

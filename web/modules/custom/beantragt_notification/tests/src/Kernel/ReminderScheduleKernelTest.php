@@ -22,12 +22,14 @@ use Drupal\Core\Lock\LockBackendInterface;
 use Drupal\KernelTests\KernelTestBase;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Psr\Log\NullLogger;
 
 /**
  * Real indexed scheduling queries with harmless mail and entity doubles.
  */
 #[Group('beantragt_notification')]
+#[RunTestsInSeparateProcesses]
 final class ReminderScheduleKernelTest extends KernelTestBase {
 
   /**

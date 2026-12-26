@@ -44,13 +44,13 @@ namespace Drupal\Tests\beantragt_sso\Unit\Service {
   use Drupal\Tests\UnitTestCase;
   use Drupal\user\UserInterface;
   use Drupal\Component\Datetime\TimeInterface;
+  use PHPUnit\Framework\Attributes\Group;
   use Psr\Log\LoggerInterface;
 
   /**
    * Tests identity persistence ordering.
-   *
-   * @group beantragt_sso
    */
+  #[Group('beantragt_sso')]
   final class SsoIdentityLinkerPersistenceTest extends UnitTestCase {
 
     /**
@@ -237,10 +237,9 @@ namespace Drupal\Tests\beantragt_sso\Unit\Service {
         $this->entityTypeManagerForPreLinkedUser($user),
         $applicant_manager,
         $this->createMock(LoggerInterface::class),
-        NULL,
+        $time,
         $this->verifiedMail($user),
         $this->lock(),
-        $time,
       );
       $linker->authenticate(
         'bundid',

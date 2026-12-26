@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Drupal\Tests\beantragt_delivery\Unit\Controller;
 
+use Drupal\Core\Field\FieldItemListInterface;
+use Drupal\group\Entity\GroupInterface;
+use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Drupal\Component\Datetime\TimeInterface;
@@ -14,7 +17,7 @@ use Drupal\Core\Database\Query\SelectInterface;
 use Drupal\Core\Database\StatementInterface;
 use Drupal\Core\DependencyInjection\ContainerBuilder;
 use Drupal\Core\Entity\EntityStorageInterface;
-use Drupal\Core\File\FileSystemInterface;
+use Drupal\beantragt_private_files\DeferredFileDelete;
 use Drupal\Core\Lock\LockBackendInterface;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_application\Service\ApplicationDependentMutationLock;
@@ -116,6 +119,46 @@ final class ExternalResponseControllerTest extends UnitTestCase {
   }
 
   /**
+   * The same jurisdiction check applies to staff and applicant responses.
+   */
+  public function testSharedResponseScopeHonorsAuthorizedActors(): void {
+    $slug = $this->createMock(FieldItemListInterface::class);
+    $slug->method('__get')->with('value')->willReturn('region');
+    $jurisdiction = $this->createMock(GroupInterface::class);
+    $jurisdiction->method('bundle')->willReturn('jur');
+    $jurisdiction->method('hasField')->with('field_slug')->willReturn(TRUE);
+    $jurisdiction->method('get')->with('field_slug')->willReturn($slug);
+    $scope = $this->createMock(FieldItemListInterface::class);
+    $scope->method('__get')->with('entity')->willReturn($jurisdiction);
+    $application = $this->createMock(ApplicationInterface::class);
+    $application->method('getCacheContexts')->willReturn([]);
+    $application->method('getCacheTags')->willReturn([]);
+    $application->method('getCacheMaxAge')->willReturn(0);
+    $application->method('access')->with('view')->willReturn(TRUE);
+    $application->method('hasField')->with('field_jurisdiction')->willReturn(TRUE);
+    $application->method('get')->with('field_jurisdiction')->willReturn($scope);
+
+    $responses = (new \ReflectionClass(ExternalResponseService::class))->newInstanceWithoutConstructor();
+    $deliveries = (new \ReflectionClass(DeliveryController::class))->newInstanceWithoutConstructor();
+    $verify = new \ReflectionMethod(ExternalResponseController::class, 'assertView');
+    foreach ([['authenticated'], ['authenticated', 'case_worker']] as $roles) {
+      $account = $this->createMock(AccountInterface::class);
+      $account->method('isAuthenticated')->willReturn(TRUE);
+      $account->method('getRoles')->willReturn($roles);
+      $controller = new ExternalResponseController($responses, $account, $deliveries);
+
+      self::assertNull($verify->invoke($controller, $application, new Request(['jurisdiction' => 'region'])));
+      try {
+        $controller->listResponses($application, new Request(['jurisdiction' => 'other']));
+        self::fail('A response from a different jurisdiction is accessible.');
+      }
+      catch (NotFoundHttpException $exception) {
+        self::assertSame(404, $exception->getStatusCode());
+      }
+    }
+  }
+
+  /**
    * Release maps missing rows to 404 and domain or integrity failures to 409.
    */
   public function testReleaseMapsDomainAndIntegrityFailuresTo409(): void {
@@ -161,7 +204,7 @@ final class ExternalResponseControllerTest extends UnitTestCase {
     $responses = new ExternalResponseService(
       new ExternalResponseRepository($database),
       $manager,
-      $this->createMock(FileSystemInterface::class),
+      $this->createMock(DeferredFileDelete::class),
       NULL,
       $this->createMock(AttachmentScanServiceInterface::class),
       new ApplicationDependentMutationLock($manager, $lock),

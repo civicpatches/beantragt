@@ -12,15 +12,18 @@ use Drupal\beantragt_application\Service\AttachmentScanServiceInterface;
 use Drupal\beantragt_delivery\Service\ExternalResponseRepository;
 use Drupal\beantragt_delivery\Service\ExternalResponseService;
 use Drupal\beantragt_notification\Service\NotificationMailer;
+use Drupal\beantragt_private_files\DeferredFileDelete;
 use Drupal\Core\File\FileSystemInterface;
 use Drupal\file\FileInterface;
 use Drupal\KernelTests\KernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Deletes crash leftovers without retaining citizen documents after erasure.
  */
 #[Group('beantragt_delivery')]
+#[RunTestsInSeparateProcesses]
 final class ExternalResponseOrphanCleanupTest extends KernelTestBase {
 
   /**
@@ -28,7 +31,12 @@ final class ExternalResponseOrphanCleanupTest extends KernelTestBase {
    *
    * @var string[]
    */
-  protected static $modules = ['system', 'user', 'file'];
+  protected static $modules = ['system', 'user', 'file', 'beantragt_private_files'];
+
+  /**
+   * Native root for the same path and age checks used in production.
+   */
+  private string $privateDirectory;
 
   /**
    * Repository under test.
@@ -59,7 +67,10 @@ final class ExternalResponseOrphanCleanupTest extends KernelTestBase {
    */
   protected function setUp(): void {
     parent::setUp();
-    $this->setSetting('file_private_path', $this->siteDirectory . '/private');
+    $this->container->get('keyvalue.database')->get('beantragt_private_files.test')->set('fixture', TRUE);
+    $this->privateDirectory = sys_get_temp_dir() . '/delivery-orphan-' . bin2hex(random_bytes(10));
+    mkdir($this->privateDirectory, 0700);
+    $this->setSetting('file_private_path', $this->privateDirectory);
     $this->container->get('stream_wrapper_manager')->register();
     self::assertContains('private', stream_get_wrappers());
     $this->installEntitySchema('user');
@@ -75,11 +86,21 @@ final class ExternalResponseOrphanCleanupTest extends KernelTestBase {
     $this->application->method('uuid')->willReturn('11111111-1111-4111-8111-111111111111');
     $manager = $this->container->get('entity_type.manager');
     $this->responses = new ExternalResponseService(
-      $this->repository, $manager, $this->container->get('file_system'), NULL,
+      $this->repository, $manager, $this->container->get('beantragt_private_files.deferred_file_delete'), NULL,
       $this->createMock(AttachmentScanServiceInterface::class),
       new ApplicationDependentMutationLock($manager, $this->container->get('lock')),
       $this->container->get('uuid'), $this->container->get('datetime.time'), $this->createMock(NotificationMailer::class),
     );
+  }
+
+  /**
+   * {@inheritdoc}
+   */
+  protected function tearDown(): void {
+    if (isset($this->privateDirectory)) {
+      $this->container->get('file_system')->deleteRecursive($this->privateDirectory);
+    }
+    parent::tearDown();
   }
 
   /**
@@ -95,6 +116,9 @@ final class ExternalResponseOrphanCleanupTest extends KernelTestBase {
     $unmanaged = $prefix . '/interrupted/unmanaged.pdf';
     file_put_contents($unmanaged, '%PDF-1.7 unmanaged crash bytes');
     $this->responses->cleanupForApplication($this->application);
+    self::assertFileExists($unmanaged);
+    $deferred = $this->container->get('beantragt_private_files.deferred_file_delete');
+    self::assertSame(1, $deferred->recover(time() + 901));
     clearstatcache();
     self::assertFalse(is_dir($prefix));
     self::assertFalse(file_exists($unmanaged));
@@ -118,15 +142,42 @@ final class ExternalResponseOrphanCleanupTest extends KernelTestBase {
     $this->link($linked);
     $fresh = $this->file($prefix . '/interrupted/fresh.pdf', TRUE, time());
     $unrelated = $this->file('private://application_attachments/unrelated.pdf');
+    $shared = $this->file($prefix . '/interrupted/shared.pdf');
+    $this->container->get('file.usage')->add($shared, 'other_module', 'case', 2);
+    $orphans = [];
     for ($i = 0; $i < 26; $i++) {
-      $this->file($prefix . '/interrupted/orphan-' . $i . '.pdf');
+      $orphans[] = $this->file($prefix . '/interrupted/orphan-' . $i . '.pdf');
     }
+    $outer = $this->container->get('database')->startTransaction();
+    self::assertSame(25, $this->responses->cleanupStaleOrphanFiles());
+    $outer->rollBack();
+    unset($outer);
+    self::assertFileExists($orphans[0]->getFileUri());
     self::assertSame(25, $this->responses->cleanupStaleOrphanFiles());
     self::assertSame(1, $this->responses->cleanupStaleOrphanFiles());
     self::assertSame(0, $this->responses->cleanupStaleOrphanFiles());
-    foreach ([$linked, $fresh, $unrelated] as $file) {
+    foreach ([$linked, $fresh, $unrelated, $shared] as $file) {
       self::assertTrue(file_exists($file->getFileUri()));
     }
+  }
+
+  /**
+   * Pending retries cannot monopolize the next orphan cleanup window.
+   */
+  public function testPendingWindowDoesNotBlockLaterFiles(): void {
+    $prefix = 'private://external_responses/' . $this->application->uuid();
+    $ids = [];
+    for ($i = 0; $i < 25; $i++) {
+      $ids[] = (int) $this->file($prefix . '/blocked-' . $i . '.pdf')->id();
+    }
+    $later = $this->file($prefix . '/later.pdf');
+    $store = $this->container->get('keyvalue.database')->get(DeferredFileDelete::COLLECTION);
+    $store->set('blocked', ['fids' => $ids, 'created' => time(), 'next_attempt' => time() + 3600]);
+    self::assertSame(1, $this->responses->cleanupStaleOrphanFiles());
+    self::assertFileDoesNotExist($later->getFileUri());
+    self::assertSame(0, $this->responses->cleanupStaleOrphanFiles());
+    self::assertSame(['blocked'], array_keys($store->getAll()));
+    self::assertSame($ids, $store->get('blocked')['fids']);
   }
 
   /**

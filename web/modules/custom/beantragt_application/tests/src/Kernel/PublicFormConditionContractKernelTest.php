@@ -13,6 +13,7 @@ use Drupal\beantragt_schema\Controller\PublicFormApiController;
 use Drupal\beantragt_schema\Entity\FormSchemaInterface;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 
@@ -23,6 +24,7 @@ use Symfony\Component\HttpFoundation\Request;
  * requires exactly the fields that POST /api/v1/applications accepts.
  */
 #[Group('beantragt_application')]
+#[RunTestsInSeparateProcesses]
 final class PublicFormConditionContractKernelTest extends GroupKernelTestBase {
 
   /**

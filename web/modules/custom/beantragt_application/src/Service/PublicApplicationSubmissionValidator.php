@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Drupal\beantragt_application\Service;
 
+use Drupal\beantragt_compute_api\ComputedFieldEvaluatorInterface;
 use Drupal\beantragt_schema\Service\PublicFieldContract;
 use Drupal\Core\StringTranslation\TranslationInterface;
 use Symfony\Component\HttpFoundation\Response;
@@ -22,7 +23,6 @@ final class PublicApplicationSubmissionValidator {
   ) {}
 
   private const MAX_FIELDS = 200;
-  private const MAX_ATTACHMENTS_PER_FIELD = PublicFieldContract::MAX_FILES_PER_FIELD;
   private const MAX_STRING_BYTES = 50000;
   private const MAX_ARRAY_ITEMS = 100;
   private const MAX_ARRAY_ITEM_BYTES = 1000;
@@ -181,15 +181,16 @@ final class PublicApplicationSubmissionValidator {
       }
       elseif (array_key_exists($field['id'], $data)) {
         $value = $data[$field['id']];
-        $parsed[$field['id']] = $this->valueParser->parse($field, $value);
-        $sanitized[$field['id']] = $field['type'] === 'address'
-          ? ($this->normalizeAddressValue($value) ?? $value)
-          : $parsed[$field['id']]['value'];
+        $parsed[$field['id']] = $this->parsedValue($field, $value);
+        $sanitized[$field['id']] = $parsed[$field['id']]['value'];
       }
     }
 
+    // A hidden server result may still control a later field, just as on
+    // direct saves. Never retain a hidden user answer for that purpose.
+    $computed = array_intersect_key($sanitized, array_flip(self::computedFieldIds($context['schemaDefinition'] ?? [], NULL)));
     foreach ($field_lookup as $field) {
-      if (!$this->isFieldVisible($field, $sanitized)) {
+      if (!$this->isFieldVisible($field, $sanitized + $computed)) {
         unset($sanitized[$field['id']]);
         continue;
       }
@@ -215,6 +216,84 @@ final class PublicApplicationSubmissionValidator {
   }
 
   /**
+   * Applies server-authoritative computed values before testing visibility.
+   */
+  public function computedData(array $data, array $schema, ?ComputedFieldEvaluatorInterface $evaluator): array {
+    $computed_ids = self::computedFieldIds($schema, $evaluator);
+    if ($computed_ids === []) {
+      return $data;
+    }
+
+    // Evaluate against the same decimal strings and addresses we store.
+    $inputs = $data;
+    foreach ($schema['sections'] ?? [] as $section) {
+      foreach ($section['fields'] ?? [] as $field) {
+        $id = $field['id'] ?? NULL;
+        if (is_string($id) && isset($inputs[$id]) && in_array($field['type'] ?? NULL, ['number', 'address'], TRUE)) {
+          $inputs[$id] = $this->parsedValue($field, $inputs[$id])['value'];
+        }
+      }
+    }
+    $computed = $evaluator?->evaluate($schema, $inputs) ?? [];
+    foreach ($computed_ids as $field_id) {
+      $data[$field_id] = $computed[$field_id] ?? NULL;
+    }
+    return $data;
+  }
+
+  /**
+   * Returns every field id declared as computed in a schema definition.
+   *
+   * @return string[]
+   *   Computed field ids.
+   */
+  private static function computedFieldIds(array $schema, ?ComputedFieldEvaluatorInterface $evaluator): array {
+    if ($evaluator instanceof ComputedFieldEvaluatorInterface) {
+      return $evaluator->computedFieldIds($schema);
+    }
+
+    $ids = [];
+    $seen = [];
+    foreach (($schema['sections'] ?? []) as $section) {
+      if (!is_array($section)) {
+        continue;
+      }
+      foreach (($section['fields'] ?? []) as $field) {
+        if (!is_array($field) || !isset($field['computed']) || !is_string($field['id'] ?? NULL) || $field['id'] === '') {
+          continue;
+        }
+        if (isset($seen[$field['id']])) {
+          continue;
+        }
+        $seen[$field['id']] = TRUE;
+        $ids[] = $field['id'];
+      }
+    }
+    return $ids;
+  }
+
+  /**
+   * Parses a value before testing conditions or constraints.
+   */
+  public function parsedValue(array $field, mixed $value): array {
+    $parsed = $this->valueParser->parse($field, $value);
+    if ($field['type'] === 'address') {
+      $parsed['value'] = $this->normalizeAddressValue($value) ?? $value;
+    }
+    return $parsed;
+  }
+
+  /**
+   * Applies the public parser and rules to one stored or edited answer.
+   *
+   * File values here are claim metadata, as in sanitizeAndValidateData().
+   */
+  public function fieldIssue(array $field, mixed $value): ?string {
+    $parsed = $this->parsedValue($field, $value);
+    return $parsed['issue'] ?? $this->validateFieldValue($field, $parsed['value'], $parsed['number'], FALSE);
+  }
+
+  /**
    * Validates one field value and returns the first issue code.
    *
    * @param array<string, mixed> $field
@@ -223,14 +302,23 @@ final class PublicApplicationSubmissionValidator {
    *   Submitted field value.
    * @param int|float|null $number
    *   Numeric representation already parsed from the submitted value.
+   * @param bool $public_upload
+   *   Whether the public attachment transport limit also applies.
    */
-  private function validateFieldValue(array $field, mixed $value, int|float|null $number = NULL): ?string {
+  private function validateFieldValue(array $field, mixed $value, int|float|null $number = NULL, bool $public_upload = TRUE): ?string {
     if ($this->isEmptyValue($value)) {
       return $field['required'] ? 'required' : NULL;
     }
+    if ($field['type'] === 'checkbox' && $field['options'] === [] && $field['required'] && $value !== TRUE) {
+      return 'required';
+    }
     if ($field['type'] === 'file') {
-      if (!is_array($value) || !array_is_list($value) || count($value) > self::MAX_ATTACHMENTS_PER_FIELD) {
+      if (!is_array($value) || !array_is_list($value)) {
         return 'format';
+      }
+      $limit = $public_upload ? PublicFieldContract::fileFieldMaxFiles($field) : PublicFieldContract::declaredMaxFiles($field);
+      if ($limit !== NULL && count($value) > $limit) {
+        return $public_upload ? 'format' : 'maxFiles';
       }
       foreach ($value as $item) {
         if (!is_array($item)
@@ -506,7 +594,7 @@ final class PublicApplicationSubmissionValidator {
    * @return array<string, int|float|string>|null
    *   Canonical address value, or NULL when no displayable address exists.
    */
-  private function normalizeAddressValue(mixed $value): ?array {
+  public function normalizeAddressValue(mixed $value): ?array {
     if (!is_array($value) || array_is_list($value) || !$this->isBoundedAddressObject($value)) {
       return NULL;
     }

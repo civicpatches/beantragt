@@ -8,8 +8,10 @@ use Drupal\beantragt_application\Access\ApplicationCaseScope;
 use Drupal\beantragt_application\ProfileConsentText;
 use Drupal\beantragt_application\Service\AttachmentStorageQuota;
 use Drupal\beantragt_group\Service\BoundaryGeoJsonValidator;
+use Drupal\beantragt_group\Service\BrandingFontValidator;
 use Drupal\beantragt_group\Service\JurisdictionConfigServiceInterface;
 use Drupal\beantragt_group\Service\JurisdictionConfigValidator;
+use Drupal\beantragt_group\Service\JurisdictionFontStorage;
 use Drupal\beantragt_group\Service\JurisdictionHierarchyResolverInterface;
 use Drupal\beantragt_group\Service\NotificationTemplateCatalogInterface;
 use Drupal\beantragt_group\Trait\JurisdictionIdResolverTrait;
@@ -27,6 +29,7 @@ use Drupal\group\Entity\GroupMembership;
 use Drupal\group\Entity\GroupMembershipInterface;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\DependencyInjection\ContainerInterface;
+use Symfony\Component\HttpFoundation\File\UploadedFile;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -97,15 +100,16 @@ final class JurisdictionConfigController extends ControllerBase {
   ];
 
   /**
-   * Branding logo keys mapped to their "theme" JSON sub-keys.
+   * Branding image keys mapped to their "theme" JSON sub-keys.
    *
    * The optional logoDarkDataUrl is the logo for the dark view of the screen
    * pages. Mails, letterheads and print keep reading logoDataUrl only.
    */
-  private const BRANDING_LOGO_KEYS = [
+  private const BRANDING_IMAGE_KEYS = [
     'logoDataUrl' => 'logoDataUrl',
     'logoDarkDataUrl' => 'logoDarkDataUrl',
     'logoAlt' => 'logoAlt',
+    'faviconDataUrl' => 'faviconDataUrl',
   ];
 
   /**
@@ -222,6 +226,7 @@ final class JurisdictionConfigController extends ControllerBase {
     protected readonly JurisdictionHierarchyResolverInterface $hierarchyResolver,
     protected readonly LoggerInterface $logger,
     protected readonly AttachmentStorageQuota $attachmentStorageQuota,
+    protected readonly JurisdictionFontStorage $fontStorage,
     protected readonly ?NotificationTemplateCatalogInterface $notificationTemplateCatalog = NULL,
   ) {
     $this->entityTypeManager = $entity_type_manager;
@@ -245,6 +250,7 @@ final class JurisdictionConfigController extends ControllerBase {
       $container->get('beantragt_group.jurisdiction_hierarchy_resolver'),
       $container->get('logger.channel.beantragt_group'),
       $container->get('beantragt_application.attachment_storage_quota'),
+      $container->get('beantragt_group.jurisdiction_font_storage'),
       $notification_catalog instanceof NotificationTemplateCatalogInterface ? $notification_catalog : NULL,
     );
   }
@@ -319,6 +325,97 @@ final class JurisdictionConfigController extends ControllerBase {
     return AccessResult::forbidden('User is not an administrator or department admin for this jurisdiction.')
       ->addCacheContexts(['user', 'user.roles', 'url.path'])
       ->addCacheTags([$membership_cache_tag]);
+  }
+
+  /**
+   * Uploads and assigns one WOFF2 face using the Branding section access check.
+   */
+  public function uploadFont(Request $request, string $jurisdiction_id): JsonResponse {
+    $group = $this->loadJurisdictionGroup($jurisdiction_id);
+    if ($group === NULL) {
+      return $this->fontError('notFound', Response::HTTP_NOT_FOUND);
+    }
+
+    $fields = $request->request->all();
+    $role = $fields['role'] ?? NULL;
+    $validRole = is_string($role) && in_array($role, BrandingFontValidator::ROLES, TRUE);
+    $facesPath = $validRole ? "fonts.$role.faces" : 'fonts';
+    $files = $request->files->all();
+    $file = $files['file'] ?? NULL;
+    if (count($files) !== 1 || !$file instanceof UploadedFile) {
+      return $this->fontError('singleFileRequired', field: $facesPath);
+    }
+    if (in_array($file->getError(), [UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE], TRUE)) {
+      return $this->fontError('tooLarge', Response::HTTP_REQUEST_ENTITY_TOO_LARGE, $facesPath);
+    }
+    if (!$file->isValid()) {
+      return $this->fontError('uploadFailed', field: $facesPath);
+    }
+
+    $family = $fields['family'] ?? NULL;
+    $weight = BrandingFontValidator::parseWeight($fields['weight'] ?? NULL);
+    $style = $fields['style'] ?? NULL;
+    if (!$validRole) {
+      return $this->fontError('invalidRole');
+    }
+    if (($error = BrandingFontValidator::faceError($family, $weight, $style)) !== NULL) {
+      $field = $error === 'invalidFamily' ? "fonts.$role.family" : $facesPath;
+      return $this->fontError($error, field: $field);
+    }
+    assert(is_string($family) && is_int($weight) && is_string($style));
+
+    $bytes = @file_get_contents($file->getPathname(), FALSE, NULL, 0, BrandingFontValidator::MAX_BYTES + 1);
+    if ($bytes === FALSE) {
+      return $this->fontError('uploadFailed', field: $facesPath);
+    }
+    try {
+      $group = $this->fontStorage->assign($group, $file->getClientOriginalName(), $bytes, $role, $family, $weight, $style);
+    }
+    catch (\InvalidArgumentException $exception) {
+      $reason = $exception->getMessage();
+      $status = match ($reason) {
+        'tooLarge' => Response::HTTP_REQUEST_ENTITY_TOO_LARGE,
+        'familyMismatch' => Response::HTTP_CONFLICT,
+        default => Response::HTTP_BAD_REQUEST,
+      };
+      $field = $reason === 'familyMismatch' ? "fonts.$role.family" : $facesPath;
+      return $this->fontError($reason, $status, $field);
+    }
+    catch (\Exception $exception) {
+      $this->logger->error('Font upload failed for jurisdiction @id: @message', [
+        '@id' => $group->id(),
+        '@message' => $exception->getMessage(),
+      ]);
+      return $this->fontError('storageFailed', Response::HTTP_INTERNAL_SERVER_ERROR, $facesPath);
+    }
+    return $this->sectionResponse($group, 'branding');
+  }
+
+  /**
+   * Serves one assigned WOFF2 file from a published jurisdiction.
+   */
+  public function publicFontV1(string $slug, string $filename): Response {
+    $hash = str_ends_with($filename, '.woff2') ? substr($filename, 0, -strlen('.woff2')) : '';
+    $slug = $this->normalizePublicSlug($slug);
+    $group = $slug !== NULL && BrandingFontValidator::isHash($hash)
+      ? $this->loadPublishedJurisdictionBySlug($slug)
+      : NULL;
+    $bytes = $group !== NULL ? $this->fontStorage->readAssigned($group, $hash) : NULL;
+    if ($bytes === NULL) {
+      return new JsonResponse([
+        'error' => [
+          'code' => 'jurisdiction.not_found',
+          'message' => 'Jurisdiction not found.',
+        ],
+        'meta' => ['apiVersion' => '1.0'],
+      ], Response::HTTP_NOT_FOUND, ['Cache-Control' => 'no-store, private']);
+    }
+
+    return new Response($bytes, Response::HTTP_OK, [
+      'Content-Type' => 'font/woff2',
+      'X-Content-Type-Options' => 'nosniff',
+      'Cache-Control' => 'public, max-age=31536000, immutable',
+    ]);
   }
 
   /**
@@ -674,6 +771,53 @@ final class JurisdictionConfigController extends ControllerBase {
       }
     }
 
+    if (array_key_exists('faviconDataUrl', $data)) {
+      $error = $this->validator->validateFaviconDataUrl($data['faviconDataUrl']);
+      if ($error !== NULL) {
+        return $this->errorResponse($error, 'faviconDataUrl', Response::HTTP_BAD_REQUEST, 'errors.admin.branding.invalidFavicon');
+      }
+    }
+    if (array_key_exists('fonts', $data)) {
+      $violation = BrandingFontValidator::assignmentViolation($data['fonts']);
+      if ($violation !== NULL) {
+        return $this->fontError($violation['reason'], field: $violation['field']);
+      }
+
+      $storedFonts = $this->fontStorage->adminAssignments($group);
+      $metadataByHash = [];
+      $metadataBySlot = [];
+      foreach ($storedFonts as $role => $assignment) {
+        foreach ($assignment['faces'] as $face) {
+          $metadata = ['originalName' => $face['originalName'], 'size' => $face['size']];
+          $metadataByHash[$face['hash']] ??= $metadata;
+          $metadataBySlot[$role][$face['hash']][$face['weight']][$face['style']] = $metadata;
+        }
+      }
+
+      foreach ($data['fonts'] as $role => &$assignment) {
+        foreach ($assignment['faces'] as $index => &$face) {
+          $hash = $face['hash'];
+          $metadata = $metadataByHash[$hash] ?? NULL;
+          if ($metadata === NULL || $metadata['size'] === 0) {
+            return $this->fontError('unknownHash', field: "fonts.$role.faces.$index");
+          }
+          $previous = $storedFonts[$role]['faces'][$index] ?? NULL;
+          // Keep the filename of an unchanged slot. For changed attributes,
+          // prefer the cut at the same position if the file is unchanged.
+          $sameSlot = $metadataBySlot[$role][$hash][$face['weight']][$face['style']] ?? NULL;
+          if ($sameSlot !== NULL) {
+            $metadata = $sameSlot;
+          }
+          elseif (($previous['hash'] ?? NULL) === $hash) {
+            $metadata['originalName'] = $previous['originalName'];
+          }
+          $face = array_replace($face, $metadata);
+        }
+        unset($face);
+      }
+      unset($assignment);
+    }
+
     $target = $group->getUntranslated();
     if (array_key_exists('customCss', $data)) {
       $error = $this->validator->validateCustomCss($data['customCss']);
@@ -685,7 +829,7 @@ final class JurisdictionConfigController extends ControllerBase {
       }
     }
 
-    $themeSubset = array_intersect_key($data, array_merge(self::BRANDING_COLOR_KEYS, self::BRANDING_LOGO_KEYS));
+    $themeSubset = array_intersect_key($data, array_merge(self::BRANDING_COLOR_KEYS, self::BRANDING_IMAGE_KEYS, ['fonts' => 'fonts']));
     if ($themeSubset !== []) {
       $theme = $this->configService->getSection($group, 'theme');
       foreach (self::BRANDING_COLOR_KEYS as $apiKey => $jsonKey) {
@@ -693,14 +837,18 @@ final class JurisdictionConfigController extends ControllerBase {
           $theme[$jsonKey] = $data[$apiKey];
         }
       }
-      foreach (self::BRANDING_LOGO_KEYS as $apiKey => $jsonKey) {
+      foreach (self::BRANDING_IMAGE_KEYS as $apiKey => $jsonKey) {
         if (array_key_exists($apiKey, $data)) {
           $theme[$jsonKey] = $data[$apiKey];
         }
       }
-      // An empty dark logo removes the key; the screen pages fall back.
-      if (($theme['logoDarkDataUrl'] ?? NULL) === '') {
-        unset($theme['logoDarkDataUrl']);
+      if (array_key_exists('fonts', $data)) {
+        $theme['fonts'] = $data['fonts'];
+      }
+      foreach (['logoDarkDataUrl', 'faviconDataUrl', 'fonts'] as $key) {
+        if (in_array($theme[$key] ?? NULL, ['', []], TRUE)) {
+          unset($theme[$key]);
+        }
       }
       return $this->persistSection($group, 'theme', $theme);
     }
@@ -1185,9 +1333,10 @@ final class JurisdictionConfigController extends ControllerBase {
         foreach (self::BRANDING_COLOR_KEYS as $apiKey => $jsonKey) {
           $data[$apiKey] = $this->jsonString($theme, $jsonKey);
         }
-        foreach (self::BRANDING_LOGO_KEYS as $apiKey => $jsonKey) {
+        foreach (self::BRANDING_IMAGE_KEYS as $apiKey => $jsonKey) {
           $data[$apiKey] = $this->jsonString($theme, $jsonKey);
         }
+        $data['fonts'] = (object) $this->fontStorage->adminAssignments($group);
         $data['customCss'] = $this->fieldString($source, 'field_custom_css');
         return $data;
 
@@ -1249,7 +1398,11 @@ final class JurisdictionConfigController extends ControllerBase {
   private function sectionAllowedKeys(string $section): array {
     return match ($section) {
       'general' => array_merge(array_keys(self::GENERAL_ENTITY_FIELDS), self::GENERAL_JSON_KEYS),
-      'branding' => array_merge(array_keys(self::BRANDING_COLOR_KEYS), array_keys(self::BRANDING_LOGO_KEYS), ['customCss']),
+      'branding' => array_merge(
+        array_keys(self::BRANDING_COLOR_KEYS),
+        array_keys(self::BRANDING_IMAGE_KEYS),
+        ['customCss', 'fonts'],
+      ),
       'languages' => self::LANGUAGES_KEYS,
       'retention' => self::RETENTION_KEYS,
       'resubmission' => self::RESUBMISSION_KEYS,
@@ -1894,7 +2047,7 @@ final class JurisdictionConfigController extends ControllerBase {
 
     return [
       'jurisdiction' => $jurisdiction,
-      'theme' => (object) $this->publicTheme($this->configService->getSection($group, 'theme')),
+      'theme' => (object) $this->publicTheme($group, $slug),
       'languages' => $this->normalizeLanguages($languages),
       'general' => [
         'contactEmail' => $this->jsonString($general, 'contactEmail'),
@@ -1963,18 +2116,41 @@ final class JurisdictionConfigController extends ControllerBase {
   /**
    * Projects stored theme config to the public allowlisted shape.
    *
-   * @param array $theme
-   *   Stored theme data from field_jur_config.
+   * @param \Drupal\group\Entity\GroupInterface $group
+   *   The jurisdiction group.
+   * @param string $slug
+   *   The normalized public slug.
    *
    * @return array
    *   Public theme data limited to known non-sensitive keys.
    */
-  private function publicTheme(array $theme): array {
+  private function publicTheme(GroupInterface $group, string $slug): array {
+    $theme = $this->configService->getSection($group, 'theme');
     $public_theme = [];
     foreach (['primary', 'secondary', 'neutral', 'logoDataUrl', 'logoDarkDataUrl', 'logoAlt'] as $key) {
       if (array_key_exists($key, $theme) && is_scalar($theme[$key])) {
         $public_theme[$key] = (string) $theme[$key];
       }
+    }
+    $favicon = $theme['faviconDataUrl'] ?? '';
+    if (is_string($favicon) && $favicon !== '' && $this->validator->validateFaviconDataUrl($favicon) === NULL) {
+      $public_theme['faviconDataUrl'] = $favicon;
+    }
+
+    $fonts = $this->fontStorage->assignments($group);
+    foreach ($fonts as &$assignment) {
+      foreach ($assignment['faces'] as &$face) {
+        $face = [
+          'weight' => $face['weight'],
+          'style' => $face['style'],
+          'url' => '/api/v1/jurisdictions/' . $slug . '/fonts/' . $face['hash'] . '.woff2',
+        ];
+      }
+      unset($face);
+    }
+    unset($assignment);
+    if ($fonts !== []) {
+      $public_theme['fonts'] = $fonts;
     }
     return $public_theme;
   }
@@ -2004,16 +2180,28 @@ final class JurisdictionConfigController extends ControllerBase {
    *   The offending field/key, when applicable.
    * @param int $status
    *   The HTTP status code.
+   * @param string|null $code
+   *   The optional translation key.
    *
    * @return \Symfony\Component\HttpFoundation\JsonResponse
    *   The error response.
    */
-  private function errorResponse(string $message, ?string $field = NULL, int $status = Response::HTTP_BAD_REQUEST): JsonResponse {
+  private function errorResponse(string $message, ?string $field = NULL, int $status = Response::HTTP_BAD_REQUEST, ?string $code = NULL): JsonResponse {
     $error = ['message' => $message];
     if ($field !== NULL) {
       $error['field'] = $field;
     }
+    if ($code !== NULL) {
+      $error['code'] = $code;
+    }
     return new JsonResponse(['error' => $error], $status);
+  }
+
+  /**
+   * Builds a localized branding font error envelope.
+   */
+  private function fontError(string $reason, int $status = Response::HTTP_BAD_REQUEST, string $field = 'fonts'): JsonResponse {
+    return $this->errorResponse('Could not apply the font assignment.', $field, $status, BrandingFontValidator::errorKey($reason));
   }
 
 }

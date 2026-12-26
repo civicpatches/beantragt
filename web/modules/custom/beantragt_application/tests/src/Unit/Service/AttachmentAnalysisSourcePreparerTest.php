@@ -8,12 +8,12 @@ use Drupal\beantragt_application\Exception\AttachmentAnalysisSourceException;
 use Drupal\beantragt_application\Service\AttachmentAnalysisSourcePreparer;
 use Drupal\beantragt_application\Service\DocumentGuardClientInterface;
 use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\CoversMethod;
 
 /**
  * Tests the source choice of sovereign attachment analysis runs.
- *
- * @coversDefaultClass \Drupal\beantragt_application\Service\AttachmentAnalysisSourcePreparer
  */
+#[CoversMethod(AttachmentAnalysisSourcePreparer::class, 'prepareSovereign')]
 final class AttachmentAnalysisSourcePreparerTest extends UnitTestCase {
 
   private const ORIGINAL = '%PDF-1.7 original payslip';
@@ -30,8 +30,6 @@ final class AttachmentAnalysisSourcePreparerTest extends UnitTestCase {
    * Staff may review original scan pages with the unredacted marker.
    *
    * The reasons are the ones the guard reports for a scanned PDF.
-   *
-   * @covers ::prepareSovereign
    */
   public function testStaffScanSendsOriginalPagesWithReviewMarker(): void {
     $guard = $this->createMock(DocumentGuardClientInterface::class);
@@ -56,8 +54,6 @@ final class AttachmentAnalysisSourcePreparerTest extends UnitTestCase {
 
   /**
    * When_possible renders the transient sovereign derivative, not the file.
-   *
-   * @covers ::prepareSovereign
    */
   public function testSovereignWhenPossibleRendersTransientDerivative(): void {
     $guard = $this->createMock(DocumentGuardClientInterface::class);
@@ -82,8 +78,6 @@ final class AttachmentAnalysisSourcePreparerTest extends UnitTestCase {
 
   /**
    * An analyzer or redactor outage is retried and never sends the original.
-   *
-   * @covers ::prepareSovereign
    */
   public function testSovereignGuardOutageIsRetriedWithoutFallback(): void {
     foreach (['guard_analyzer_unavailable', 'guard_redactor_unavailable'] as $reason) {
@@ -108,8 +102,6 @@ final class AttachmentAnalysisSourcePreparerTest extends UnitTestCase {
    *
    * Covers a refused redaction, a text PDF with a large image, a text page
    * next to a scanned one, an empty reason list and an unreadable report.
-   *
-   * @covers ::prepareSovereign
    */
   public function testSovereignNeedsReviewWithTextIsBlocked(): void {
     $cases = [
@@ -154,8 +146,6 @@ final class AttachmentAnalysisSourcePreparerTest extends UnitTestCase {
 
   /**
    * A rejected document sends nothing.
-   *
-   * @covers ::prepareSovereign
    */
   public function testSovereignRejectedSendsNothing(): void {
     $guard = $this->createMock(DocumentGuardClientInterface::class);
@@ -175,8 +165,6 @@ final class AttachmentAnalysisSourcePreparerTest extends UnitTestCase {
 
   /**
    * Without redaction the original pages go; only the requested leading pages.
-   *
-   * @covers ::prepareSovereign
    */
   public function testNoRedactionRendersOriginalAndCapsAtPageLimit(): void {
     $guard = $this->createMock(DocumentGuardClientInterface::class);
@@ -195,8 +183,6 @@ final class AttachmentAnalysisSourcePreparerTest extends UnitTestCase {
 
   /**
    * Staff may receive the original image with the review marker.
-   *
-   * @covers ::prepareSovereign
    */
   public function testStaffImagePassesThroughWithReviewMarker(): void {
     $guard = $this->createMock(DocumentGuardClientInterface::class);
@@ -218,8 +204,6 @@ final class AttachmentAnalysisSourcePreparerTest extends UnitTestCase {
 
   /**
    * An unavailable renderer never falls back to the raw PDF.
-   *
-   * @covers ::prepareSovereign
    */
   public function testRenderingUnavailableFailsWithoutFallback(): void {
     $guard = $this->createMock(DocumentGuardClientInterface::class);
@@ -247,8 +231,6 @@ final class AttachmentAnalysisSourcePreparerTest extends UnitTestCase {
 
   /**
    * External policies never use this preparer.
-   *
-   * @covers ::prepareSovereign
    */
   public function testExternalPolicyIsNotPreparedHere(): void {
     $this->expectException(\InvalidArgumentException::class);

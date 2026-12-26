@@ -114,6 +114,8 @@ final class AttachmentAnalysisSourcePreparer {
    *   Original media type.
    * @param string $story
    *   Server-selected analysis story. Only staff may use a scan fallback.
+   * @param int $max_pages
+   *   Maximum leading PDF pages to render (1 to PAGE_LIMIT).
    *
    * @return array<string, mixed>
    *   Either a file source {kind: 'file', data, mediaType, redaction} or a
@@ -123,9 +125,12 @@ final class AttachmentAnalysisSourcePreparer {
    * @throws \Drupal\beantragt_application\Exception\AttachmentAnalysisSourceException
    *   With a bounded reason and the retry policy for this failure.
    */
-  public function prepareSovereign(array $profile, string $original, string $media_type, string $story): array {
+  public function prepareSovereign(array $profile, string $original, string $media_type, string $story, int $max_pages = self::PAGE_LIMIT): array {
     if (!self::handlesProfile($profile)) {
       throw new \InvalidArgumentException('Only sovereign or local analysis runs are prepared here.');
+    }
+    if ($max_pages < 1 || $max_pages > self::PAGE_LIMIT) {
+      throw new \InvalidArgumentException('Maximum rendered pages must be between 1 and ' . self::PAGE_LIMIT . '.');
     }
     $redaction_wanted = ($profile['redaction'] ?? NULL) === 'when_possible';
     $derivative_required = self::requiresSovereignDerivative($profile, $story);
@@ -143,7 +148,7 @@ final class AttachmentAnalysisSourcePreparer {
     }
 
     if (!$redaction_wanted) {
-      return $this->pages($original, self::RENDERED_FROM_ORIGINAL, self::REDACTION_NONE);
+      return $this->pages($original, self::RENDERED_FROM_ORIGINAL, self::REDACTION_NONE, $max_pages);
     }
 
     $guard = $this->guardClient();
@@ -170,7 +175,7 @@ final class AttachmentAnalysisSourcePreparer {
       if ($derivative_required) {
         throw new AttachmentAnalysisSourceException(self::REDACTION_NOT_POSSIBLE, FALSE);
       }
-      return $this->pages($original, self::RENDERED_FROM_ORIGINAL, self::REDACTION_UNREDACTED_NEEDS_REVIEW);
+      return $this->pages($original, self::RENDERED_FROM_ORIGINAL, self::REDACTION_UNREDACTED_NEEDS_REVIEW, $max_pages);
     }
     if (!in_array($status, ['clean', 'redacted'], TRUE)) {
       throw new AttachmentAnalysisSourceException('guard_unavailable', FALSE);
@@ -184,7 +189,7 @@ final class AttachmentAnalysisSourcePreparer {
       || $result['mediaType'] !== 'application/pdf') {
       throw new AttachmentAnalysisSourceException('guard_unavailable', FALSE);
     }
-    return $this->pages($derivative, self::RENDERED_FROM_DERIVATIVE, self::REDACTION_REDACTED);
+    return $this->pages($derivative, self::RENDERED_FROM_DERIVATIVE, self::REDACTION_REDACTED, $max_pages);
   }
 
   /**
@@ -229,9 +234,9 @@ final class AttachmentAnalysisSourcePreparer {
    * @return array<string, mixed>
    *   Page source.
    */
-  private function pages(string $document, string $rendered_from, string $redaction): array {
+  private function pages(string $document, string $rendered_from, string $redaction, int $max_pages = self::PAGE_LIMIT): array {
     try {
-      $rendered = $this->guardClient()->renderPages($document, 'jpeg', self::PAGE_LIMIT);
+      $rendered = $this->guardClient()->renderPages($document, 'jpeg', $max_pages);
     }
     catch (\Throwable $exception) {
       throw new AttachmentAnalysisSourceException(
@@ -242,7 +247,7 @@ final class AttachmentAnalysisSourcePreparer {
     }
 
     $pages = [];
-    foreach (array_slice($rendered['pages'], 0, self::PAGE_LIMIT) as $page) {
+    foreach (array_slice($rendered['pages'], 0, $max_pages) as $page) {
       $pages[] = [
         'mediaType' => $page['mediaType'],
         'data' => $page['data'],

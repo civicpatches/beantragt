@@ -7,6 +7,7 @@ namespace Drupal\Tests\beantragt_application\Kernel;
 use Drupal\beantragt_application\EventSubscriber\ApplicationLockedExceptionSubscriber;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpKernel\Event\ExceptionEvent;
 use Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException;
@@ -20,6 +21,7 @@ use Symfony\Component\HttpKernel\KernelEvents;
  * exception subscribers (HTML 4xx page, final plain text) run as well.
  */
 #[Group('beantragt_application')]
+#[RunTestsInSeparateProcesses]
 final class DataEditRefusalJsonKernelTest extends GroupKernelTestBase {
 
   /**

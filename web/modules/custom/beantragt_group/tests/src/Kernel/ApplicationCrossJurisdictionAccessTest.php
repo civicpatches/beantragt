@@ -13,6 +13,7 @@ use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use Drupal\user\Entity\Role;
 use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 
 /**
@@ -20,6 +21,7 @@ use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
  */
 #[Group('beantragt_group')]
 #[Group('beantragt_application')]
+#[RunTestsInSeparateProcesses]
 final class ApplicationCrossJurisdictionAccessTest extends GroupKernelTestBase {
 
   /**

@@ -16,12 +16,12 @@ use GuzzleHttp\Middleware;
 use GuzzleHttp\Psr7\PumpStream;
 use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
+use PHPUnit\Framework\Attributes\Group;
 
 /**
  * Tests the submission transport using exclusively mocked HTTP responses.
- *
- * @group beantragt_delivery
  */
+#[Group('beantragt_delivery')]
 final class FitConnectSubmissionApiClientTest extends UnitTestCase {
 
   /**

@@ -72,4 +72,12 @@ function beantragt_private_files_cron(): void {
   catch (PrivateFileException) {
     \Drupal::logger('beantragt_private_files')->warning('Private scratch cleanup could not be completed.');
   }
+  try {
+    \Drupal::service('beantragt_private_files.deferred_file_delete')->recover(\Drupal::time()->getCurrentTime());
+  }
+  catch (\Throwable $exception) {
+    \Drupal::logger('beantragt_private_files')->warning('Deferred file deletion recovery failed: @class.', [
+      '@class' => $exception::class,
+    ]);
+  }
 }

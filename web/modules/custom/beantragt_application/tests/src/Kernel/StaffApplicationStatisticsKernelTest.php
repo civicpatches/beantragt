@@ -20,6 +20,7 @@ use Drupal\group\Entity\GroupInterface;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -27,6 +28,7 @@ use Symfony\Component\HttpFoundation\Response;
  * Tests the scoped staff counts and report aggregates against real entities.
  */
 #[Group('beantragt_application')]
+#[RunTestsInSeparateProcesses]
 final class StaffApplicationStatisticsKernelTest extends GroupKernelTestBase {
 
   /**

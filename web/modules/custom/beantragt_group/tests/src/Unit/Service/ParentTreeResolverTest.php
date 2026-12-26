@@ -11,14 +11,17 @@ use Drupal\Core\Database\StatementInterface;
 use Drupal\Core\Entity\EntityStorageInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\CoversMethod;
+use PHPUnit\Framework\Attributes\Group;
 use Psr\Log\LoggerInterface;
 
 /**
  * Tests the generic ParentTreeResolver service.
- *
- * @group beantragt_group
- * @coversDefaultClass \Drupal\beantragt_group\Service\ParentTreeResolver
  */
+#[Group('beantragt_group')]
+#[CoversMethod(ParentTreeResolver::class, 'getRootId')]
+#[CoversMethod(ParentTreeResolver::class, 'getAllRootIds')]
+#[CoversMethod(ParentTreeResolver::class, 'getDescendantIds')]
 final class ParentTreeResolverTest extends UnitTestCase {
 
   /**
@@ -93,7 +96,7 @@ final class ParentTreeResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getRootId
+   * Legacy mode returns the supplied ID when the group is missing.
    */
   public function testLegacySelfFailModeReturnsInputForMissingGroup(): void {
     $this->groupStorage->method('load')
@@ -115,7 +118,7 @@ final class ParentTreeResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getAllRootIds
+   * Root lookup uses the parent table derived from the field name.
    */
   public function testAllRootIdsUsesDerivedParentTable(): void {
     $seenTables = [];
@@ -150,7 +153,7 @@ final class ParentTreeResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getDescendantIds
+   * Repeated lookups reuse the child IDs for each parent.
    */
   public function testChildIdsAreMemoizedPerParent(): void {
     $root = new \stdClass();

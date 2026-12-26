@@ -16,13 +16,9 @@ use Drupal\Core\StringTranslation\TranslatableMarkup;
 use Drupal\group\Entity\GroupInterface;
 
 /**
- * Implements hook_requirements().
+ * Implements hook_runtime_requirements().
  */
-function beantragt_notification_requirements(string $phase): array {
-  if ($phase !== 'runtime') {
-    return [];
-  }
-
+function beantragt_notification_runtime_requirements(): array {
   $requirements = [];
   $failures = _beantragt_notification_comment_mail_hook_failures(
     \Drupal::moduleHandler(),

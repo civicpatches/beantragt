@@ -2,7 +2,7 @@ name: 'beantragt SSO'
 type: module
 description: 'Generic SSO service provider integration for BundID, ADFS, and other SAML identity providers.'
 package: beantragt.ai
-core_version_requirement: ^11
+core_version_requirement: '^11.2 || ^12'
 dependencies:
   - beantragt:beantragt_applicant
   - beantragt:beantragt_passwordless

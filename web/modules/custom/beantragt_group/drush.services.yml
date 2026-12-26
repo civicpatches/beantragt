@@ -4,3 +4,9 @@ services:
     arguments: ['@beantragt_group.fachadministration_grant', '@entity_type.manager']
     tags:
       - { name: drush.command }
+
+  beantragt_group.jurisdiction_font_commands:
+    class: Drupal\beantragt_group\Commands\JurisdictionFontCommands
+    arguments: ['@beantragt_group.jurisdiction_font_storage', '@entity_type.manager']
+    tags:
+      - { name: drush.command }

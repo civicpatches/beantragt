@@ -55,6 +55,7 @@ services:
       - '@?beantragt_notification.template_resolver'
       - '@current_user'
       - '@?beantragt_notification.sent_mail_collector'
+      - '@beantragt_schema.frontend_links'
 
   beantragt_notification.resubmission_resolver:
     class: Drupal\beantragt_notification\Service\ResubmissionReminderResolver

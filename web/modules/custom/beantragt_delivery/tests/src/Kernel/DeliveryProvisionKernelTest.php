@@ -30,6 +30,7 @@ use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use Drupal\user\Entity\Role;
 use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\Routing\Route;
@@ -46,6 +47,7 @@ use Symfony\Component\Routing\RouteCollection;
  * docgen and an explicit decision flag.
  */
 #[Group('beantragt_delivery')]
+#[RunTestsInSeparateProcesses]
 final class DeliveryProvisionKernelTest extends GroupKernelTestBase {
 
   /**
@@ -641,7 +643,7 @@ final class DeliveryProvisionKernelTest extends GroupKernelTestBase {
     $service = new ExternalResponseService(
       $this->responses,
       $this->manager(),
-      $this->container->get('file_system'),
+      $this->container->get('beantragt_private_files.deferred_file_delete'),
       $this->container->get('beantragt_private_files.store'),
       $scanner,
       $this->container->get('beantragt_application.dependent_mutation_lock'),

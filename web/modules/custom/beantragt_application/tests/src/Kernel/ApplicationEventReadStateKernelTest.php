@@ -27,7 +27,6 @@ use Drupal\Component\Uuid\UuidInterface;
 use Drupal\Core\DependencyInjection\ClassResolverInterface;
 use Drupal\Core\Database\Database;
 use Drupal\Core\Field\BaseFieldDefinition;
-use Drupal\Core\File\FileSystemInterface;
 use Drupal\Core\Lock\LockBackendInterface;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
@@ -35,11 +34,13 @@ use Drupal\beantragt_private_files\PrivateFileStore;
 use Psr\Log\NullLogger;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Real SQL proof of all event kinds, exact acknowledgements and batching.
  */
 #[Group('beantragt_application')]
+#[RunTestsInSeparateProcesses]
 final class ApplicationEventReadStateKernelTest extends GroupKernelTestBase {
 
   /**
@@ -135,7 +136,7 @@ final class ApplicationEventReadStateKernelTest extends GroupKernelTestBase {
       new DocumentRepository($db), $this->createMock(TemplateCatalog::class),
       $this->createMock(DocgenSettingsRepository::class), $this->createMock(RenderDataBuilder::class),
       $this->createMock(DocgenClient::class), $this->createMock(DocgenScopeAccess::class),
-      $this->container->get('entity_type.manager'), $this->createMock(FileSystemInterface::class),
+      $this->container->get('entity_type.manager'),
       $this->createMock(PrivateFileStore::class), $this->createMock(UuidInterface::class),
       $time, $this->createMock(LockBackendInterface::class), new NullLogger(), NULL, NULL, $extension,
     );
@@ -532,9 +533,10 @@ final class ApplicationEventReadStateKernelTest extends GroupKernelTestBase {
     $this->installEntitySchema('workflow_status');
     $db = $this->container->get('database');
     $db->schema()->dropTable('application_revision');
-    $this->container->get('module_handler')->addModule('beantragt_bulk', 'web/modules/custom/beantragt_bulk');
-    $this->container->get('container.namespaces')['Drupal\\beantragt_bulk'] = DRUPAL_ROOT . '/modules/custom/beantragt_bulk/src';
-    $this->container->get('module_handler')->load('beantragt_bulk');
+    $this->enableModules([
+      'beantragt_private_files', 'beantragt_roles', 'beantragt_docgen',
+      'beantragt_delivery', 'beantragt_nachreichung', 'beantragt_bulk',
+    ]);
     $this->container->get('entity_type.manager')->clearCachedDefinitions();
     $this->container->get('entity_field.manager')->clearCachedFieldDefinitions();
     $this->installEntitySchema('application');

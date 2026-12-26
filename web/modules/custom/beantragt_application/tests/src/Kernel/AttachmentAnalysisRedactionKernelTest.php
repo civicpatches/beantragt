@@ -23,12 +23,14 @@ use Drupal\beantragt_workflow_status\Entity\WorkflowStatusInterface;
 use GuzzleHttp\ClientInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\Request;
 
 /**
  * Verifies that an unredactable citizen source remains submittable.
  */
 #[Group('beantragt_application')]
+#[RunTestsInSeparateProcesses]
 final class AttachmentAnalysisRedactionKernelTest extends GroupKernelTestBase {
 
   use NativePrivateFilesTrait;
@@ -391,8 +393,9 @@ final class AttachmentAnalysisRedactionKernelTest extends GroupKernelTestBase {
       'field_group' => ['target_id' => $this->organisation->id()],
       'status' => TRUE,
     ]);
-    $application->save();
     assert($application instanceof ApplicationInterface);
+    $application->setAttachmentClaims($data);
+    $application->save();
     return $application;
   }
 

@@ -50,6 +50,7 @@ final class JsonApiRouteSubscriber extends RouteSubscriberBase {
     'bulk_batch',
     'bulk_item',
     'bulk_case',
+    'bulk_source',
     'docgen_template',
     'file',
     'group_relationship',

@@ -9,6 +9,7 @@ use Drupal\beantragt_compute\ComputeFunctionInterface;
 use Drupal\beantragt_compute\ComputeFunctionManager;
 use Drupal\Core\Logger\LoggerChannelFactoryInterface;
 use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\CoversMethod;
 use PHPUnit\Framework\Attributes\Group;
 use Psr\Log\LoggerInterface;
 
@@ -17,10 +18,10 @@ use Psr\Log\LoggerInterface;
  *
  * Also covers the SECURITY INVARIANT: the evaluator always recomputes,
  * ignoring any pre-existing (client-supplied) value at the computed field id.
- *
- * @coversDefaultClass \Drupal\beantragt_compute\ComputedFieldEvaluator
  */
 #[Group('beantragt_compute')]
+#[CoversMethod(ComputedFieldEvaluator::class, 'evaluate')]
+#[CoversMethod(ComputedFieldEvaluator::class, 'computedFieldIds')]
 class ComputedFieldEvaluatorTest extends UnitTestCase {
 
   /**
@@ -84,8 +85,6 @@ class ComputedFieldEvaluatorTest extends UnitTestCase {
 
   /**
    * Tests that a computed field with a known fn resolves correctly.
-   *
-   * @covers ::evaluate
    */
   public function testKnownFnResolvesCorrectly(): void {
     $plugin = $this->mockPlugin('department_head');
@@ -102,8 +101,6 @@ class ComputedFieldEvaluatorTest extends UnitTestCase {
 
   /**
    * Tests that args are passed in declared order.
-   *
-   * @covers ::evaluate
    */
   public function testArgsPassedInOrder(): void {
     $capturedArgs = [];
@@ -126,8 +123,6 @@ class ComputedFieldEvaluatorTest extends UnitTestCase {
 
   /**
    * Tests that an unknown fn is skipped without throwing.
-   *
-   * @covers ::evaluate
    */
   public function testUnknownFnIsSkipped(): void {
     $logger = $this->createMock(LoggerInterface::class);
@@ -153,8 +148,6 @@ class ComputedFieldEvaluatorTest extends UnitTestCase {
 
   /**
    * Tests that computed-on-computed chaining is skipped with a warning.
-   *
-   * @covers ::evaluate
    */
   public function testComputedOnComputedIsSkipped(): void {
     $schema = [
@@ -215,8 +208,6 @@ class ComputedFieldEvaluatorTest extends UnitTestCase {
    * (e.g. a client that tried to spoof 'management'), evaluate() must return
    * the recomputed authoritative value. The presave hook then overwrites the
    * stored value with this result.
-   *
-   * @covers ::evaluate
    */
   public function testSecurityInvariantOverwritesSpoofedValue(): void {
     // Plugin always returns 'team_lead' (the correct result for amount 100).
@@ -239,8 +230,6 @@ class ComputedFieldEvaluatorTest extends UnitTestCase {
 
   /**
    * Tests that fields without a computed spec are ignored.
-   *
-   * @covers ::evaluate
    */
   public function testNonComputedFieldsAreIgnored(): void {
     $schema = [
@@ -263,8 +252,6 @@ class ComputedFieldEvaluatorTest extends UnitTestCase {
 
   /**
    * Tests that a missing arg value is passed as NULL (optional field case).
-   *
-   * @covers ::evaluate
    */
   public function testMissingArgValuePassedAsNull(): void {
     $capturedArgs = [];
@@ -288,8 +275,6 @@ class ComputedFieldEvaluatorTest extends UnitTestCase {
    *
    * Includes skipped fields (unknown fn, computed-on-computed): they are still
    * declared computed and MUST be enforced by the presave hook.
-   *
-   * @covers ::computedFieldIds
    */
   public function testComputedFieldIdsIncludesSkippedFields(): void {
     $schema = [
@@ -334,9 +319,6 @@ class ComputedFieldEvaluatorTest extends UnitTestCase {
    * value to NULL using computedFieldIds(), NOT keep what the client sent.
    * This test reproduces the exact presave enforcement step and asserts the
    * spoofed value is removed.
-   *
-   * @covers ::evaluate
-   * @covers ::computedFieldIds
    */
   public function testSkippedComputedFieldStripsClientSpoofToNull(): void {
     $schema = [

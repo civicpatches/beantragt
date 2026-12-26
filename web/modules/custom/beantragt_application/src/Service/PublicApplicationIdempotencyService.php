@@ -131,10 +131,21 @@ final class PublicApplicationIdempotencyService {
     }
 
     $record = $this->store->get($store_key);
-    if (!is_array($record)) {
+    if ($record === NULL) {
       return $empty;
     }
-    if (($record['payloadHash'] ?? NULL) !== $payload_hash) {
+    $unavailable = [
+      ...$empty,
+      'error' => [
+        'code' => 'idempotency.unavailable',
+        'message' => 'The stored response for this Idempotency-Key is unavailable.',
+        'status' => Response::HTTP_CONFLICT,
+      ],
+    ];
+    if (!is_array($record) || !is_string($record['payloadHash'] ?? NULL)) {
+      return $unavailable;
+    }
+    if ($record['payloadHash'] !== $payload_hash) {
       return [
         ...$empty,
         'error' => [
@@ -148,11 +159,11 @@ final class PublicApplicationIdempotencyService {
     $response = $record['response'] ?? NULL;
     $status = $record['status'] ?? Response::HTTP_CREATED;
     if (!is_array($response) || !is_int($status)) {
-      return $empty;
+      return $unavailable;
     }
     $response = $this->decryptResponse($response);
     if ($response === NULL) {
-      return $empty;
+      return $unavailable;
     }
 
     return [

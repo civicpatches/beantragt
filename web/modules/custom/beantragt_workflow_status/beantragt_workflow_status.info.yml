@@ -1,7 +1,7 @@
 name: 'Beantragt Workflow Status'
 type: module
 description: 'Provides per-workspace workflow status definitions and transition graphs.'
-core_version_requirement: ^11
+core_version_requirement: '^11.2 || ^12'
 package: Beantragt
 dependencies:
   - drupal:group

@@ -87,6 +87,10 @@ networks:
         - subnet: 10.246.242.32/28
 ```
 
+## Single-jurisdiction addresses
+
+Set `BEANTRAGT_SINGLE_JURISDICTION=<slug>` in `.env` to omit the jurisdiction from frontend addresses and email links. Organisation segments stay in the address. A published jurisdiction other than `tenant-reserved` must be the only one and match the setting. Use an empty value for the usual addresses. Leave `NUXT_PUBLIC_DEFAULT_WORKSPACE` empty when using this mode.
+
 ## Source code under section 13 AGPL
 
 `BEANTRAGT_VERSION` in `.env` is set to the installed release tag, for example `v0.3.0`. Compose passes the tag and `NUXT_PUBLIC_SOURCE_URL` to Nuxt at startup. The example configuration uses `https://github.com/civicpatches/beantragt-ui-base/tree/{version}`. Nuxt replaces `{version}` with the tag and displays the **Source code (AGPL)** link. The template requires a tag in `vX.Y.Z` format. An empty or invalid tag hides the templated link.
@@ -211,6 +215,20 @@ The reverse proxy forwards exclusively to the user interface (`UI_PORT`). Drupal
 The installer uses `UI_PUBLIC_URL` on first startup. On an existing installation, `beantragt_group.settings:frontend_base_url` is also updated, and the links in confirmation and invitation emails are checked.
 
 For staging or test installations that must not appear in search engines, set `NUXT_PUBLIC_ROBOTS_NOINDEX=true` in `.env` so `/robots.txt` disallows all crawlers and responses send `noindex, nofollow`. Leave it unset or `false` on public municipal portals.
+
+## RAM scratch sizing for machine case ingestion
+
+Machine case ingestion (`POST /api/v1/staff/bulk/ingest/cases`) buffers incoming multipart bodies (up to 68 MB per request) in nginx's RAM-backed `/tmp` and streams uploaded case documents together with the temporary uncompressed internal package (up to 60 MiB) in Drupal's RAM-backed `/tmp` before streaming encryption into private storage. To bound concurrent tmpfs usage, `docker/nginx.conf` limits concurrency on `/api/v1/staff/bulk/ingest/cases` to `2` simultaneous requests (`limit_conn`, returning HTTP `503` when busy).
+
+The default `compose.yaml` mounts `/tmp` as `256m` tmpfs on both `nginx` and `drupal`. That `256m` allocation is the minimum for default low-concurrency operation (2 concurrent case deliveries in nginx and serialized package building in Drupal). When running machine case ingestion alongside concurrent archive unpacking or higher `limit_conn` limits, raise `/tmp` to at least `512m` on `drupal` (and `512m` on `nginx` if `limit_conn` exceeds `2`) in `compose.override.yaml`:
+
+```yaml
+services:
+  drupal:
+    tmpfs: ["/tmp:size=512m,mode=1777"]
+  nginx:
+    tmpfs: ["/tmp:size=512m,mode=1777"]
+```
 
 ## Privacy before publishing a form
 

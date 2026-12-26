@@ -12,6 +12,7 @@ use Drupal\beantragt_workflow_status\Entity\WorkflowStatusInterface;
 use Drupal\group\Entity\GroupInterface;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -26,6 +27,7 @@ use Symfony\Component\HttpFoundation\Response;
  * only to the standard, never an outcome.
  */
 #[Group('beantragt_workflow')]
+#[RunTestsInSeparateProcesses]
 final class StandardReviewKernelTest extends GroupKernelTestBase {
 
   private const KEY_ENV = 'BEANTRAGT_APPLICATION_DATA_ENCRYPTION_KEY';

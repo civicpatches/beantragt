@@ -59,6 +59,7 @@ use Drupal\group\Entity\GroupInterface;
 use Drupal\Tests\beantragt_docgen\Traits\DocgenReleaseTestTrait;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Psr\Log\NullLogger;
 use Symfony\Component\DependencyInjection\Reference;
 
@@ -73,6 +74,7 @@ use Symfony\Component\DependencyInjection\Reference;
  * the release books the letter and becomes active in that transaction.
  */
 #[Group('beantragt_nachreichung')]
+#[RunTestsInSeparateProcesses]
 final class CoverSheetLetterKernelTest extends GroupKernelTestBase {
 
   use DocgenReleaseTestTrait;
@@ -1157,7 +1159,7 @@ final class CoverSheetLetterKernelTest extends GroupKernelTestBase {
     return new ExternalResponseService(
       $this->responses,
       $manager,
-      $this->container->get('file_system'),
+      $this->container->get('beantragt_private_files.deferred_file_delete'),
       $this->container->get('beantragt_private_files.store'),
       $scanner,
       new ApplicationDependentMutationLock($manager, $lock),

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Drupal\beantragt_group\Service;
 
+use Drupal\Core\Database\Connection;
 use Drupal\group\Entity\GroupInterface;
 
 /**
@@ -23,6 +24,21 @@ interface JurisdictionConfigServiceInterface {
    *   The callback result.
    */
   public function withLockedGroup(GroupInterface $group, callable $callback): mixed;
+
+  /**
+   * Runs a callback under the jurisdiction lock, including after deletion.
+   *
+   * @param \Drupal\group\Entity\GroupInterface $group
+   *   The group whose ID identifies the lock.
+   * @param callable(): mixed $callback
+   *   The operation to run while holding the lock.
+   * @param \Drupal\Core\Database\Connection|null $transaction
+   *   A connection whose open transaction extends the lifetime of the lock.
+   *
+   * @return mixed
+   *   The callback result.
+   */
+  public function withGroupLock(GroupInterface $group, callable $callback, ?Connection $transaction = NULL): mixed;
 
   /**
    * Returns one top-level section of the jurisdiction config JSON.

@@ -10,6 +10,7 @@ use Drupal\Core\Entity\EntityAccessControlHandlerInterface;
 use Drupal\Core\Entity\EntityStorageInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Entity\Query\QueryInterface;
+use Drupal\Core\Extension\ModuleHandlerInterface;
 use Drupal\Core\Field\FieldItemListInterface;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\group\Entity\GroupInterface;
@@ -18,6 +19,8 @@ use Drupal\group\Entity\GroupRoleInterface;
 use Drupal\Tests\UnitTestCase;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\TestWith;
+use Symfony\Component\HttpFoundation\Request;
 
 /**
  * Tests the Verwaltung workspace catalogue.
@@ -56,7 +59,7 @@ final class AdminWorkspaceControllerTest extends UnitTestCase {
    */
   public function testCaseWorkerMemberReceivesOrganisationWorkspaceOnly(): void {
     $account = $this->account(['authenticated', 'case_worker']);
-    $jurisdiction = $this->group(12, 'jur', 'musterstadt', 'Stadt Musterstadt');
+    $jurisdiction = $this->group(12, 'jur', 'musterstadt', 'Stadt Musterstadt', mode: 'off');
     $organisation = $this->group(61, 'org', 'citizen-services', 'Bürgerbüro', $jurisdiction);
     $manager = $this->entityTypeManager(
       [$jurisdiction, $organisation],
@@ -69,10 +72,34 @@ final class AdminWorkspaceControllerTest extends UnitTestCase {
 
     $this->assertSame(200, $response->getStatusCode());
     $this->assertSame([], $payload['jurisdictions']);
+    $this->assertSame(['off'], array_column($payload['workspaces'], 'eventRailMode'));
     $this->assertSame(['musterstadt/citizen-services'], array_column($payload['organisations'], 'key'));
     $this->assertSame(['musterstadt/citizen-services'], array_column($payload['workspaces'], 'key'));
     $this->assertSame(1, $payload['count']);
     $this->assertFalse($payload['workspaces'][0]['canCreateFormSchema']);
+  }
+
+  /**
+   * The UI offers the casework agent only where its module is installed.
+   */
+  #[TestWith([TRUE])]
+  #[TestWith([FALSE])]
+  public function testWorkspacesReportWhetherTheAgentIsInstalled(bool $installed): void {
+    $account = $this->account(['authenticated', 'case_worker']);
+    $jurisdiction = $this->group(12, 'jur', 'musterstadt', 'Stadt Musterstadt');
+    $organisation = $this->group(61, 'org', 'citizen-services', 'Bürgerbüro', $jurisdiction);
+    $manager = $this->entityTypeManager(
+      [$jurisdiction, $organisation],
+      [$this->membership(61, ['org-member'])],
+      ['org-member' => FALSE],
+    );
+    $modules = $this->createStub(ModuleHandlerInterface::class);
+    $modules->method('moduleExists')->willReturnCallback(static fn(string $module): bool => $installed && $module === 'beantragt_agent');
+
+    $response = (new AdminWorkspaceController($manager, $account, new FormSchemaWorkspaceScope($manager), modules: $modules))->listWorkspaces();
+    $payload = json_decode((string) $response->getContent(), TRUE, 512, JSON_THROW_ON_ERROR);
+
+    $this->assertSame([$installed], array_column($payload['workspaces'], 'agentAvailable'));
   }
 
   /**
@@ -124,6 +151,8 @@ final class AdminWorkspaceControllerTest extends UnitTestCase {
       $response = (new AdminWorkspaceController($manager, $account, new FormSchemaWorkspaceScope($manager)))->listWorkspaces();
       $payload = json_decode((string) $response->getContent(), TRUE, flags: JSON_THROW_ON_ERROR);
       $this->assertSame(2, $payload['count']);
+      $this->assertSame(['/musterstadt'], array_column($payload['jurisdictions'], 'path'));
+      $this->assertSame(['/musterstadt/service'], array_column($payload['organisations'], 'path'));
       foreach ($payload['workspaces'] as $workspace) {
         if ($role === 'service_account') {
           $this->assertArrayNotHasKey('canCreateFormSchema', $workspace);
@@ -133,6 +162,30 @@ final class AdminWorkspaceControllerTest extends UnitTestCase {
         }
       }
     }
+  }
+
+  /**
+   * An explicit scope reads only the named jurisdiction and its departments.
+   */
+  public function testWorkspaceQueryScopesDrupalLookup(): void {
+    $jurisdiction = $this->group(12, 'jur', 'region', 'Test region');
+    $organisation = $this->group(61, 'org', 'office', 'Test office', $jurisdiction);
+    $storage = $this->createMock(EntityStorageInterface::class);
+    $storage->expects($this->never())->method('getQuery');
+    $storage->method('loadByProperties')->willReturnMap([
+      [['type' => 'jur', 'status' => 1, 'field_slug' => 'region'], [12 => $jurisdiction]],
+      [['type' => 'org', 'status' => 1, 'field_jurisdiction' => $jurisdiction->id()], [61 => $organisation]],
+    ]);
+    $manager = $this->createMock(EntityTypeManagerInterface::class);
+    $manager->method('getStorage')->with('group')->willReturn($storage);
+    $manager->method('getAccessControlHandler')->with('form_schema')
+      ->willReturn($this->createMock(EntityAccessControlHandlerInterface::class));
+    $account = $this->account(['authenticated', 'case_worker'], ['bypass beantragt group scope']);
+    $controller = new AdminWorkspaceController($manager, $account, new FormSchemaWorkspaceScope($manager));
+
+    $response = $controller->listWorkspaces(new Request(['jurisdiction' => 'region']));
+    $payload = json_decode((string) $response->getContent(), TRUE, flags: JSON_THROW_ON_ERROR);
+    self::assertSame(['region', 'region/office'], array_column($payload['workspaces'], 'key'));
   }
 
   /**
@@ -222,16 +275,21 @@ final class AdminWorkspaceControllerTest extends UnitTestCase {
     string $slug,
     string $label,
     ?GroupInterface $jurisdiction = NULL,
+    ?string $mode = NULL,
   ): GroupInterface {
     $fields = [
       'field_slug' => $this->field(FALSE, $slug),
       'field_parent_jurisdiction' => $this->field(TRUE),
     ];
+    if ($mode !== NULL) {
+      $fields['field_jur_config'] = $this->field(FALSE, json_encode(['staffForms' => ['eventRailMode' => $mode]], JSON_THROW_ON_ERROR));
+    }
     if ($jurisdiction instanceof GroupInterface) {
       $fields['field_jurisdiction'] = $this->field(FALSE, $jurisdiction->id(), $jurisdiction);
     }
 
     $group = $this->createMock(GroupInterface::class);
+    $group->method('getUntranslated')->willReturnSelf();
     $group->method('id')->willReturn((string) $id);
     $group->method('uuid')->willReturn('uuid-' . $id);
     $group->method('bundle')->willReturn($bundle);

@@ -7,12 +7,14 @@ namespace Drupal\Tests\beantragt_notification\Kernel;
 use Drupal\beantragt_notification\Service\TenantMailBranding;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\Yaml\Yaml;
 
 /**
  * Verifies branding against real jurisdiction field storage.
  */
 #[Group('beantragt_notification')]
+#[RunTestsInSeparateProcesses]
 final class TenantMailBrandingTest extends GroupKernelTestBase {
 
   /**

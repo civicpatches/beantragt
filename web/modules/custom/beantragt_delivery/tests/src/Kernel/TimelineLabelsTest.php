@@ -13,11 +13,13 @@ use Drupal\Core\Language\Language;
 use Drupal\Core\Language\LanguageManagerInterface;
 use Drupal\KernelTests\KernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Tests connection texts on automatic timeline entries.
  */
 #[Group('beantragt_delivery')]
+#[RunTestsInSeparateProcesses]
 final class TimelineLabelsTest extends KernelTestBase {
 
   private const CONNECTION = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';

@@ -222,9 +222,15 @@ final class ExternalResponseRepository {
   /**
    * Finds a bounded batch of old managed files without a response reference.
    */
-  public function staleOrphanFileIds(int $cutoff): array {
+  public function staleOrphanFileIds(int $cutoff, array $pending_ids): array {
     $query = $this->database->select('file_managed', 'f');
     $query->leftJoin('beantragt_external_response_document', 'd', 'd.file_id = f.fid');
+    // Shared files must not occupy the bounded cleanup window indefinitely.
+    $query->leftJoin('file_usage', 'u', 'u.fid = f.fid AND u.count > 0');
+    $query->isNull('u.fid');
+    if ($pending_ids !== []) {
+      $query->condition('f.fid', $pending_ids, 'NOT IN');
+    }
     return $query->fields('f', ['fid'])
       ->condition('f.uri', $this->database->escapeLike('private://external_responses/') . '%', 'LIKE')
       ->condition('f.created', $cutoff, '<')

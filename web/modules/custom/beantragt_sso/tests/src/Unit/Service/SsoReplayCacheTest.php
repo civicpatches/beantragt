@@ -13,12 +13,12 @@ use Drupal\Core\Database\Query\Insert;
 use Drupal\Core\Database\Query\SelectInterface;
 use Drupal\Core\Database\StatementInterface;
 use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\Group;
 
 /**
  * Tests SSO replay cache fail-closed behavior.
- *
- * @group beantragt_sso
  */
+#[Group('beantragt_sso')]
 final class SsoReplayCacheTest extends UnitTestCase {
 
   /**

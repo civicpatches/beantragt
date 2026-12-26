@@ -11,12 +11,14 @@ use Drupal\Core\Config\StorageComparer;
 use Drupal\Core\DependencyInjection\ContainerBuilder;
 use Drupal\beantragt_applicant\Service\ApplicantManager;
 use Drupal\KernelTests\KernelTestBase;
+use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Proves the real configuration importer rejects unsafe SSO settings.
- *
- * @group beantragt_sso
  */
+#[Group('beantragt_sso')]
+#[RunTestsInSeparateProcesses]
 final class SsoConfigImportKernelTest extends KernelTestBase {
 
   /**

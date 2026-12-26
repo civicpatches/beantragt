@@ -55,6 +55,17 @@ final class PublicApplicationSubmissionValidatorTest extends UnitTestCase {
   }
 
   /**
+   * The public transport cap remains independent of the form limit.
+   */
+  public function testSixPublicClaims(): void {
+    $field = $this->validator->normalizeField(['id' => 'proof', 'type' => 'file']);
+    $claims = array_fill(0, 6, ['attachmentId' => 'synthetic', 'filename' => 'proof.pdf']);
+    self::assertNull($this->validator->fieldIssue($field, $claims));
+    $result = $this->validator->sanitizeAndValidateData([], ['fields' => [$field]], ['proof' => $claims]);
+    self::assertSame(['field' => 'proof', 'issue' => 'format'], $result['error']['details']);
+  }
+
+  /**
    * Submitted reserved keys are stripped and protection markers are rejected.
    */
   public function testBoundedSubmittedDataStripsReservedAndRejectsMarkers(): void {

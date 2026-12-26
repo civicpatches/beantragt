@@ -13,11 +13,13 @@ use Drupal\Core\Field\FieldStorageDefinitionInterface;
 use Drupal\group\Entity\GroupInterface;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Tests the locked fresh-copy changes and the consent proof on the profile.
  */
 #[Group('beantragt_applicant')]
+#[RunTestsInSeparateProcesses]
 final class ApplicantConsentProofAndLockTest extends GroupKernelTestBase {
 
   private const KEY_ENV = 'BEANTRAGT_APPLICATION_DATA_ENCRYPTION_KEY';

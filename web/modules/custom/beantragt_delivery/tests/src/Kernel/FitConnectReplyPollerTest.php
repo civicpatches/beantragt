@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Drupal\Tests\beantragt_delivery\Kernel;
 
 use Drupal\beantragt_application\Service\ApplicationDataProtectionService;
+use Drupal\beantragt_delivery\Service\FitConnectJose;
 use Drupal\beantragt_delivery\Service\ProtectedResponseAccessException;
 use Drupal\beantragt_private_files\PrivateFileException;
 use Drupal\Core\Session\AccountInterface;
@@ -25,6 +26,7 @@ use Drupal\Core\Lock\LockBackendInterface;
 use Drupal\KernelTests\KernelTestBase;
 use Drupal\Tests\beantragt_delivery\SyntheticDataContractRegistry;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 use Drupal\beantragt_delivery\Service\FitConnectCaseRepository;
 use Drupal\beantragt_delivery\Service\FitConnectReplyPoller;
@@ -47,7 +49,6 @@ use GuzzleHttp\ClientInterface;
 use GuzzleHttp\Psr7\Response;
 use Jose\Component\Core\AlgorithmManager;
 use Jose\Component\Core\JWK;
-use Jose\Component\KeyManagement\JWKFactory;
 use Jose\Component\Signature\Algorithm\PS512;
 use Jose\Component\Signature\JWSBuilder;
 use Jose\Component\Signature\Serializer\CompactSerializer;
@@ -57,6 +58,7 @@ use Psr\Log\NullLogger;
  * Exercises the complete reply pipeline with real cryptography and local SQL.
  */
 #[Group('beantragt_delivery')]
+#[RunTestsInSeparateProcesses]
 final class FitConnectReplyPollerTest extends KernelTestBase {
 
   /**
@@ -794,7 +796,7 @@ final class FitConnectReplyPollerTest extends KernelTestBase {
     $mailer = $this->createMock(NotificationMailer::class);
     $mailer->expects(self::exactly($notifications))->method('sendCitizenNotificationWithResult')->with($this->application, 'external_response_available')->willReturn($sent);
     $this->mutationLock = new ApplicationDependentMutationLock($manager, $lock);
-    return new ExternalResponseService($this->repository, $manager, $this->container->get('file_system'), $this->container->get('beantragt_private_files.store'), $scanner, $this->mutationLock, $uuid, $time, $mailer, $changer, $protection);
+    return new ExternalResponseService($this->repository, $manager, $this->container->get('beantragt_private_files.deferred_file_delete'), $this->container->get('beantragt_private_files.store'), $scanner, $this->mutationLock, $uuid, $time, $mailer, $changer, $protection);
   }
 
   /**
@@ -899,7 +901,7 @@ final class FitConnectReplyPollerTest extends KernelTestBase {
    */
   private function sign(array $claims): string {
     $jws = (new JWSBuilder(new AlgorithmManager([new PS512()])))
-      ->create()->withPayload(json_encode($claims, JSON_THROW_ON_ERROR))
+      ->withPayload(json_encode($claims, JSON_THROW_ON_ERROR))
       ->addSignature($this->signingKey(), ['typ' => 'secevent+jwt', 'alg' => 'PS512', 'kid' => 'unit-signing-key'])->build();
     return (new CompactSerializer())->serialize($jws, 0);
   }
@@ -917,7 +919,7 @@ final class FitConnectReplyPollerTest extends KernelTestBase {
   private function signingKey(): JWK {
     static $key;
     if ($key === NULL) {
-      $key = JWKFactory::createRSAKey(3072, ['kid' => 'unit-signing-key', 'alg' => 'PS512']);
+      $key = FitConnectJose::rsa(3072, ['kid' => 'unit-signing-key', 'alg' => 'PS512']);
     }
     return $key;
   }

@@ -59,6 +59,10 @@ services:
     class: Drupal\beantragt_group\Service\JurisdictionConfigService
     arguments: ['@entity_type.manager', '@lock']
 
+  beantragt_group.jurisdiction_font_storage:
+    class: Drupal\beantragt_group\Service\JurisdictionFontStorage
+    arguments: ['@beantragt_group.jurisdiction_config', '@file_system', '@entity_type.manager', '@database', '@logger.channel.beantragt_group']
+
   beantragt_group.jurisdiction_config_validator:
     class: Drupal\beantragt_group\Service\JurisdictionConfigValidator
     arguments: ['@email.validator']

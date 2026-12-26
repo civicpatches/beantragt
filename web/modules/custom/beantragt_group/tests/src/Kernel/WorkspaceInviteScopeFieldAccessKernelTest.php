@@ -9,6 +9,7 @@ use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use Drupal\user\Entity\Role;
 use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * A scoped inviter cannot move its own invite scope.
@@ -18,6 +19,7 @@ use PHPUnit\Framework\Attributes\Group;
  * user, it could invite into any jurisdiction.
  */
 #[Group('beantragt_group')]
+#[RunTestsInSeparateProcesses]
 final class WorkspaceInviteScopeFieldAccessKernelTest extends GroupKernelTestBase {
 
   /**

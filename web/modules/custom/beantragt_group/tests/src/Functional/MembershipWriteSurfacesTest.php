@@ -14,6 +14,7 @@ use Drupal\user\Entity\Role;
 use Drupal\user\UserInterface;
 use GuzzleHttp\RequestOptions;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * What Drupal's own surfaces let a group member write.
@@ -29,6 +30,7 @@ use PHPUnit\Framework\Attributes\Group;
  * PHPUnit test site only.
  */
 #[Group('beantragt_group')]
+#[RunTestsInSeparateProcesses]
 final class MembershipWriteSurfacesTest extends BrowserTestBase {
 
   use GroupTestTrait;

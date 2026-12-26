@@ -1,4 +1,7 @@
 services:
+  beantragt_schema.frontend_links:
+    class: Drupal\beantragt_schema\Service\FrontendLinks
+
   logger.channel.beantragt_schema:
     parent: logger.channel_base
     arguments: ['beantragt_schema']

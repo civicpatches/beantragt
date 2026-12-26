@@ -10,17 +10,20 @@ use Drupal\beantragt_application\Service\ProtectedAccessLog;
 use Drupal\beantragt_schema\Entity\FormSchemaInterface;
 use Drupal\Component\Serialization\Json;
 use Drupal\group\Entity\GroupInterface;
+use Drupal\group\Entity\GroupMembership;
 use Drupal\group\Entity\GroupRole;
 use Drupal\Tests\BrowserTestBase;
 use Drupal\Tests\group\Traits\GroupTestTrait;
 use Drupal\user\Entity\Role;
 use GuzzleHttp\RequestOptions;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Tests the unconfirmed staff list and the boundaries of its read access.
  */
 #[Group('beantragt_application')]
+#[RunTestsInSeparateProcesses]
 final class StaffApplicationConfirmationFilterTest extends BrowserTestBase {
 
   use GroupTestTrait;
@@ -306,7 +309,7 @@ final class StaffApplicationConfirmationFilterTest extends BrowserTestBase {
     $this->assertSame('private answer', $detail['data']['answer']);
 
     // Keep office membership and Drupal permission, but remove case scope.
-    $membership = $office->getMember($staff);
+    $membership = GroupMembership::loadSingle($office, $staff);
     $this->assertNotFalse($membership);
     $membership->removeRole('org-member');
     $database->update(ProtectedAccessLog::TABLE)->fields(['created' => 0])
@@ -352,7 +355,7 @@ final class StaffApplicationConfirmationFilterTest extends BrowserTestBase {
     $this->assertArrayNotHasKey('crmData', $detail);
     $this->assertArrayNotHasKey('applicant', $detail);
 
-    $office->getMember($reader)->addRole('org-admin');
+    GroupMembership::loadSingle($office, $reader)->addRole('org-admin');
     $row = $this->getJson($endpoint, $scope)['data'][0];
     $this->assertSession()->statusCodeEquals(200);
     $this->assertSame(['person.full_name' => 'Ada Lovelace'], $row['crmData']);
@@ -499,15 +502,21 @@ final class StaffApplicationConfirmationFilterTest extends BrowserTestBase {
       'field_data' => Json::encode([
         'name' => 'Ada Lovelace',
         'answer' => 'private answer',
-        'upload' => ['id' => 'private attachment'],
+        'upload' => [
+          [
+            'attachmentId' => '00000000-0000-4000-8000-000000000001',
+            'filename' => 'private attachment.pdf',
+          ],
+        ],
       ]),
       'field_applicant_email' => 'pending@example.org',
       'field_email_confirmed' => $confirmed,
       'field_email_confirmation_token_hash' => $confirmed ? NULL : str_repeat('a', 64),
       'status' => $published,
     ]);
-    $application->save();
     assert($application instanceof ApplicationInterface);
+    $application->setAttachmentClaims(['upload' => Json::decode($application->getData())['upload']]);
+    $application->save();
     return $application;
   }
 

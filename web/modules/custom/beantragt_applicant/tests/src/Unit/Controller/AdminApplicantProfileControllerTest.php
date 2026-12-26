@@ -242,7 +242,6 @@ final class AdminApplicantProfileControllerTest extends UnitTestCase {
    */
   public function testNormalizeEmailPreservesLiteralPercentSequences(): void {
     $method = new \ReflectionMethod($this->controller(), 'normalizeEmail');
-    $method->setAccessible(TRUE);
 
     $this->assertSame(
       'a%2bb@example.org',
@@ -255,7 +254,6 @@ final class AdminApplicantProfileControllerTest extends UnitTestCase {
    */
   public function testErrorResponsesArePrivateNoStore(): void {
     $method = new \ReflectionMethod($this->controller(), 'error');
-    $method->setAccessible(TRUE);
     $response = $method->invoke($this->controller(), 'errors.admin.applicantsSaveFailed', Response::HTTP_FORBIDDEN);
 
     $this->assertInstanceOf(JsonResponse::class, $response);
@@ -344,7 +342,6 @@ final class AdminApplicantProfileControllerTest extends UnitTestCase {
     int $workspace_id,
   ): ?JsonResponse {
     $method = new \ReflectionMethod($controller, 'sensitiveRevealFloodResponse');
-    $method->setAccessible(TRUE);
     return $method->invoke($controller, $workspace_id);
   }
 
@@ -358,7 +355,6 @@ final class AdminApplicantProfileControllerTest extends UnitTestCase {
       $controller,
       'canRevealSensitiveApplicantData',
     );
-    $method->setAccessible(TRUE);
     return (bool) $method->invoke($controller);
   }
 
@@ -372,7 +368,6 @@ final class AdminApplicantProfileControllerTest extends UnitTestCase {
       $controller,
       'canPermanentlyDeleteApplicantData',
     );
-    $method->setAccessible(TRUE);
     return (bool) $method->invoke($controller);
   }
 
@@ -389,7 +384,6 @@ final class AdminApplicantProfileControllerTest extends UnitTestCase {
    */
   private function invokeNormalizeUpdates(AdminApplicantProfileController $controller, array $data): array|JsonResponse {
     $method = new \ReflectionMethod($controller, 'normalizeUpdates');
-    $method->setAccessible(TRUE);
     return $method->invoke($controller, $data);
   }
 

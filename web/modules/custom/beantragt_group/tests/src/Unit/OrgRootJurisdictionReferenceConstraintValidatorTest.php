@@ -12,21 +12,20 @@ use Drupal\beantragt_group\Plugin\Validation\Constraint\OrgRootJurisdictionRefer
 use Drupal\beantragt_group\Plugin\Validation\Constraint\OrgRootJurisdictionReferenceConstraintValidator;
 use Drupal\group\Entity\GroupInterface;
 use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\CoversMethod;
+use PHPUnit\Framework\Attributes\Group;
 use Symfony\Component\Validator\Context\ExecutionContextInterface;
 use Symfony\Component\Validator\Violation\ConstraintViolationBuilderInterface;
 
 /**
  * Tests organisation root jurisdiction validation.
- *
- * @group beantragt_group
- * @coversDefaultClass \Drupal\beantragt_group\Plugin\Validation\Constraint\OrgRootJurisdictionReferenceConstraintValidator
  */
+#[Group('beantragt_group')]
+#[CoversMethod(OrgRootJurisdictionReferenceConstraintValidator::class, 'validate')]
 final class OrgRootJurisdictionReferenceConstraintValidatorTest extends UnitTestCase {
 
   /**
    * Tests root jurisdictions are accepted.
-   *
-   * @covers ::validate
    */
   public function testRootJurisdictionIsAccepted(): void {
     $context = $this->createMock(ExecutionContextInterface::class);
@@ -42,8 +41,6 @@ final class OrgRootJurisdictionReferenceConstraintValidatorTest extends UnitTest
 
   /**
    * Tests child jurisdictions are rejected.
-   *
-   * @covers ::validate
    */
   public function testChildJurisdictionIsRejected(): void {
     $constraint = new OrgRootJurisdictionReferenceConstraint();
@@ -68,8 +65,6 @@ final class OrgRootJurisdictionReferenceConstraintValidatorTest extends UnitTest
 
   /**
    * Tests organisation groups without jurisdiction are rejected.
-   *
-   * @covers ::validate
    */
   public function testMissingJurisdictionIsRejected(): void {
     $constraint = new OrgRootJurisdictionReferenceConstraint();
@@ -106,8 +101,6 @@ final class OrgRootJurisdictionReferenceConstraintValidatorTest extends UnitTest
 
   /**
    * Tests organisation groups cannot reference non-jurisdiction groups.
-   *
-   * @covers ::validate
    */
   public function testNonJurisdictionReferenceIsRejected(): void {
     $constraint = new OrgRootJurisdictionReferenceConstraint();
@@ -135,8 +128,6 @@ final class OrgRootJurisdictionReferenceConstraintValidatorTest extends UnitTest
 
   /**
    * Tests non-organisation groups are ignored.
-   *
-   * @covers ::validate
    */
   public function testNonOrganisationGroupIsIgnored(): void {
     $context = $this->createMock(ExecutionContextInterface::class);

@@ -10,13 +10,14 @@ use Drupal\Core\Entity\EntityStorageInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Entity\Query\QueryInterface;
 use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\CoversMethod;
+use PHPUnit\Framework\Attributes\Group;
 
 /**
  * Tests adding the case-system statuses to existing catalogues.
- *
- * @coversDefaultClass \Drupal\beantragt_workflow_status\Service\WorkflowStatusSeeder
- * @group beantragt_workflow_status
  */
+#[Group('beantragt_workflow_status')]
+#[CoversMethod(WorkflowStatusSeeder::class, 'addMissingSystemStatuses')]
 final class WorkflowStatusSeederSystemStatusesTest extends UnitTestCase {
 
   /**
@@ -38,8 +39,6 @@ final class WorkflowStatusSeederSystemStatusesTest extends UnitTestCase {
    *
    * They are library statuses: their own proposals and the transitions from
    * other library statuses, never a transition from the standard.
-   *
-   * @covers ::addMissingSystemStatuses
    */
   public function testAddsAllSystemStatusesAndTheirTransitions(): void {
     $existing = [
@@ -122,8 +121,6 @@ final class WorkflowStatusSeederSystemStatusesTest extends UnitTestCase {
    *
    * Mutation probe: creating the status by machine name alone adds a second
    * in_case_system status next to the custom one.
-   *
-   * @covers ::addMissingSystemStatuses
    */
   public function testKeepsCustomFlaggedStatusesAndIsIdempotent(): void {
     $existing = [
@@ -141,8 +138,6 @@ final class WorkflowStatusSeederSystemStatusesTest extends UnitTestCase {
 
   /**
    * An incomplete catalogue without default status is left to the seed.
-   *
-   * @covers ::addMissingSystemStatuses
    */
   public function testSkipsCatalogueWithoutDefaultStatus(): void {
     $seeder = new WorkflowStatusSeeder($this->entityTypeManager([

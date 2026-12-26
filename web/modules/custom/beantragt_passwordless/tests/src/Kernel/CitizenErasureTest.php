@@ -25,6 +25,7 @@ use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use Drupal\user\Entity\Role;
 use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Session\Session;
@@ -36,6 +37,7 @@ use Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage;
  * Synthetic data only.
  */
 #[Group('beantragt_passwordless')]
+#[RunTestsInSeparateProcesses]
 final class CitizenErasureTest extends GroupKernelTestBase {
 
   /**
@@ -178,6 +180,42 @@ final class CitizenErasureTest extends GroupKernelTestBase {
     $this->assertInstanceOf(UserInterface::class, $this->reload('user', (int) $this->citizen->id()));
     $this->assertInstanceOf(ApplicationInterface::class, $this->reload('application', (int) $fixture['unconfirmed']->id()));
     $this->assertSame(1, $this->ssoRows((int) $this->citizen->id()));
+  }
+
+  /**
+   * A shared demo citizen cannot preview or erase the account's data.
+   */
+  public function testSharedDemoCitizenCannotEraseAccount(): void {
+    if (!$this->container->get('extension.list.module')->exists('beantragt_demo')) {
+      $this->markTestSkipped('The demo module is not part of this distribution.');
+    }
+    $this->enableModules(['beantragt_demo']);
+    $this->installConfig(['beantragt_demo']);
+    $this->config('beantragt_demo.settings')->set('enable_built_in_personas', TRUE)->save();
+    $this->citizen->setEmail('buerger@beantragt.ai')->save();
+    $this->setCurrentUser($this->citizen);
+
+    $previous_mode = getenv('BEANTRAGT_DEMO_MODE');
+    $previous_ddev = getenv('IS_DDEV_PROJECT');
+    putenv('BEANTRAGT_DEMO_MODE=true');
+    putenv('IS_DDEV_PROJECT');
+    try {
+      $this->assertErasureRefused('gdpr.shared_demo_account');
+      $this->giveCitizenCustomAdminRole();
+      $this->assertErasureRefused('gdpr.not_citizen_account');
+    }
+    finally {
+      putenv($previous_mode === FALSE ? 'BEANTRAGT_DEMO_MODE' : 'BEANTRAGT_DEMO_MODE=' . $previous_mode);
+      putenv($previous_ddev === FALSE ? 'IS_DDEV_PROJECT' : 'IS_DDEV_PROJECT=' . $previous_ddev);
+    }
+  }
+
+  /**
+   * Erasure also refuses administrator roles with custom machine names.
+   */
+  public function testCustomAdminRoleCannotEraseAccount(): void {
+    $this->giveCitizenCustomAdminRole();
+    $this->assertErasureRefused('gdpr.not_citizen_account');
   }
 
   /**
@@ -428,7 +466,15 @@ final class CitizenErasureTest extends GroupKernelTestBase {
     $status->save();
     $form = $etm->getStorage('form_schema')->create([
       'label' => 'Synthetic form',
-      'field_schema' => '{"sections":[]}',
+      'field_schema' => json_encode([
+        'sections' => [
+          [
+            'id' => 'main',
+            'title' => 'Main',
+            'fields' => [['id' => 'name', 'type' => 'text', 'label' => 'Synthetic value']],
+          ],
+        ],
+      ], JSON_THROW_ON_ERROR),
       'field_jurisdiction' => $this->jurisdiction->id(),
       'field_group' => $this->jurisdiction->id(),
     ]);
@@ -611,6 +657,30 @@ final class CitizenErasureTest extends GroupKernelTestBase {
     $request->setSession($this->container->get('request_stack')->getCurrentRequest()->getSession());
     $request->headers->set('X-CSRF-Token', $this->container->get('csrf_token')->get(CsrfRequestHeaderAccessCheck::TOKEN_KEY));
     return GdprController::create($this->container)->deleteAll($request);
+  }
+
+  /**
+   * Grants a privileged role with an ID outside the built-in staff roles.
+   */
+  private function giveCitizenCustomAdminRole(): void {
+    Role::create(['id' => 'site_operator', 'label' => 'Site operator', 'is_admin' => TRUE])->save();
+    $this->citizen->addRole('site_operator')->save();
+  }
+
+  /**
+   * Checks that both routes refuse erasure and keep the account signed in.
+   */
+  private function assertErasureRefused(string $code): void {
+    $preview = GdprController::create($this->container)->preview();
+    $delete = $this->erase();
+    foreach ([$preview, $delete] as $response) {
+      $this->assertSame(403, $response->getStatusCode());
+      $this->assertSame($code, $this->decode($response)['code']);
+    }
+    $uid = (int) $this->citizen->id();
+    $this->assertSame([], $delete->headers->getCookies());
+    $this->assertSame($uid, (int) $this->container->get('current_user')->id());
+    $this->assertInstanceOf(UserInterface::class, $this->reload('user', $uid));
   }
 
   /**

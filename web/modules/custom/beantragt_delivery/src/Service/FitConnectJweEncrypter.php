@@ -65,8 +65,7 @@ final class FitConnectJweEncrypter {
       // Pass only public key material to the crypto library.
       $key = new JWK(array_intersect_key($jwk, array_flip(['kty', 'n', 'e', 'alg', 'kid', 'key_ops'])));
       $builder = new JWEBuilder(new AlgorithmManager([new RSAOAEP256(), new A256GCM()]));
-      $jwe = $builder->create()
-        ->withPayload($bytes)
+      $jwe = $builder->withPayload($bytes)
         ->withSharedProtectedHeader([
           'alg' => 'RSA-OAEP-256',
           'enc' => 'A256GCM',

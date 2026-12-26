@@ -10,12 +10,14 @@ use Drupal\Core\Form\FormState;
 use Drupal\KernelTests\KernelTestBase;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Tests the import form without the optional beantragt_group module.
  */
 #[CoversClass(FormSchemaImportForm::class)]
 #[Group('beantragt_schema')]
+#[RunTestsInSeparateProcesses]
 final class FormSchemaImportStandaloneTest extends KernelTestBase {
 
   /**

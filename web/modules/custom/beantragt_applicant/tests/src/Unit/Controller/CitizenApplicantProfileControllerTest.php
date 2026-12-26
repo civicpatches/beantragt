@@ -18,6 +18,7 @@ use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Entity\Query\QueryInterface;
 use Drupal\Core\Flood\FloodInterface;
 use Drupal\Core\Session\AccountInterface;
+use Drupal\group\Entity\GroupInterface;
 use Drupal\Tests\UnitTestCase;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
@@ -127,6 +128,50 @@ final class CitizenApplicantProfileControllerTest extends UnitTestCase {
     $this->assertSame([8, 7], array_column($payload['profiles'], 'id'));
     $this->assertSame(gmdate(DATE_ATOM, 1781431200), $payload['profiles'][0]['consentAt']);
     $this->assertSame(gmdate(DATE_ATOM, 1781431100), $payload['profiles'][1]['bankConsentAt']);
+  }
+
+  /**
+   * A jurisdiction request cannot list or edit an own profile from elsewhere.
+   */
+  public function testRequestedJurisdictionScopesOwnedProfiles(): void {
+    $own = $this->applicantWithFields(['field_jurisdiction' => 3], 8, 42);
+    $other = $this->applicantWithFields(['field_jurisdiction' => 5], 7, 42);
+    $other->expects($this->never())->method('save');
+
+    $conditions = [];
+    $query = $this->createMock(QueryInterface::class);
+    $query->method('accessCheck')->willReturnSelf();
+    $query->method('condition')->willReturnCallback(static function (string $field, int $value) use ($query, &$conditions): QueryInterface {
+      $conditions[$field] = $value;
+      return $query;
+    });
+    $query->method('sort')->willReturnSelf();
+    $query->method('range')->willReturnSelf();
+    $query->method('execute')->willReturn([8 => 8, 7 => 7]);
+    $applicant_storage = $this->createMock(EntityStorageInterface::class);
+    $applicant_storage->method('getQuery')->willReturn($query);
+    $applicant_storage->method('loadMultiple')->willReturn([8 => $own, 7 => $other]);
+    $applicant_storage->method('load')->with(7)->willReturn($other);
+
+    $jurisdiction = $this->createMock(GroupInterface::class);
+    $jurisdiction->method('id')->willReturn(3);
+    $group_storage = $this->createMock(EntityStorageInterface::class);
+    $group_storage->method('loadByProperties')->with(['type' => 'jur', 'status' => 1, 'field_slug' => 'region'])->willReturn([$jurisdiction]);
+    $storage = $this->createMock(EntityTypeManagerInterface::class);
+    $storage->method('getStorage')->willReturnMap([['group', $group_storage], ['applicant', $applicant_storage]]);
+    $account = $this->createMock(AccountInterface::class);
+    $account->method('id')->willReturn(42);
+    $controller = $this->controller($storage, $account, $this->allowingFlood());
+
+    $payload = json_decode((string) $controller->get(new Request(['jurisdiction' => 'region']))->getContent(), TRUE);
+    self::assertSame(['uid' => 42, 'field_jurisdiction.target_id' => 3], $conditions);
+    self::assertSame(8, $payload['data']['id']);
+    self::assertSame([8], array_column($payload['profiles'], 'id'));
+
+    $patch = $this->patchRequest(['id' => 7, 'data' => ['phone' => '0']]);
+    $patch->query->set('jurisdiction', 'region');
+    self::assertSame(404, $controller->patch($patch)->getStatusCode());
+    self::assertSame(404, $controller->withdrawConsent('7', 'contact', $patch)->getStatusCode());
   }
 
   /**
@@ -606,7 +651,8 @@ final class CitizenApplicantProfileControllerTest extends UnitTestCase {
       $value = $fields[$name] ?? NULL;
       $items = $this->createMock(FieldItemListInterface::class);
       $items->method('isEmpty')->willReturn($value === NULL || $value === '');
-      $items->method('__get')->willReturnCallback(static fn(string $property): mixed => $property === 'value' ? $value : NULL);
+      $items->method('__get')->willReturnCallback(static fn(string $property): mixed => $property === 'value'
+        || ($name === 'field_jurisdiction' && $property === 'target_id') ? $value : NULL);
       return $items;
     });
     return $applicant;
@@ -646,7 +692,6 @@ final class CitizenApplicantProfileControllerTest extends UnitTestCase {
     bool $bank,
   ): ?string {
     $method = new \ReflectionMethod($controller, 'consentScopeLabel');
-    $method->setAccessible(TRUE);
     return $method->invoke($controller, $applicant, $source_field, $bank);
   }
 
@@ -677,7 +722,6 @@ final class CitizenApplicantProfileControllerTest extends UnitTestCase {
     CitizenApplicantProfileController $controller,
   ): ?JsonResponse {
     $method = new \ReflectionMethod($controller, 'profileUpdateFloodResponse');
-    $method->setAccessible(TRUE);
     return $method->invoke($controller);
   }
 
@@ -689,7 +733,6 @@ final class CitizenApplicantProfileControllerTest extends UnitTestCase {
     array $data,
   ): array|JsonResponse {
     $method = new \ReflectionMethod($controller, 'normalizeUpdates');
-    $method->setAccessible(TRUE);
     return $method->invoke($controller, $data);
   }
 
@@ -700,7 +743,6 @@ final class CitizenApplicantProfileControllerTest extends UnitTestCase {
     CitizenApplicantProfileController $controller,
   ): array|JsonResponse {
     $method = new \ReflectionMethod($controller, 'loadOwnApplicants');
-    $method->setAccessible(TRUE);
     return $method->invoke($controller);
   }
 

@@ -8,6 +8,7 @@ use Drupal\beantragt_schema\Routing\JsonApiRouteSubscriber;
 use Drupal\Component\Serialization\Yaml;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\Routing\Route;
 
 /**
@@ -20,12 +21,18 @@ use Symfony\Component\Routing\Route;
  */
 #[Group('beantragt_group')]
 #[Group('beantragt_schema')]
+#[RunTestsInSeparateProcesses]
 final class JsonApiReadGateRouteCoverageKernelTest extends GroupKernelTestBase {
 
   private const GATE_SERVICE = 'beantragt_schema.jsonapi_read_gate';
 
   /**
-   * The shipped extension set, written out.
+   * {@inheritdoc}
+   */
+  protected static $modules = [];
+
+  /**
+   * The shared extension set, written out.
    *
    * The standard profile's install list, the modules of
    * recipes/beantragt_core/recipe.yml, scripts/setup-local.sh and
@@ -37,18 +44,18 @@ final class JsonApiReadGateRouteCoverageKernelTest extends GroupKernelTestBase {
    *
    * @var string[]
    */
-  protected static $modules = [
+  private const BASE_MODULES = [
     // Core: the standard profile and dependencies. Sites installed on 11.3
     // keep toolbar, shortcut, history, comment and search; fresh 11.4 installs
     // add navigation with layout_builder and layout_discovery.
     'announcements_feed', 'automated_cron', 'basic_auth', 'big_pipe', 'block',
     'block_content', 'breakpoint', 'ckeditor5', 'comment', 'config',
     'contextual', 'datetime', 'dblog', 'dynamic_page_cache', 'editor', 'field',
-    'field_ui', 'file', 'filter', 'help', 'history', 'image', 'jsonapi',
+    'field_ui', 'file', 'filter', 'help', 'image', 'jsonapi',
     'language', 'layout_builder', 'layout_discovery', 'link',
     'menu_link_content', 'menu_ui', 'mysql', 'navigation', 'node',
-    'options', 'page_cache', 'path', 'path_alias', 'search', 'serialization',
-    'shortcut', 'system', 'taxonomy', 'text', 'toolbar', 'user', 'views',
+    'options', 'page_cache', 'path', 'path_alias', 'serialization',
+    'system', 'taxonomy', 'text', 'user', 'views',
     'views_ui',
     // Contrib.
     'encrypt', 'entity', 'field_encrypt', 'flexible_permissions', 'group',
@@ -98,6 +105,11 @@ final class JsonApiReadGateRouteCoverageKernelTest extends GroupKernelTestBase {
    * {@inheritdoc}
    */
   protected function setUp(): void {
+    // Legacy 11.x sites retain these four modules. A Drupal 12 upgrade
+    // of a fresh 11.4 site needs the extracted text field formatter instead.
+    static::$modules = array_merge(self::BASE_MODULES, version_compare(\Drupal::VERSION, '12.0.0-dev', '<')
+      ? ['history', 'shortcut', 'toolbar', 'search']
+      : ['text_with_summary']);
     parent::setUp();
     // The shipped dblog keeps whatever the rebuild logs.
     $this->installSchema('dblog', ['watchdog']);
@@ -126,6 +138,27 @@ final class JsonApiReadGateRouteCoverageKernelTest extends GroupKernelTestBase {
       static fn (object $row): string => $row->type . ': ' . strtr($row->message, array_map('strval', unserialize($row->variables, ['allowed_classes' => FALSE]) ?: [])),
       $errors,
     ));
+  }
+
+  /**
+   * Check actual hook order with the full set of shipped modules.
+   */
+  public function testDomainHookOrder(): void {
+    $handler = $this->container->get('module_handler');
+    $order = [];
+    foreach (['entity_presave', 'form_schema_presave', 'mail_alter'] as $hook) {
+      $handler->invokeAllWith($hook, static function (callable $listener, string $module) use (&$order, $hook): void {
+        $order[$hook][] = $module;
+      });
+    }
+    $presave = $order['entity_presave'];
+    $this->assertContains('field_encrypt', $presave);
+    foreach (['beantragt_applicant', 'beantragt_application'] as $module) {
+      $this->assertCount(1, array_keys($presave, $module, TRUE));
+      $this->assertGreaterThan(array_search('field_encrypt', $presave, TRUE), array_search($module, $presave, TRUE));
+    }
+    $this->assertSame('beantragt_group', $order['form_schema_presave'][0]);
+    $this->assertSame('beantragt_notification', end($order['mail_alter']));
   }
 
   /**
@@ -225,6 +258,12 @@ final class JsonApiReadGateRouteCoverageKernelTest extends GroupKernelTestBase {
     }
 
     foreach ($counts as $kind => $count) {
+      if (in_array($kind, ['file upload, existing entity', 'file upload, new entity'], TRUE)) {
+        // Open kernel modules expose no file-target JSON:API resource types
+        // (attachments, comments and templates are disabled or internal).
+        // Keep both kinds in KINDS so any future upload route is checked.
+        continue;
+      }
       $this->assertGreaterThan(0, $count, "No route of kind '$kind' in the router.");
     }
     foreach (self::REQUIRED_TYPES as $type) {

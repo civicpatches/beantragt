@@ -8,12 +8,12 @@ use Drupal\beantragt_delivery\Service\FitConnectSubmissionMetadataBuilder;
 use Drupal\beantragt_delivery\Value\DeliveryEnvelope;
 use Drupal\beantragt_delivery\Value\FitConnectSettings;
 use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\Group;
 
 /**
  * Tests FIT-Connect submission metadata manifest construction.
- *
- * @group beantragt_delivery
  */
+#[Group('beantragt_delivery')]
 final class FitConnectSubmissionMetadataBuilderTest extends UnitTestCase {
 
   /**

@@ -7,6 +7,7 @@ namespace Drupal\beantragt_application\Service;
 use Drupal\beantragt_application\Entity\Application;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_group\Service\OrgHierarchyResolverInterface;
+use Drupal\beantragt_private_files\DeferredFileDelete;
 use Drupal\beantragt_private_files\PrivateFileStore;
 use Drupal\beantragt_schema\Entity\FormSchemaInterface;
 use Drupal\Component\Datetime\TimeInterface;
@@ -52,6 +53,7 @@ final class RetentionCleanupService {
     private readonly ?OrgHierarchyResolverInterface $orgHierarchy = NULL,
     private readonly ?PrivateFileStore $privateFiles = NULL,
     private readonly ?Connection $database = NULL,
+    private readonly ?DeferredFileDelete $deferredDelete = NULL,
   ) {}
 
   /**
@@ -63,7 +65,7 @@ final class RetentionCleanupService {
    *   Maximum application entities processed across all jurisdiction policies.
    *
    * @return array<string, mixed>
-   *   Structured report with matched and deleted entity/file counts.
+   *   Structured report with matched, deleted and scheduled counts.
    */
   public function run(bool $dryRun = FALSE, int $limit = self::DEFAULT_LIMIT): array {
     $limit = max(1, min(1000, $limit));
@@ -153,12 +155,12 @@ final class RetentionCleanupService {
    *   TRUE to only count matching attachments and files.
    *
    * @return array<string, array<string, int>>
-   *   Matched/deleted attachment and file counts.
+   *   Matched attachments, deleted entities and scheduled files.
    */
   public function deleteApplicationAttachments(array $applicationIds, bool $dryRun = FALSE): array {
     $result = [
       'applicationAttachments' => ['matched' => 0, 'deleted' => 0],
-      'applicationAttachmentFiles' => ['matched' => 0, 'deleted' => 0],
+      'applicationAttachmentFiles' => ['matched' => 0, 'scheduled' => 0],
     ];
     $applicationIds = $this->positiveIds($applicationIds);
     if ($applicationIds === [] || !$this->entityTypeManager->hasDefinition('application_attachment')) {
@@ -190,7 +192,7 @@ final class RetentionCleanupService {
     $attachmentStorage->delete($attachments);
     $this->deleteFiles($originalFileIds);
     $result['applicationAttachments']['deleted'] = count($attachments);
-    $result['applicationAttachmentFiles']['deleted'] = count($fileIds);
+    $result['applicationAttachmentFiles']['scheduled'] = count($fileIds);
     return $result;
   }
 
@@ -203,14 +205,14 @@ final class RetentionCleanupService {
    *   TRUE to only count matching dependencies.
    *
    * @return array<string, array<string, int>>
-   *   Matched/deleted dependency counts.
+   *   Matched, deleted and scheduled dependency counts.
    */
   public function deleteApplicationDependents(array $applicationIds, bool $dryRun = FALSE): array {
     $result = [
       'applicationAttachments' => ['matched' => 0, 'deleted' => 0],
-      'applicationAttachmentFiles' => ['matched' => 0, 'deleted' => 0],
+      'applicationAttachmentFiles' => ['matched' => 0, 'scheduled' => 0],
       'comments' => ['matched' => 0, 'deleted' => 0],
-      'commentAttachmentFiles' => ['matched' => 0, 'deleted' => 0],
+      'commentAttachmentFiles' => ['matched' => 0, 'scheduled' => 0],
     ];
 
     $this->mergeTopLevelCounts($result, $this->deleteApplicationAttachments($applicationIds, $dryRun));
@@ -378,23 +380,23 @@ final class RetentionCleanupService {
         'applications' => ['matched' => 0, 'deleted' => 0],
         'unconfirmedApplications' => ['matched' => 0, 'deleted' => 0],
         'applicationAttachments' => ['matched' => 0, 'deleted' => 0],
-        'applicationAttachmentFiles' => ['matched' => 0, 'deleted' => 0],
+        'applicationAttachmentFiles' => ['matched' => 0, 'scheduled' => 0],
         'comments' => ['matched' => 0, 'deleted' => 0],
-        'commentAttachmentFiles' => ['matched' => 0, 'deleted' => 0],
+        'commentAttachmentFiles' => ['matched' => 0, 'scheduled' => 0],
         'unclaimedAttachmentUploads' => ['matched' => 0, 'deleted' => 0],
-        'unclaimedAttachmentFiles' => ['matched' => 0, 'deleted' => 0],
+        'unclaimedAttachmentFiles' => ['matched' => 0, 'deleted' => 0, 'scheduled' => 0],
         'orphanedApplicantProfiles' => ['matched' => 0, 'deleted' => 0],
       ],
       'unclaimedAttachmentUploads' => [
         'unclaimedAttachmentUploads' => ['matched' => 0, 'deleted' => 0],
-        'unclaimedAttachmentFiles' => ['matched' => 0, 'deleted' => 0],
+        'unclaimedAttachmentFiles' => ['matched' => 0, 'deleted' => 0, 'scheduled' => 0],
       ],
       'unconfirmedApplications' => [
         'unconfirmedApplications' => ['matched' => 0, 'deleted' => 0],
         'applicationAttachments' => ['matched' => 0, 'deleted' => 0],
-        'applicationAttachmentFiles' => ['matched' => 0, 'deleted' => 0],
+        'applicationAttachmentFiles' => ['matched' => 0, 'scheduled' => 0],
         'comments' => ['matched' => 0, 'deleted' => 0],
-        'commentAttachmentFiles' => ['matched' => 0, 'deleted' => 0],
+        'commentAttachmentFiles' => ['matched' => 0, 'scheduled' => 0],
       ],
       'policies' => [],
       'errors' => [],
@@ -644,9 +646,9 @@ final class RetentionCleanupService {
       'cutoff' => NULL,
       'applications' => ['matched' => 0, 'deleted' => 0],
       'applicationAttachments' => ['matched' => 0, 'deleted' => 0],
-      'applicationAttachmentFiles' => ['matched' => 0, 'deleted' => 0],
+      'applicationAttachmentFiles' => ['matched' => 0, 'scheduled' => 0],
       'comments' => ['matched' => 0, 'deleted' => 0],
-      'commentAttachmentFiles' => ['matched' => 0, 'deleted' => 0],
+      'commentAttachmentFiles' => ['matched' => 0, 'scheduled' => 0],
       'orphanedApplicantProfiles' => ['matched' => 0, 'deleted' => 0],
     ];
 
@@ -677,7 +679,7 @@ final class RetentionCleanupService {
     if (!$dryRun) {
       $applicationStorage->delete($applications);
       $policyReport['applications']['deleted'] = count($applications);
-      $this->markMatchedDependentsDeleted($dependentReport);
+      $this->recordDependentCleanup($dependentReport);
     }
     $this->mergeTopLevelCounts($policyReport, $dependentReport);
 
@@ -740,7 +742,7 @@ final class RetentionCleanupService {
   private function deleteExpiredAttachmentUploads(bool $dryRun): array {
     $result = [
       'unclaimedAttachmentUploads' => ['matched' => 0, 'deleted' => 0],
-      'unclaimedAttachmentFiles' => ['matched' => 0, 'deleted' => 0],
+      'unclaimedAttachmentFiles' => ['matched' => 0, 'deleted' => 0, 'scheduled' => 0],
     ];
     if (!$this->entityTypeManager->hasDefinition('application_attachment')) {
       return $result;
@@ -776,7 +778,7 @@ final class RetentionCleanupService {
     }
 
     $deleted_attachments = 0;
-    $deleted_files = 0;
+
     foreach ($attachments as $attachment) {
       if (!$attachment instanceof FieldableEntityInterface) {
         continue;
@@ -824,13 +826,22 @@ final class RetentionCleanupService {
           if (!$this->deleteExpiredQuarantine($attachmentStorage, $current)) {
             continue;
           }
+          $result['unclaimedAttachmentFiles']['deleted'] += count($current_file_ids);
         }
         else {
-          $attachmentStorage->delete([$current]);
-          $this->deleteFiles($original_file_ids);
+          $transaction = $this->database?->startTransaction();
+          try {
+            $attachmentStorage->delete([$current]);
+            $this->deleteFiles($original_file_ids);
+          }
+          catch (\Throwable $error) {
+            $transaction?->rollBack();
+            throw $error;
+          }
+          unset($transaction);
+          $result['unclaimedAttachmentFiles']['scheduled'] += count($current_file_ids);
         }
         $deleted_attachments++;
-        $deleted_files += count($current_file_ids);
       }
       finally {
         if (is_string($application_lock_name)) {
@@ -842,7 +853,6 @@ final class RetentionCleanupService {
       }
     }
     $result['unclaimedAttachmentUploads']['deleted'] = $deleted_attachments;
-    $result['unclaimedAttachmentFiles']['deleted'] = $deleted_files;
     return $result;
   }
 
@@ -995,9 +1005,9 @@ final class RetentionCleanupService {
     $result = [
       'unconfirmedApplications' => ['matched' => 0, 'deleted' => 0],
       'applicationAttachments' => ['matched' => 0, 'deleted' => 0],
-      'applicationAttachmentFiles' => ['matched' => 0, 'deleted' => 0],
+      'applicationAttachmentFiles' => ['matched' => 0, 'scheduled' => 0],
       'comments' => ['matched' => 0, 'deleted' => 0],
-      'commentAttachmentFiles' => ['matched' => 0, 'deleted' => 0],
+      'commentAttachmentFiles' => ['matched' => 0, 'scheduled' => 0],
     ];
     if (!$this->entityTypeManager->hasDefinition('application')) {
       return $result;
@@ -1017,17 +1027,51 @@ final class RetentionCleanupService {
       return $result;
     }
 
-    $applications = $applicationStorage->loadMultiple($applicationIds);
-    $result['unconfirmedApplications']['matched'] = count($applications);
-    // Count first. Actual dependent deletion runs from the application's
-    // predelete hook only after the entity has acquired its delivery lock.
-    $dependentReport = $this->deleteApplicationDependents($applicationIds, TRUE);
+    $transaction = NULL;
+    try {
+      if (!$dryRun) {
+        $database = $this->database ?? throw new \LogicException('Unconfirmed application cleanup requires a database.');
+        $transaction = $database->startTransaction();
+        // Compete with reserveTokenHash() on the same row. Keep the write
+        // locks through deletion so a concurrent resend cannot revive a link.
+        $database->update('application')
+          ->fields(['field_email_confirmation_expires' => 0])
+          ->condition('id', $applicationIds, 'IN')
+          ->condition('field_email_confirmed', 0)
+          ->condition('created', $cutoff, '<')
+          ->execute();
+        // A locking read sees the current rows even under repeatable read.
+        $reserved = $database->select('application', 'a');
+        $reserved
+          ->fields('a', ['id'])
+          ->condition('id', $applicationIds, 'IN')
+          ->condition('field_email_confirmed', 0)
+          ->condition('field_email_confirmation_expires', 0)
+          ->condition('created', $cutoff, '<');
+        $reserved->forUpdate();
+        $applicationIds = $reserved->execute()->fetchCol();
+        if ($applicationIds === []) {
+          return $result;
+        }
+        $applicationStorage->resetCache($applicationIds);
+      }
 
-    if (!$dryRun) {
-      $applicationStorage->delete($applications);
-      $result['unconfirmedApplications']['deleted'] = count($applications);
-      $this->markMatchedDependentsDeleted($dependentReport);
+      $applications = $applicationStorage->loadMultiple($applicationIds);
+      $result['unconfirmedApplications']['matched'] = count($applications);
+      // The predelete hook deletes dependents after taking the delivery lock.
+      $dependentReport = $this->deleteApplicationDependents($applicationIds, TRUE);
+      if (!$dryRun) {
+        $applicationStorage->delete($applications);
+        $result['unconfirmedApplications']['deleted'] = count($applications);
+        $this->recordDependentCleanup($dependentReport);
+      }
     }
+    catch (\Throwable $error) {
+      $transaction?->rollBack();
+      $applicationStorage->resetCache($applicationIds);
+      throw $error;
+    }
+    unset($transaction);
     $this->mergeTopLevelCounts($result, $dependentReport);
 
     return $result;
@@ -1039,7 +1083,7 @@ final class RetentionCleanupService {
   private function deleteApplicationComments(array $applicationIds, bool $dryRun): array {
     $result = [
       'comments' => ['matched' => 0, 'deleted' => 0],
-      'commentAttachmentFiles' => ['matched' => 0, 'deleted' => 0],
+      'commentAttachmentFiles' => ['matched' => 0, 'scheduled' => 0],
     ];
     $applicationIds = $this->positiveIds($applicationIds);
     if ($applicationIds === [] || !$this->entityTypeManager->hasDefinition('application_comment')) {
@@ -1063,22 +1107,22 @@ final class RetentionCleanupService {
       return $result;
     }
 
-    $this->deleteFiles($fileIds);
     $commentStorage->delete($comments);
+    $this->deleteFiles($fileIds);
     $result['comments']['deleted'] = count($comments);
-    $result['commentAttachmentFiles']['deleted'] = count($fileIds);
+    $result['commentAttachmentFiles']['scheduled'] = count($fileIds);
     return $result;
   }
 
   /**
-   * Marks counted dependents as deleted after a successful entity cascade.
+   * Records deleted entities and scheduled files after a successful cascade.
    *
    * @param array<string, array<string, int>> $report
    *   Dependent cleanup counters.
    */
-  private function markMatchedDependentsDeleted(array &$report): void {
+  private function recordDependentCleanup(array &$report): void {
     foreach ($report as &$counts) {
-      $counts['deleted'] = $counts['matched'];
+      $counts[isset($counts['scheduled']) ? 'scheduled' : 'deleted'] = $counts['matched'];
     }
     unset($counts);
   }
@@ -1189,7 +1233,7 @@ final class RetentionCleanupService {
   }
 
   /**
-   * Deletes file entities.
+   * Records file deletions alongside the removal of their references.
    *
    * @param int[] $fileIds
    *   File entity IDs.
@@ -1200,11 +1244,8 @@ final class RetentionCleanupService {
       return;
     }
 
-    $fileStorage = $this->entityTypeManager->getStorage('file');
-    $files = $fileStorage->loadMultiple($fileIds);
-    if ($files !== []) {
-      $fileStorage->delete($files);
-    }
+    $deferred = $this->deferredDelete ?? throw new \LogicException('Deferred file deletion is unavailable.');
+    $deferred->schedule($fileIds);
   }
 
   /**
@@ -1275,13 +1316,7 @@ final class RetentionCleanupService {
    * Merges a partial report into the root report counts.
    */
   private function mergeCounts(array &$report, array $partial): void {
-    foreach ($partial as $key => $value) {
-      if (!is_array($value) || !isset($report['counts'][$key])) {
-        continue;
-      }
-      $report['counts'][$key]['matched'] += (int) ($value['matched'] ?? 0);
-      $report['counts'][$key]['deleted'] += (int) ($value['deleted'] ?? 0);
-    }
+    $this->mergeTopLevelCounts($report['counts'], $partial);
   }
 
   /**
@@ -1292,17 +1327,18 @@ final class RetentionCleanupService {
       if (!is_array($value) || !isset($report[$key])) {
         continue;
       }
-      $report[$key]['matched'] += (int) ($value['matched'] ?? 0);
-      $report[$key]['deleted'] += (int) ($value['deleted'] ?? 0);
+      foreach (array_keys($report[$key]) as $metric) {
+        $report[$key][$metric] += (int) ($value[$metric] ?? 0);
+      }
     }
   }
 
   /**
-   * Returns TRUE when the report deleted anything.
+   * Returns TRUE when cleanup deleted entities or scheduled files.
    */
   private function reportHasChanges(array $report): bool {
     foreach ($report['counts'] as $count) {
-      if ((int) ($count['deleted'] ?? 0) > 0) {
+      if (!empty($count['deleted']) || !empty($count['scheduled'])) {
         return TRUE;
       }
     }

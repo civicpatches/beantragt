@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Drupal\Tests\beantragt_notification\Unit\Service;
 
+use Drupal\beantragt_schema\Service\FrontendLinks;
 use Drupal\Core\Logger\LoggerChannelInterface;
 use Drupal\Core\Logger\LoggerChannelFactoryInterface;
 use Drupal\Core\Database\Connection;
@@ -271,6 +272,17 @@ class NotificationMailerTest extends UnitTestCase {
       'https://beantragt.example/musterstadt/personnel-office/admin/applications/e4f5ecb8-a351-4117-8034-1405feda1624',
       $tokens['@admin_application_url']
     );
+
+    $mailer = $this->createMailer($entity_type_manager, singleJurisdiction: 'musterstadt');
+    $tokens = $mailer->resolveTokens($application);
+    $this->assertSame(
+      'https://beantragt.example/personnel-office/meine-antraege/e4f5ecb8-a351-4117-8034-1405feda1624',
+      $tokens['@citizen_application_url']
+    );
+    $this->assertSame(
+      'https://beantragt.example/personnel-office/admin/applications/e4f5ecb8-a351-4117-8034-1405feda1624',
+      $tokens['@admin_application_url']
+    );
   }
 
   /**
@@ -475,6 +487,9 @@ class NotificationMailerTest extends UnitTestCase {
       );
 
     $container = new ContainerBuilder();
+    $database = $this->createMock(Connection::class);
+    $database->method('transactionManager')->willReturn($this->createMock(TransactionManagerInterface::class));
+    $container->set('database', $database);
     $container->set('beantragt_notification.mailer', $mailer);
     \Drupal::setContainer($container);
 
@@ -507,7 +522,7 @@ class NotificationMailerTest extends UnitTestCase {
     $application->method('get')->with('field_origin')->willReturn($origin);
     $application->method('id')->willReturn(7);
     $storage = $this->createMock(EntityStorageInterface::class);
-    $storage->expects($this->once())->method('load')->with(7)->willReturn($application);
+    $storage->expects($this->once())->method('loadUnchanged')->with(7)->willReturn($application);
     $manager = $this->createMock(EntityTypeManagerInterface::class);
     $manager->method('getStorage')->with('application')->willReturn($storage);
     $mailer = $this->createMock(NotificationMailer::class);
@@ -1843,6 +1858,7 @@ class NotificationMailerTest extends UnitTestCase {
     ?EntityTypeManagerInterface $entityTypeManager = NULL,
     string $frontendBaseUrl = 'https://beantragt.example',
     ?ApplicationDataProtectionService $dataProtection = NULL,
+    string $singleJurisdiction = '',
   ): NotificationMailer {
     $group_settings = $this->createMock(ImmutableConfig::class);
     $group_settings->method('get')->willReturnCallback(
@@ -1859,6 +1875,7 @@ class NotificationMailerTest extends UnitTestCase {
       $this->createMock(LoggerInterface::class),
       $this->createMock(LanguageManagerInterface::class),
       $dataProtection,
+      frontendLinks: new FrontendLinks($singleJurisdiction),
     );
   }
 

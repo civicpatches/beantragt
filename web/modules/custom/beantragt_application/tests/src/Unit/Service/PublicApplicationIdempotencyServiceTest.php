@@ -148,6 +148,36 @@ final class PublicApplicationIdempotencyServiceTest extends UnitTestCase {
   }
 
   /**
+   * A changed site salt must not turn a stored response into a new submission.
+   */
+  public function testUnreadableReplayBlocksCreation(): void {
+    $context = $this->scopedContext();
+    $record = NULL;
+    $this->store->method('setWithExpire')->willReturnCallback(static function (string $key, array $value) use (&$record): void {
+      $record = $value;
+    });
+    $this->service->storeResponse($context, ['statusToken' => 'original-token'], Response::HTTP_CREATED);
+    $this->store->method('get')->willReturn($record);
+    new Settings(['hash_salt' => 'rotated-test-salt']);
+
+    $replay = $this->service->replay($context);
+    self::assertNull($replay['response']);
+    self::assertSame('idempotency.unavailable', $replay['error']['code']);
+    self::assertSame(Response::HTTP_CONFLICT, $replay['error']['status']);
+  }
+
+  /**
+   * An existing record without a payload hash must not permit another insert.
+   */
+  public function testReplayWithoutPayloadHashBlocksCreation(): void {
+    $this->store->method('get')->willReturn(['response' => ['id' => 'existing']]);
+    $replay = $this->service->replay($this->scopedContext());
+    self::assertNull($replay['response']);
+    self::assertSame('idempotency.unavailable', $replay['error']['code']);
+    self::assertSame(Response::HTTP_CONFLICT, $replay['error']['status']);
+  }
+
+  /**
    * Reusing a key for a different payload fails closed.
    */
   public function testReplayRejectsPayloadConflict(): void {

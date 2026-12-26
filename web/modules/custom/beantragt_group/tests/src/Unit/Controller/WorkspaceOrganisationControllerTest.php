@@ -7,6 +7,7 @@ namespace Drupal\Tests\beantragt_group\Unit\Controller;
 use Drupal\beantragt_group\Controller\WorkspaceOrganisationController;
 use Drupal\beantragt_group\Service\JurisdictionHierarchyResolverInterface;
 use Drupal\beantragt_group\Service\OrgHierarchyResolverInterface;
+use Drupal\beantragt_schema\Service\FrontendLinks;
 use Drupal\Component\Utility\EmailValidator;
 use Drupal\Core\Entity\EntityStorageInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
@@ -73,6 +74,25 @@ final class WorkspaceOrganisationControllerTest extends UnitTestCase {
     $this->assertSame('digital@musterstadt.example.org', $this->captured['field_org_email']);
     $this->assertSame('MS-DIG', $this->captured['field_reference_prefix']);
     $this->assertSame('musterstadt/digital-team', $payload['organisation']['key']);
+    $this->assertSame('/musterstadt/digital-team', $payload['organisation']['path']);
+  }
+
+  /**
+   * Rejects organisation slugs that collide with a first path segment.
+   */
+  public function testRejectsReservedOrganisationSlugs(): void {
+    $jurisdiction = $this->group(3, 'jur', 'musterstadt', 'Musterstadt');
+    $controller = $this->controller([$jurisdiction], singleJurisdiction: 'musterstadt');
+    foreach (['musterstadt', 'tenant-reserved', 'confirm', 'privacy', 'demo-access', 'maintenance', 'forms'] as $slug) {
+      $response = $controller->createOrganisation(Request::create(
+        '/api/admin/workspace-organisations?jurisdiction=musterstadt',
+        'POST',
+        server: ['QUERY_STRING' => 'jurisdiction=musterstadt'],
+        content: json_encode(['data' => ['label' => 'Department', 'slug' => $slug]], JSON_THROW_ON_ERROR),
+      ));
+      self::assertSame(Response::HTTP_BAD_REQUEST, $response->getStatusCode(), $slug);
+      self::assertStringContainsString('slug is reserved for application routes', (string) $response->getContent());
+    }
   }
 
   /**
@@ -241,6 +261,8 @@ final class WorkspaceOrganisationControllerTest extends UnitTestCase {
    *   Group role admin flags keyed by role id.
    * @param array<string, bool> $referenceHits
    *   Reference query hits keyed by "entity_type:field_name:target_id".
+   * @param string $singleJurisdiction
+   *   Runtime jurisdiction slug for frontend paths and reservations.
    */
   private function controller(
     array $groups,
@@ -248,6 +270,7 @@ final class WorkspaceOrganisationControllerTest extends UnitTestCase {
     array $memberships = [],
     array $groupRoles = [],
     array $referenceHits = [],
+    string $singleJurisdiction = '',
   ): WorkspaceOrganisationController {
     $this->captured = [];
     $this->createdGroup = NULL;
@@ -341,6 +364,7 @@ final class WorkspaceOrganisationControllerTest extends UnitTestCase {
       $org_hierarchy,
       new EmailValidator(),
       $this->createMock(LoggerInterface::class),
+      new FrontendLinks($singleJurisdiction),
     );
   }
 

@@ -10,6 +10,7 @@ use Drupal\beantragt_private_files\Paths;
 use Drupal\beantragt_private_files\PrivateFileException;
 use Drupal\beantragt_private_files\PrivateFileStore;
 use Drupal\beantragt_private_files\PrivateFileTooLargeException;
+use Drupal\beantragt_private_files\Scratch;
 use Drupal\Core\Database\Connection;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\File\FileExists;
@@ -505,6 +506,100 @@ final class PrivateFileStoreTest extends UnitTestCase {
     $scratch->delete();
     $scratch->delete();
     self::assertFileDoesNotExist($scratch->getPath());
+  }
+
+  /**
+   * Reclaims abandoned internal packages and libzip siblings, sparing leases.
+   */
+  public function testScratchRecoverReclaimsInternalPackageAndLibzipSiblings(): void {
+    $scratchBase = '/dev/shm/pfe-recover-' . bin2hex(random_bytes(8));
+    mkdir($scratchBase, 0700);
+    $previousSettings = Settings::getAll();
+    $activeHandle = NULL;
+    try {
+      new Settings(['file_private_path' => $this->privateRoot, 'file_temp_path' => $scratchBase]);
+      $dir = Scratch::directory(TRUE);
+      $now = time();
+      $staleMtime = $now - 7200;
+
+      $staleMaterialized = $dir . '/btf-' . bin2hex(random_bytes(16));
+      $stalePackage = $dir . '/btf-case-' . bin2hex(random_bytes(16)) . '.zip';
+      $staleLibzipSibling = $stalePackage . '.a1B2c3';
+      $flockedPackage = $dir . '/btf-case-' . bin2hex(random_bytes(16)) . '.zip';
+      $flockedLibzipSibling = $flockedPackage . '.x9Y8z7';
+      $freshPackage = $dir . '/btf-case-' . bin2hex(random_bytes(16)) . '.zip';
+      $unrelated = $dir . '/unrelated-note.txt';
+
+      $allPaths = [
+        $staleMaterialized,
+        $stalePackage,
+        $staleLibzipSibling,
+        $flockedPackage,
+        $flockedLibzipSibling,
+        $freshPackage,
+        $unrelated,
+      ];
+      foreach ($allPaths as $path) {
+        file_put_contents($path, 'fictional-scratch-bytes');
+        chmod($path, 0600);
+      }
+      $stalePaths = [
+        $staleMaterialized,
+        $stalePackage,
+        $staleLibzipSibling,
+        $flockedPackage,
+        $flockedLibzipSibling,
+        $unrelated,
+      ];
+      foreach ($stalePaths as $path) {
+        touch($path, $staleMtime);
+      }
+      touch($freshPackage, $now - 60);
+
+      // Hold an exclusive flock lease on one stale package file.
+      $activeHandle = fopen($flockedPackage, 'r+b');
+      self::assertIsResource($activeHandle);
+      self::assertTrue(flock($activeHandle, LOCK_EX | LOCK_NB));
+
+      // Dry run counts only abandoned unlocked candidates (3 files).
+      self::assertSame(3, Scratch::recover($now, FALSE));
+      self::assertFileExists($staleMaterialized);
+      self::assertFileExists($stalePackage);
+      self::assertFileExists($staleLibzipSibling);
+      self::assertFileExists($flockedPackage);
+      self::assertFileExists($flockedLibzipSibling);
+      self::assertFileExists($freshPackage);
+      self::assertFileExists($unrelated);
+
+      // Removal deletes abandoned materialized, internal package and libzip
+      // sibling files while preserving the actively flocked file, its sibling,
+      // fresh files and unrelated entries.
+      self::assertSame(3, Scratch::recover($now, TRUE));
+      self::assertFileDoesNotExist($staleMaterialized);
+      self::assertFileDoesNotExist($stalePackage);
+      self::assertFileDoesNotExist($staleLibzipSibling);
+      self::assertFileExists($flockedPackage);
+      self::assertFileExists($flockedLibzipSibling);
+      self::assertFileExists($freshPackage);
+      self::assertFileExists($unrelated);
+    }
+    finally {
+      if (is_resource($activeHandle)) {
+        flock($activeHandle, LOCK_UN);
+        fclose($activeHandle);
+      }
+      new Settings($previousSettings);
+      if (is_dir($scratchBase)) {
+        $iter = new \RecursiveIteratorIterator(
+          new \RecursiveDirectoryIterator($scratchBase, \FilesystemIterator::SKIP_DOTS),
+          \RecursiveIteratorIterator::CHILD_FIRST,
+        );
+        foreach ($iter as $entry) {
+          $entry->isDir() && !$entry->isLink() ? rmdir($entry->getPathname()) : unlink($entry->getPathname());
+        }
+        rmdir($scratchBase);
+      }
+    }
   }
 
 }

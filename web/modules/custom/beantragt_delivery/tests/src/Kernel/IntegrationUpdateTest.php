@@ -10,11 +10,13 @@ use Drupal\Core\Utility\UpdateException;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use Drupal\user\Entity\Role;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Verifies explicit, idempotent migration without generating tenant work.
  */
 #[Group('beantragt_delivery')]
+#[RunTestsInSeparateProcesses]
 final class IntegrationUpdateTest extends GroupKernelTestBase {
 
   /**

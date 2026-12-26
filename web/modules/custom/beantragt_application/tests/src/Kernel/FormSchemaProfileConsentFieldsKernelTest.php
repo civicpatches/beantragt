@@ -13,12 +13,14 @@ use Drupal\jsonapi\Normalizer\Value\CacheableNormalization;
 use Drupal\jsonapi\ResourceType\ResourceType;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\Request;
 
 /**
  * Tests the computed profile consent fields on form schemas.
  */
 #[Group('beantragt_application')]
+#[RunTestsInSeparateProcesses]
 final class FormSchemaProfileConsentFieldsKernelTest extends GroupKernelTestBase {
 
   /**

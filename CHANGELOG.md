@@ -2,6 +2,138 @@
 
 Changes of the open edition. Earlier releases were not published.
 
+## 0.20.2 (2026-12-26)
+
+Maintenance release without changes to this component.
+
+## 0.20.1 (2026-12-26)
+
+### Bug Fixes
+
+* **auth:** decouple account erasure from the demo module
+* **deps:** update twig, phpseclib and pki-framework for security advisories
+
+## 0.20.0 (2026-12-20)
+
+### Features
+
+* **workspaces:** persist event navigation mode per municipality
+* **workspaces:** report which optional casework functions are installed
+
+### Bug Fixes
+
+* **api:** answer unknown staff addresses with 404 instead of 401
+* **api:** answer unknown staff methods with 405 instead of 401
+* **security:** update PHP base image to 8.4.29
+
+## 0.19.6 (2026-12-18)
+
+Maintenance release without changes to this component.
+
+## 0.19.5 (2026-12-18)
+
+Maintenance release without changes to this component.
+
+## 0.19.4 (2026-12-17)
+
+Maintenance release without changes to this component.
+
+## 0.19.3 (2026-12-17)
+
+### Bug Fixes
+
+* **application:** accept sensitive split name fields and align housing seed
+
+## 0.19.2 (2026-12-17)
+
+### Bug Fixes
+
+* **security:** drupal core 11.4.15 (SA-CORE-2026-020)
+* **security:** guzzle 7.19.1 (GHSA-jxpx-53gf-mvvw)
+* **security:** pin dev tools for the 11.4.15 update, JSON:API no longer lists omitted includes
+
+## 0.19.1 (2026-12-15)
+
+### Bug Fixes
+
+* refresh Drupal services per image revision and disable remote cron checks
+
+## 0.19.0 (2026-12-15)
+
+Maintenance release without changes to this component.
+
+## 0.18.0 (2026-12-15)
+
+The version number follows the joint release; this release adds no new features to the open edition.
+
+### Bug Fixes
+
+* update composer/installers to 2.4.0 for PKSA-34nn-8jjm-w4x3
+
+## 0.17.0 (2026-12-12)
+
+The version number follows the joint release; this release adds no new features to the open edition.
+
+### Bug Fixes
+
+* **application:** enforce form schema rules on new and changed answers
+* **application:** preserve dispatch retry semantics across Guzzle versions
+* **application:** validate canonical answers and verified proof assignments
+* **drupal:** prevent orphan cleanup starvation and migrate requirements checks
+* **files:** complete deferred deletion cleanup
+* **files:** defer attachment deletions until root commit
+* **files:** defer delivery archive deletions until commit
+* **notification:** send submission mail after commit and reject unreadable replays
+* **retention:** cap confirmation links and reserve expired applications before deletion
+* **schema:** mark server-computed fields as optional in public forms
+* **sso:** pass the test clock in the expected constructor position
+
+### Refactoring
+
+* **delivery:** support jwt-library 4.3 alongside 4.2
+* **entities:** read original applications through the entity API
+* **hooks:** declare presave and mail ordering with Drupal attributes
+* **requirements:** use Drupal severity enums
+* **tests:** migrate PHPUnit metadata and isolate Drupal tests
+* **tests:** remove redundant reflection accessibility calls
+* **tests:** replace deprecated Drupal and PHPUnit test helpers
+
+### Documentation
+
+* **drupal:** track finalizer and module weight migrations for Drupal 13
+
+## 0.16.0 (2026-12-11)
+
+### Features
+
+* **links:** single-jurisdiction mode for frontend links, mails and organisation slugs
+
+## 0.15.0 (2026-12-10)
+
+Maintenance release without changes to this component.
+
+## 0.14.0 (2026-12-10)
+
+### Features
+
+* add jurisdiction fonts and favicons
+
+### Bug Fixes
+
+* complete the jurisdiction branding API contract
+* **deps:** update guzzle for security advisories
+* handle missing jurisdiction font files
+
+## 0.13.7 (2026-12-10)
+
+### Features
+
+* **deploy:** run client instances on compose with shared services
+
+### Bug Fixes
+
+* **deps:** resolve Composer and SAML security advisories
+
 ## 0.13.6 (2026-12-09)
 
 Maintenance release without changes to this component.

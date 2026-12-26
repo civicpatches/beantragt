@@ -26,6 +26,7 @@ use Drupal\key\KeyInterface;
 use Drupal\user\Entity\Role;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use ColinODell\PsrTestLogger\TestLogger;
 use Symfony\Component\HttpFoundation\Request;
 
@@ -33,6 +34,7 @@ use Symfony\Component\HttpFoundation\Request;
  * Tests applicant Field Encrypt persistence and deployment-key rotation.
  */
 #[Group('beantragt_applicant')]
+#[RunTestsInSeparateProcesses]
 final class ApplicantFieldEncryptRoundtripTest extends GroupKernelTestBase {
 
   private const KEY_ENV = 'BEANTRAGT_APPLICATION_DATA_ENCRYPTION_KEY';
@@ -286,7 +288,7 @@ final class ApplicantFieldEncryptRoundtripTest extends GroupKernelTestBase {
   public function testRuntimeEncryptionGuardPasses(): void {
     include_once DRUPAL_ROOT . '/modules/custom/beantragt_applicant/beantragt_applicant.install';
 
-    $requirements = \beantragt_applicant_requirements('runtime');
+    $requirements = \beantragt_applicant_runtime_requirements();
 
     self::assertArrayNotHasKey('beantragt_applicant_encryption_key', $requirements);
     self::assertArrayNotHasKey('beantragt_applicant_field_encrypt_hook', $requirements);
@@ -304,7 +306,7 @@ final class ApplicantFieldEncryptRoundtripTest extends GroupKernelTestBase {
       ->save(TRUE);
 
     include_once DRUPAL_ROOT . '/modules/custom/beantragt_applicant/beantragt_applicant.install';
-    $requirements = \beantragt_applicant_requirements('runtime');
+    $requirements = \beantragt_applicant_runtime_requirements();
     self::assertArrayHasKey('beantragt_applicant_field_encrypt_profile', $requirements);
 
     $jurisdiction = $this->createJurisdiction();

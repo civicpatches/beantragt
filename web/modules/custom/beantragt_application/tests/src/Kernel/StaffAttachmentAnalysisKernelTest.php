@@ -26,6 +26,7 @@ use GuzzleHttp\ClientInterface;
 use GuzzleHttp\Psr7\Response;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
@@ -34,6 +35,7 @@ use Symfony\Component\HttpFoundation\File\UploadedFile;
  * Exercises online attachment claims, the real queue and protected results.
  */
 #[Group('beantragt_application')]
+#[RunTestsInSeparateProcesses]
 final class StaffAttachmentAnalysisKernelTest extends GroupKernelTestBase {
 
   use NativePrivateFilesTrait;
@@ -148,6 +150,7 @@ final class StaffAttachmentAnalysisKernelTest extends GroupKernelTestBase {
     $applications = $manager->getStorage('application');
     $application = $applications->create($scope + [
       'field_schema' => $form->id(),
+      'field_data' => '{}',
       'field_email_confirmed' => TRUE,
       'status' => TRUE,
     ]);

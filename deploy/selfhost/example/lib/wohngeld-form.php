@@ -137,6 +137,11 @@ function beantragt_example_housing_definition(): array {
   foreach ($housing['sections'] as &$section) {
     foreach ($section['fields'] as &$field) {
       unset($field['analysis']);
+      if (in_array($field['id'], ['antragsteller_vorname', 'antragsteller_nachname'], TRUE)) {
+        // Keep applicant names aligned with the starter and showcase forms;
+        // they remain encrypted at rest via protected identity linkage.
+        unset($field['sensitive']);
+      }
       $field['privacy']['kind'] = match ($field['id']) {
         'antragsteller_vorname', 'antragsteller_nachname', 'vorname', 'nachname', 'ausweis' => 'identity',
         'anschrift_strasse', 'anschrift_plz', 'anschrift_ort' => 'contact',

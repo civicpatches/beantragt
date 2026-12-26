@@ -7,12 +7,12 @@ namespace Drupal\Tests\beantragt_application\Unit;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_application\RevisionLog;
 use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\Group;
 
 /**
  * Protects the shared language-neutral revision log contract.
- *
- * @group beantragt_application
  */
+#[Group('beantragt_application')]
 final class RevisionLogTest extends UnitTestCase {
 
   /**

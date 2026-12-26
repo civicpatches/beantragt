@@ -13,13 +13,13 @@ final class CaseLayout implements JurisdictionConfigSectionValidatorInterface {
    * Stable section IDs shared with the casework frontend.
    */
   public const SECTIONS = [
-    'attachments', 'data', 'messages', 'deadline', 'assignment',
+    'attachments', 'agent', 'data', 'messages', 'deadline', 'assignment',
     'status_history', 'crm', 'docgen', 'delivery', 'transfers',
     'supplements', 'responses',
   ];
 
   /**
-   * Accepts only a complete, versioned partition of the known section IDs.
+   * Accepts a complete 13-section layout or a legacy 12-section layout.
    */
   public static function valid(mixed $layout): bool {
     if (!is_array($layout) || count($layout) !== 3
@@ -30,15 +30,53 @@ final class CaseLayout implements JurisdictionConfigSectionValidatorInterface {
       return FALSE;
     }
     $ids = array_merge($layout['left'], $layout['right']);
-    if (count($ids) !== count(self::SECTIONS)) {
-      return FALSE;
-    }
     foreach ($ids as $id) {
       if (!is_string($id) || !in_array($id, self::SECTIONS, TRUE)) {
         return FALSE;
       }
     }
-    return count(array_unique($ids)) === count(self::SECTIONS);
+    $unique = array_unique($ids);
+    if (count($unique) !== count($ids)) {
+      return FALSE;
+    }
+    if (count($ids) === count(self::SECTIONS)) {
+      return TRUE;
+    }
+    return count($ids) === count(self::SECTIONS) - 1 && !in_array('agent', $unique, TRUE);
+  }
+
+  /**
+   * Inserts the optional agent section directly after attachments when absent.
+   *
+   * @param array{version: int, left: string[], right: string[]} $layout
+   *   A validated 12- or 13-section layout.
+   *
+   * @return array{version: int, left: string[], right: string[]}
+   *   Normalized 13-section layout.
+   */
+  public static function normalize(array $layout): array {
+    $left = array_values($layout['left']);
+    $right = array_values($layout['right']);
+    if (!in_array('agent', $left, TRUE) && !in_array('agent', $right, TRUE)) {
+      $left_attachments = array_search('attachments', $left, TRUE);
+      if (is_int($left_attachments)) {
+        array_splice($left, $left_attachments + 1, 0, ['agent']);
+      }
+      else {
+        $right_attachments = array_search('attachments', $right, TRUE);
+        if (is_int($right_attachments)) {
+          array_splice($right, $right_attachments + 1, 0, ['agent']);
+        }
+        else {
+          array_unshift($left, 'agent');
+        }
+      }
+    }
+    return [
+      'version' => 1,
+      'left' => $left,
+      'right' => $right,
+    ];
   }
 
   /**
@@ -52,11 +90,12 @@ final class CaseLayout implements JurisdictionConfigSectionValidatorInterface {
    * {@inheritdoc}
    */
   public function validateSection(array $section): array {
-    if (array_diff(array_keys($section), ['caseLayouts']) !== []
-      || !is_array($section['caseLayouts'] ?? NULL)) {
+    if ($section === [] || array_diff(array_keys($section), ['caseLayouts', 'eventRailMode']) !== []
+      || (array_key_exists('eventRailMode', $section) && !EventRailMode::valid($section['eventRailMode']))
+      || (array_key_exists('caseLayouts', $section) && !is_array($section['caseLayouts']))) {
       return ['Invalid staff form settings.'];
     }
-    foreach ($section['caseLayouts'] as $workspace_id => $layout) {
+    foreach ($section['caseLayouts'] ?? [] as $workspace_id => $layout) {
       if (!ctype_digit((string) $workspace_id) || (int) $workspace_id <= 0 || !self::valid($layout)) {
         return ['Invalid workspace case layout.'];
       }

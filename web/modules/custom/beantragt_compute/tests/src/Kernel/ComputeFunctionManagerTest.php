@@ -8,6 +8,9 @@ use Drupal\beantragt_compute\ComputeFunctionInterface;
 use Drupal\beantragt_compute\ComputeFunctionManager;
 use Drupal\beantragt_compute\Plugin\ComputeFunction\ApprovalTier;
 use Drupal\KernelTests\KernelTestBase;
+use PHPUnit\Framework\Attributes\CoversMethod;
+use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Tests the ComputeFunction plugin manager against the real factory path.
@@ -17,10 +20,11 @@ use Drupal\KernelTests\KernelTestBase;
  * (`new static($configuration, $plugin_id, $plugin_definition)`). This Kernel
  * test resolves the REAL manager service and calls createInstance(), exercising
  * exactly the runtime path that ComputedFieldEvaluator::evaluate() uses.
- *
- * @group beantragt_compute
- * @coversDefaultClass \Drupal\beantragt_compute\ComputeFunctionManager
  */
+#[Group('beantragt_compute')]
+#[RunTestsInSeparateProcesses]
+#[CoversMethod(ComputeFunctionManager::class, '__construct')]
+#[CoversMethod(ComputeFunctionManager::class, 'createInstance')]
 final class ComputeFunctionManagerTest extends KernelTestBase {
 
   /**
@@ -55,8 +59,6 @@ final class ComputeFunctionManagerTest extends KernelTestBase {
 
   /**
    * Verifies the complete registry of function IDs used by FormSchema and UI.
-   *
-   * @covers ::__construct
    */
   public function testRegisteredFunctionIds(): void {
     $this->assertInstanceOf(ComputeFunctionManager::class, $this->manager);
@@ -73,8 +75,6 @@ final class ComputeFunctionManagerTest extends KernelTestBase {
    * `new static($configuration, ...)` passed an empty array where a service was
    * expected and threw a TypeError, failing every application save with a
    * computed field. This exercises the factory end to end.
-   *
-   * @covers ::createInstance
    */
   public function testCreateInstanceResolvesAndComputes(): void {
     $plugin = $this->manager->createInstance('approvalTier');

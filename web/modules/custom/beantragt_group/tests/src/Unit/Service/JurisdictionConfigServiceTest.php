@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Drupal\Tests\beantragt_group\Unit\Service;
 
 use Drupal\beantragt_group\Service\JurisdictionConfigService;
+use Drupal\Core\Database\Connection;
+use Drupal\Core\Database\Transaction\TransactionManagerInterface;
 use Drupal\Core\Entity\EntityStorageInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Field\FieldItemListInterface;
@@ -89,6 +91,37 @@ final class JurisdictionConfigServiceTest extends UnitTestCase {
     $group = $this->groupWithConfig(NULL);
 
     $this->assertSame([], $this->service->getSection($group, 'theme'));
+  }
+
+  /**
+   * A direct entity write holds the lock until the transaction ends.
+   */
+  public function testGroupLockCanFollowTransactionLifetime(): void {
+    $group = $this->groupWithConfig(NULL);
+    $backend = $this->createMock(LockBackendInterface::class);
+    $backend->expects($this->once())->method('acquire')->willReturn(TRUE);
+    $released = FALSE;
+    $backend->expects($this->once())->method('release')->willReturnCallback(static function () use (&$released): void {
+      $released = TRUE;
+    });
+    $service = new JurisdictionConfigService($this->createMock(EntityTypeManagerInterface::class), $backend);
+
+    $finish = NULL;
+    $transactions = $this->createMock(TransactionManagerInterface::class);
+    $transactions->expects($this->once())->method('addPostTransactionCallback')
+      ->willReturnCallback(static function (callable $release) use (&$finish): void {
+        $finish = $release;
+      });
+    $connection = $this->createMock(Connection::class);
+    $connection->method('inTransaction')->willReturn(TRUE);
+    $connection->method('transactionManager')->willReturn($transactions);
+
+    self::assertSame('first', $service->withGroupLock($group, static fn(): string => 'first', $connection));
+    self::assertSame('nested', $service->withGroupLock($group, static fn(): string => 'nested'));
+    self::assertFalse($released);
+    self::assertIsCallable($finish);
+    $finish(FALSE);
+    self::assertTrue($released);
   }
 
   /**

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Drupal\beantragt_group\Controller;
 
+use Drupal\beantragt_group\Service\WorkspaceSlug;
+use Drupal\beantragt_schema\Service\FrontendLinks;
 use Drupal\beantragt_application\Access\ApplicationCaseScope;
 use Drupal\beantragt_application\Service\ReferenceNumberGenerator;
 use Drupal\beantragt_group\Service\WorkspaceReferencePattern;
@@ -40,28 +42,6 @@ final class WorkspaceOrganisationController extends ControllerBase {
   private const ORGANISATION_IDENTIFIER_PATTERN = '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/';
 
   /**
-   * Route and app segments that cannot be used as workspace slugs.
-   */
-  private const RESERVED_SLUGS = [
-    'admin',
-    'api',
-    'auth',
-    'documents',
-    'form',
-    'forms',
-    'login',
-    'logout',
-    'meine-antraege',
-    'meine-daten',
-    'pages',
-    'schema',
-    'schemas',
-    'start',
-    'status',
-    'workspace',
-  ];
-
-  /**
    * Max generated reference number length.
    */
   private const REFERENCE_NUMBER_MAX_LENGTH = 64;
@@ -80,6 +60,7 @@ final class WorkspaceOrganisationController extends ControllerBase {
     protected readonly OrgHierarchyResolverInterface $orgHierarchyResolver,
     protected readonly EmailValidatorInterface $emailValidator,
     protected readonly LoggerInterface $logger,
+    private readonly FrontendLinks $frontendLinks = new FrontendLinks(),
   ) {
     $this->entityTypeManager = $entity_type_manager;
     $this->currentUser = $current_user;
@@ -96,6 +77,7 @@ final class WorkspaceOrganisationController extends ControllerBase {
       $container->get('beantragt_group.org_hierarchy_resolver'),
       $container->get('email.validator'),
       $container->get('logger.channel.beantragt_group'),
+      $container->get('beantragt_schema.frontend_links'),
     );
   }
 
@@ -478,7 +460,7 @@ final class WorkspaceOrganisationController extends ControllerBase {
     if (preg_match(self::SLUG_PATTERN, $slug) !== 1) {
       return 'slug must contain lowercase letters, numbers, and inner hyphens only.';
     }
-    if (in_array($slug, self::RESERVED_SLUGS, TRUE)) {
+    if (WorkspaceSlug::isReserved($slug, $this->frontendLinks->singleJurisdiction())) {
       return 'slug is reserved for application routes.';
     }
     if ($this->slugConflicts($jurisdiction, $organisation, $slug)) {
@@ -975,7 +957,7 @@ final class WorkspaceOrganisationController extends ControllerBase {
       'label' => $jurisdiction->label(),
       'slug' => $slug,
       'key' => $slug,
-      'path' => '/' . $slug,
+      'path' => $this->frontendLinks->workspacePath($slug),
     ];
   }
 
@@ -998,7 +980,7 @@ final class WorkspaceOrganisationController extends ControllerBase {
       'label' => $organisation->label(),
       'slug' => $slug,
       'key' => $jurisdiction_slug . '/' . $slug,
-      'path' => '/' . $jurisdiction_slug . '/' . $slug,
+      'path' => $this->frontendLinks->workspacePath($jurisdiction_slug, $slug),
       'jurisdictionId' => $jurisdiction?->uuid(),
       'jurisdictionInternalId' => $jurisdiction ? (int) $jurisdiction->id() : NULL,
       'jurisdictionSlug' => $jurisdiction_slug,

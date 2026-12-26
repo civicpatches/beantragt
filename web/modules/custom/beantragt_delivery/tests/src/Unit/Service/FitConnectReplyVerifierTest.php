@@ -5,22 +5,22 @@ declare(strict_types=1);
 namespace Drupal\Tests\beantragt_delivery\Unit\Service;
 
 use Drupal\beantragt_delivery\Exception\FitConnectTransportException;
+use Drupal\beantragt_delivery\Service\FitConnectJose;
 use Drupal\beantragt_delivery\Service\FitConnectJweEncrypter;
 use Drupal\beantragt_delivery\Service\FitConnectReplyVerifier;
 use Drupal\beantragt_delivery\Value\FitConnectSettings;
 use Drupal\Tests\UnitTestCase;
 use Jose\Component\Core\AlgorithmManager;
 use Jose\Component\Core\JWK;
-use Jose\Component\KeyManagement\JWKFactory;
 use Jose\Component\Signature\Algorithm\PS512;
 use Jose\Component\Signature\JWSBuilder;
 use Jose\Component\Signature\Serializer\CompactSerializer;
+use PHPUnit\Framework\Attributes\Group;
 
 /**
  * Exercises real encryption/signature verification and hostile reply inputs.
- *
- * @group beantragt_delivery
  */
+#[Group('beantragt_delivery')]
 final class FitConnectReplyVerifierTest extends UnitTestCase {
 
   private const REPLY = '11111111-1111-4111-8111-111111111111';
@@ -404,7 +404,7 @@ final class FitConnectReplyVerifierTest extends UnitTestCase {
    */
   private function sign(array $claims): string {
     $jws = (new JWSBuilder(new AlgorithmManager([new PS512()])))
-      ->create()->withPayload(json_encode($claims, JSON_THROW_ON_ERROR))
+      ->withPayload(json_encode($claims, JSON_THROW_ON_ERROR))
       ->addSignature($this->signingKey(), ['typ' => 'secevent+jwt', 'alg' => 'PS512', 'kid' => 'unit-signing-key'])->build();
     return (new CompactSerializer())->serialize($jws, 0);
   }
@@ -415,7 +415,7 @@ final class FitConnectReplyVerifierTest extends UnitTestCase {
   private function encryptionKey(): JWK {
     static $key;
     if ($key === NULL) {
-      $key = JWKFactory::createRSAKey(4096, ['kid' => 'unit-encryption-key', 'alg' => 'RSA-OAEP-256']);
+      $key = FitConnectJose::rsa(4096, ['kid' => 'unit-encryption-key', 'alg' => 'RSA-OAEP-256']);
     }
     return $key;
   }
@@ -426,7 +426,7 @@ final class FitConnectReplyVerifierTest extends UnitTestCase {
   private function signingKey(): JWK {
     static $key;
     if ($key === NULL) {
-      $key = JWKFactory::createRSAKey(3072, ['kid' => 'unit-signing-key', 'alg' => 'PS512']);
+      $key = FitConnectJose::rsa(3072, ['kid' => 'unit-signing-key', 'alg' => 'PS512']);
     }
     return $key;
   }

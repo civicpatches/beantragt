@@ -3720,6 +3720,13 @@ components:
         - id
         - type
         - label
+      dependentSchemas:
+        computed:
+          required:
+            - required
+          properties:
+            required:
+              const: false
       properties:
         id:
           type: string
@@ -3779,6 +3786,10 @@ components:
             - url
         required:
           type: boolean
+        computed:
+          type: boolean
+          const: true
+          description: Present only for fields the server computes before validation. For these fields `required` is always false. Omit the field from submission data. The server replaces any supplied value and never publishes the formula or its input list.
         defaultValue:
           description: Optional published initial answer. Textual fields use strings, choices must match an option, single checkboxes use booleans, and number fields use finite numbers or unambiguous decimal strings (comma or dot). Invalid types, choices, calendar dates, email/telephone and built-in formats, trimmed lengths and numeric bounds are omitted. Required fields receive no empty default. Defaults with custom patterns are omitted; only bounded built-in patterns are evaluated. Every positive step is checked relative to min (default 0), using the submission tolerance. Currency defaults use an implicit minimum of 0 and step of 0.01 unless explicitly configured. An integral step with an integral minimum additionally requires an integer. JSON integers outside plus or minus (2^53 - 1) are omitted; larger exact values require validated numeric strings, which retain their spelling. File, address and multiple-choice checkbox defaults are omitted. The client applies defaults only to absent answers. In the reference UI, which alone offers profile prefill in this version, a later profile value may replace untouched defaults, never edited, cleared or deliberately re-entered answers. On logout or profile disable, values still equal to the applied profile value are reverted, even if retyped. Origin metadata is never submitted.
           oneOf:

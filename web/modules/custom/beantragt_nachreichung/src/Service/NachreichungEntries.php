@@ -10,11 +10,11 @@ use Drupal\beantragt_nachreichung\Exception\NachreichungException;
 use Drupal\beantragt_nachreichung\Repository\EingangRepository;
 use Drupal\beantragt_nachreichung\Repository\NachforderungRepository;
 use Drupal\beantragt_nachreichung\Repository\NachreichungEventLog;
+use Drupal\beantragt_private_files\DeferredFileDelete;
 use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Component\Uuid\Uuid;
 use Drupal\Core\Database\Connection;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
-use Drupal\Core\File\FileSystemInterface;
 use Drupal\Core\Session\AccountInterface;
 
 /**
@@ -35,12 +35,12 @@ class NachreichungEntries {
   public function __construct(
     private readonly Connection $database,
     private readonly EntityTypeManagerInterface $manager,
-    private readonly FileSystemInterface $files,
     private readonly TimeInterface $time,
     private readonly NachforderungRepository $requests,
     private readonly EingangRepository $receipts,
     private readonly NachreichungEventLog $events,
     private readonly NachreichungSources $sources,
+    private readonly DeferredFileDelete $deferredDelete,
   ) {}
 
   /**
@@ -133,17 +133,15 @@ class NachreichungEntries {
       if ($mode === 'reassign') {
         $this->sources->reset((string) $entry['bulk_case_uuid'], $uid);
       }
-      // Last, because a file leaves the disk with its entity.
-      $this->deleteAttachments($application, (string) $entry['uuid']);
+      $file_ids = $this->deleteAttachments($application, (string) $entry['uuid']);
+      $directory = 'private://application_attachments/nachreichung-' . $entry['uuid'];
+      $this->deferredDelete->schedule($file_ids, $directory);
+      $transaction->commitOrRelease();
       unset($transaction);
     }
     catch (\Throwable $error) {
       $transaction->rollBack();
       throw $error;
-    }
-    $directory = 'private://application_attachments/nachreichung-' . $entry['uuid'];
-    if (is_dir($directory)) {
-      $this->files->deleteRecursive($directory);
     }
   }
 
@@ -167,22 +165,30 @@ class NachreichungEntries {
   }
 
   /**
-   * Deletes the attachments of a receipt and their files.
+   * Deletes the attachments of a receipt and returns their file IDs.
+   *
+   * @return list<int>
+   *   Candidate managed file IDs to remove after root commit.
    */
-  private function deleteAttachments(ApplicationInterface $application, string $entry_uuid): void {
+  private function deleteAttachments(ApplicationInterface $application, string $entry_uuid): array {
     $storage = $this->manager->getStorage('application_attachment');
     $ids = $storage->getQuery()->accessCheck(FALSE)
       ->condition('field_application', $application->id())
       ->condition('field_nachreichung', $entry_uuid)
       ->execute();
+    $file_ids = [];
     foreach ($storage->loadMultiple($ids) as $attachment) {
       if (!$attachment instanceof ApplicationAttachmentInterface) {
         continue;
       }
-      $file = $attachment->get('field_file')->entity;
+      foreach (['field_file', 'field_guard_derivative'] as $field) {
+        if ($attachment->hasField($field) && !$attachment->get($field)->isEmpty()) {
+          $file_ids[] = (int) $attachment->get($field)->target_id;
+        }
+      }
       $attachment->delete();
-      $file?->delete();
     }
+    return $file_ids;
   }
 
   /**

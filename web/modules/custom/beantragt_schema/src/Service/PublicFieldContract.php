@@ -184,14 +184,21 @@ final class PublicFieldContract {
    *   Stored schema field.
    */
   public static function fileFieldMaxFiles(array $field): int {
+    return min(self::declaredMaxFiles($field) ?? self::MAX_FILES_PER_FIELD, self::MAX_FILES_PER_FIELD);
+  }
+
+  /**
+   * Returns only the schema limit, independent of public upload transport.
+   */
+  public static function declaredMaxFiles(array $field): ?int {
     $validation = is_array($field['validation'] ?? NULL) ? $field['validation'] : [];
     foreach ([$validation['maxFiles'] ?? NULL, $field['maxFiles'] ?? NULL] as $candidate) {
       $value = self::positiveInteger($candidate);
       if ($value !== NULL) {
-        return min($value, self::MAX_FILES_PER_FIELD);
+        return $value;
       }
     }
-    return self::MAX_FILES_PER_FIELD;
+    return NULL;
   }
 
   /**

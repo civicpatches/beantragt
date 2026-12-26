@@ -18,13 +18,13 @@ use GuzzleHttp\Middleware;
 use GuzzleHttp\Psr7\Response;
 use PHPUnit\Framework\Attributes\BackupGlobals;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
 
 /**
  * Tests signed webhook delivery.
- *
- * @group beantragt_delivery
  */
 #[BackupGlobals(TRUE)]
+#[Group('beantragt_delivery')]
 final class WebhookDeliveryGatewayTest extends UnitTestCase {
 
   /**

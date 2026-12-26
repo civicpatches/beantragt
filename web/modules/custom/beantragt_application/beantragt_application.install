@@ -7,6 +7,7 @@
 
 declare(strict_types=1);
 
+use Drupal\Core\Extension\Requirement\RequirementSeverity;
 use Drupal\beantragt_schema\Entity\FormSchemaInterface;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_application\Entity\ApplicationAttachment;
@@ -23,12 +24,9 @@ use Drupal\Core\Utility\UpdateException;
 use Drupal\user\RoleInterface;
 
 /**
- * Implements hook_requirements().
+ * Implements hook_runtime_requirements().
  */
-function beantragt_application_requirements(string $phase): array {
-  if ($phase !== 'runtime') {
-    return [];
-  }
+function beantragt_application_runtime_requirements(): array {
   $pending = \Drupal::state()->get(ApplicationDataProtectionService::BACKFILL_PENDING_STATE_KEY, []);
   if ($pending === []) {
     return [];
@@ -38,7 +36,7 @@ function beantragt_application_requirements(string $phase): array {
       'title' => t('Application data protection update'),
       'value' => t('@count applications awaiting encryption', ['@count' => count($pending)]),
       'description' => t('Restore the submitted form definitions, then run drush beantragt:retry-data-protection. See the beantragt_application.data_backfill_pending state entry for the application IDs.'),
-      'severity' => REQUIREMENT_WARNING,
+      'severity' => RequirementSeverity::Warning,
     ],
   ];
 }

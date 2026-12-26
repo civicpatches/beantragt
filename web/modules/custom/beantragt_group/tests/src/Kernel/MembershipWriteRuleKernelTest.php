@@ -13,6 +13,7 @@ use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use Drupal\user\Entity\Role;
 use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * The rule: memberships and groups are written only by product code.
@@ -26,6 +27,7 @@ use PHPUnit\Framework\Attributes\Group;
  * keep their own access checks.
  */
 #[Group('beantragt_group')]
+#[RunTestsInSeparateProcesses]
 final class MembershipWriteRuleKernelTest extends GroupKernelTestBase {
 
   /**

@@ -17,12 +17,14 @@ use Drupal\Core\Session\AnonymousUserSession;
 use Psr\Log\LoggerInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\Request;
 
 /**
  * Verifies analysis encryption against real storage, callbacks and audit rows.
  */
 #[Group('beantragt_application')]
+#[RunTestsInSeparateProcesses]
 final class AttachmentAnalysisEncryptionKernelTest extends GroupKernelTestBase {
 
   /**

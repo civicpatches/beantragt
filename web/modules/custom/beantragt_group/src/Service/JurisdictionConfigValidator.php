@@ -196,17 +196,33 @@ class JurisdictionConfigValidator {
    *   An error message if invalid, NULL if valid.
    */
   public function validateLogoDataUrl(mixed $value, string $field = 'logoDataUrl'): ?string {
+    return $this->validateImageDataUrl($value, $field, TRUE, self::MAX_LOGO_BYTES, self::MAX_LOGO_DATA_URL_LENGTH);
+  }
+
+  /**
+   * Validates a PNG or SVG favicon, or an empty string to remove it.
+   */
+  public function validateFaviconDataUrl(mixed $value): ?string {
+    $maximum = 100 * 1024;
+    return $this->validateImageDataUrl($value, 'faviconDataUrl', FALSE, $maximum, 4 * (int) ceil($maximum / 3) + 32);
+  }
+
+  /**
+   * Validates the shared Data URL encoding, image signature and SVG rules.
+   */
+  private function validateImageDataUrl(mixed $value, string $field, bool $jpeg, int $maxBytes, int $maxLength): ?string {
     if (!is_string($value)) {
       return $field . ' must be a string.';
     }
     if ($value === '') {
       return NULL;
     }
-    if (strlen($value) > self::MAX_LOGO_DATA_URL_LENGTH) {
+    if (strlen($value) > $maxLength) {
       return $field . ' is too large.';
     }
-    if (preg_match('#^data:image/(png|jpeg|svg\+xml);base64,([A-Za-z0-9+/]+={0,2})$#', $value, $matches) !== 1) {
-      return $field . ' must be a PNG, JPEG, or SVG data URL.';
+    $types = $jpeg ? 'png|jpeg|svg\+xml' : 'png|svg\+xml';
+    if (preg_match('#\Adata:image/(' . $types . ');base64,([A-Za-z0-9+/]+={0,2})\z#', $value, $matches) !== 1) {
+      return $field . ($jpeg ? ' must be a PNG, JPEG, or SVG data URL.' : ' must be a PNG or SVG data URL.');
     }
 
     $mime = $matches[1];
@@ -214,7 +230,7 @@ class JurisdictionConfigValidator {
     if ($decoded === FALSE) {
       return $field . ' must contain valid base64 data.';
     }
-    if (strlen($decoded) > self::MAX_LOGO_BYTES) {
+    if (strlen($decoded) > $maxBytes) {
       return $field . ' payload is too large.';
     }
 

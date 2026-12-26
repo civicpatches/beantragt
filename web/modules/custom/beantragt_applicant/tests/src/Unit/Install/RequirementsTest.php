@@ -4,15 +4,16 @@ declare(strict_types=1);
 
 namespace Drupal\Tests\beantragt_applicant\Unit\Install;
 
+use Drupal\beantragt_applicant\Install\Requirements\InstallRequirements;
 use Drupal\Core\Extension\Requirement\RequirementSeverity;
 use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\Group;
 use Symfony\Component\Process\Process;
 
 /**
  * Tests the applicant encryption requirements on a fresh installation.
- *
- * @group beantragt_applicant
  */
+#[Group('beantragt_applicant')]
 final class RequirementsTest extends UnitTestCase {
 
   /**
@@ -48,12 +49,12 @@ final class RequirementsTest extends UnitTestCase {
   public function testValidInstallKeyPassesWithoutContainerService(): void {
     $project_root = dirname(DRUPAL_ROOT);
     $autoload_file = $project_root . '/vendor/autoload.php';
-    $install_file = dirname(__DIR__, 4) . '/beantragt_applicant.install';
+    $install_file = dirname(__DIR__, 4) . '/src/Install/Requirements/InstallRequirements.php';
     $script = sprintf(
       <<<'PHP'
 require %s;
 require %s;
-if (beantragt_applicant_requirements('install') !== []) {
+if (\Drupal\beantragt_applicant\Install\Requirements\InstallRequirements::getRequirements() !== []) {
   fwrite(STDERR, "Valid install key was rejected.\n");
   exit(3);
 }
@@ -83,7 +84,7 @@ PHP,
   public function testInvalidInstallKeyFailsClosed(): void {
     putenv('BEANTRAGT_APPLICATION_DATA_ENCRYPTION_KEY=too-short');
 
-    $requirements = beantragt_applicant_requirements('install');
+    $requirements = InstallRequirements::getRequirements();
 
     $this->assertSame(
       RequirementSeverity::Error,

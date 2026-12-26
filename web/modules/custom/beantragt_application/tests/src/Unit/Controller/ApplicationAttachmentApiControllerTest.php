@@ -43,6 +43,7 @@ use Drupal\Core\Routing\UrlGeneratorInterface;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\Core\Site\Settings;
 use Drupal\file\FileInterface;
+use Drupal\beantragt_private_files\DeferredFileDelete;
 use Drupal\beantragt_private_files\PrivateFileException;
 use Drupal\beantragt_private_files\PrivateFileStore;
 use Drupal\group\Entity\GroupInterface;
@@ -224,10 +225,12 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
       NULL,
       new ApplicationDataProtectionService($this->entityTypeManager, $this->logger),
       accessLog: $this->accessLog = $this->createMock(ProtectedAccessLog::class),
+      deferredDelete: $this->deferredDelete = $this->createMock(DeferredFileDelete::class),
     );
     // The download audit names the current user (ControllerBase).
     $container = new ContainerBuilder();
     $container->set('current_user', $this->createMock(AccountProxyInterface::class));
+    $container->set('beantragt_private_files.deferred_file_delete', $this->deferredDelete);
     \Drupal::setContainer($container);
   }
 
@@ -235,6 +238,11 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
    * Audit log of downloads.
    */
   private ProtectedAccessLog&MockObject $accessLog;
+
+  /**
+   * Deferred file deletion double.
+   */
+  private DeferredFileDelete&MockObject $deferredDelete;
 
   /**
    * {@inheritdoc}
@@ -2084,19 +2092,30 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
     $this->attachmentStorage->method('loadByProperties')
       ->with(['uuid' => '8cf1ce03-5c64-4098-8b1c-a8322a62e073'])
       ->willReturn([$attachment]);
+    $steps = [];
     $this->attachmentStorage->expects($this->once())
       ->method('delete')
-      ->with([$attachment]);
+      ->with([$attachment])
+      ->willReturnCallback(static function () use (&$steps): void {
+        $steps[] = 'attachment_deleted';
+      });
 
-    $file = $this->createMock(FileInterface::class);
-    $this->fileStorage->method('load')->with(321)->willReturn($file);
-    $this->fileStorage->expects($this->once())
-      ->method('delete')
-      ->with([$file]);
+    $this->fileStorage->expects($this->never())->method('delete');
+    $this->deferredDelete->expects($this->once())
+      ->method('schedule')
+      ->with([321])
+      ->willReturnCallback(static function () use (&$steps): void {
+        $steps[] = 'intent_scheduled';
+      });
     $rolled_back = FALSE;
-    $transaction = $this->transaction(static function () use (&$rolled_back): void {
-      $rolled_back = TRUE;
-    });
+    $transaction = $this->transaction(
+      static function () use (&$rolled_back): void {
+        $rolled_back = TRUE;
+      },
+      static function () use (&$steps): void {
+        $steps[] = 'tx_committed';
+      },
+    );
     $this->database->expects($this->once())
       ->method('startTransaction')
       ->with('application_attachment_quarantine_delete')
@@ -2132,6 +2151,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
     $this->assertSame(TRUE, $payload['data']['deleted']);
     $this->assertSame(88, $payload['meta']['revisionId']);
     $this->assertFalse($rolled_back);
+    $this->assertSame(['attachment_deleted', 'intent_scheduled', 'tx_committed'], $steps);
   }
 
   /**
@@ -2168,7 +2188,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
     });
     $this->attachmentStorage->method('loadByProperties')->willReturn([$attachment]);
     $this->attachmentStorage->expects($this->never())->method('delete');
-    $this->fileStorage->method('load')->with(321)->willReturn($this->createMock(FileInterface::class));
+    $this->deferredDelete->expects($this->never())->method('schedule');
     $this->fileStorage->expects($this->never())->method('delete');
     $this->logger->expects($this->never())->method('error');
     $rolled_back = FALSE;
@@ -2396,7 +2416,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
     });
     $this->attachmentStorage->method('loadByProperties')->willReturn([$attachment]);
     $this->attachmentStorage->expects($this->never())->method('delete');
-    $this->fileStorage->method('load')->with(321)->willReturn($this->createMock(FileInterface::class));
+    $this->deferredDelete->expects($this->never())->method('schedule');
     $this->fileStorage->expects($this->never())->method('delete');
     $rolled_back = FALSE;
     $transaction = $this->transaction(static function () use (&$rolled_back): void {
@@ -2453,7 +2473,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
       ->method('delete')
       ->with([$attachment])
       ->willThrowException(new \RuntimeException('delete failed'));
-    $this->fileStorage->method('load')->with(321)->willReturn($this->createMock(FileInterface::class));
+    $this->deferredDelete->expects($this->never())->method('schedule');
     $this->fileStorage->expects($this->never())->method('delete');
     $rolled_back = FALSE;
     $transaction = $this->transaction(static function () use (&$rolled_back): void {
@@ -2642,7 +2662,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
    * @param array<string, string> $expected
    *   Stored provider record.
    */
-  #[\PHPUnit\Framework\Attributes\DataProvider('providerLocationCases')]
+  #[DataProvider('providerLocationCases')]
   public function testUpdateAttachmentAnalysisBoundsProviderLocation(mixed $location, array $expected): void {
     $stored = $this->persistedV1Metadata([
       'version' => 1,
@@ -2720,7 +2740,7 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
    * A queue run (with a worker record) keeps the queue's retry policy and
    * is never queued from here.
    */
-  #[\PHPUnit\Framework\Attributes\DataProvider('failedCitizenRunCases')]
+  #[DataProvider('failedCitizenRunCases')]
   public function testFailedUploadRunAfterClaimQueuesCitizenStory(bool $queue_run, string $status, int $expected_items): void {
     $run_id = str_repeat('a', 32);
     $citizen = ['status' => 'pending', 'analysisRunId' => $run_id, 'analysisStartedAt' => 1782862100];
@@ -3832,17 +3852,24 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
   /**
    * Builds a transaction double without invoking Core transaction teardown.
    */
-  private function transaction(?callable $onRollback = NULL): Transaction {
+  private function transaction(?callable $onRollback = NULL, ?callable $onCommit = NULL): Transaction {
     $rollback = $onRollback === NULL ? NULL : \Closure::fromCallable($onRollback);
-    return new class($rollback) extends Transaction {
+    $commit = $onCommit === NULL ? NULL : \Closure::fromCallable($onCommit);
+    return new class($rollback, $commit) extends Transaction {
 
       /**
        * Rollback callback.
        */
       private ?\Closure $onRollback;
 
-      public function __construct(?\Closure $onRollback) {
+      /**
+       * Commit callback.
+       */
+      private ?\Closure $onCommit;
+
+      public function __construct(?\Closure $onRollback, ?\Closure $onCommit) {
         $this->onRollback = $onRollback;
+        $this->onCommit = $onCommit;
       }
 
       /**
@@ -3853,7 +3880,11 @@ final class ApplicationAttachmentApiControllerTest extends UnitTestCase {
       /**
        * {@inheritdoc}
        */
-      public function commitOrRelease(): void {}
+      public function commitOrRelease(): void {
+        if ($this->onCommit !== NULL) {
+          ($this->onCommit)();
+        }
+      }
 
       /**
        * {@inheritdoc}

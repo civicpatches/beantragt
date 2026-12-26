@@ -9,7 +9,6 @@ use Drupal\beantragt_delivery\Exception\FitConnectTransportException;
 use Drupal\beantragt_delivery\Value\FitConnectSettings;
 use Drupal\Core\Database\Connection;
 use Drupal\Core\Database\Statement\FetchAs;
-use Jose\Component\KeyManagement\JWKFactory;
 
 /**
  * Stores case bindings and encrypted per-case reply keys outside the outbox.
@@ -73,7 +72,7 @@ final class FitConnectCaseRepository {
     }
     // Validate wrapping key before spending time generating RSA material.
     $wrapping_key = $this->wrappingKey();
-    $key = JWKFactory::createRSAKey(4096, [
+    $key = FitConnectJose::rsa(4096, [
       'kid' => bin2hex(random_bytes(16)),
       'alg' => 'RSA-OAEP-256',
       'key_ops' => ['wrapKey'],

@@ -969,13 +969,13 @@
     "valid": true
   },
   {
-    "name": "required false checkbox valid",
+    "name": "required checkbox must be checked",
     "field": {
       "type": "checkbox",
       "required": true
     },
     "value": false,
-    "valid": true
+    "valid": false
   },
   {
     "name": "unsupported pattern omitted",

@@ -6,11 +6,13 @@ namespace Drupal\Tests\beantragt_maintenance\Functional;
 
 use Drupal\Tests\BrowserTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Tests maintenance routes through Drupal's HTTP access stack.
  */
 #[Group('beantragt_maintenance')]
+#[RunTestsInSeparateProcesses]
 final class MaintenanceAccessTest extends BrowserTestBase {
 
   /**

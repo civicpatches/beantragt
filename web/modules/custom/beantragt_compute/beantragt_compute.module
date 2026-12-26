@@ -8,6 +8,7 @@
 declare(strict_types=1);
 
 use Drupal\beantragt_application\Entity\ApplicationInterface;
+use Drupal\beantragt_application\PublicSubmission;
 use Drupal\beantragt_schema\Entity\FormSchemaInterface;
 
 /**
@@ -24,8 +25,13 @@ use Drupal\beantragt_schema\Entity\FormSchemaInterface;
  * router to consume authoritative computed values.
  */
 function beantragt_compute_application_presave(ApplicationInterface $application): void {
-  // Resolve the referenced FormSchema entity.
-  $schema_entity = $application->get('field_schema')->entity;
+  // Label and workflow revisions carry the already protected answer map.
+  // Never reinterpret those envelopes as inputs or re-evaluate old answers.
+  $original = $application->getOriginal();
+  if ($original instanceof ApplicationInterface && $original->getData() === $application->getData()) {
+    return;
+  }
+  $schema_entity = PublicSubmission::protectedSchema($original ?? $application, \Drupal::entityTypeManager());
   if (!$schema_entity instanceof FormSchemaInterface) {
     return;
   }
@@ -60,19 +66,23 @@ function beantragt_compute_application_presave(ApplicationInterface $application
     return;
   }
 
-  if (!is_array($submitted_values)) {
+  if (!is_array($submitted_values) || $submitted_values === ['_anonymized' => TRUE]) {
     return;
   }
 
   /** @var \Drupal\beantragt_compute_api\ComputedFieldEvaluatorInterface $evaluator */
   $evaluator = \Drupal::service('beantragt_compute.evaluator');
-  $computed = $evaluator->evaluate($schema_definition, $submitted_values);
   $declared_computed_ids = $evaluator->computedFieldIds($schema_definition);
 
   // Nothing to enforce: no field is declared computed in this schema.
   if ($declared_computed_ids === []) {
     return;
   }
+
+  $inputs = $original instanceof ApplicationInterface
+    ? \Drupal::service('beantragt_application.data_protection')->revealData($submitted_values)
+    : $submitted_values;
+  $computed = $evaluator->evaluate($schema_definition, $inputs);
 
   // SECURITY INVARIANT: enforce over the FULL set of declared computed field
   // ids, not just the ones that evaluated successfully. For each declared id we

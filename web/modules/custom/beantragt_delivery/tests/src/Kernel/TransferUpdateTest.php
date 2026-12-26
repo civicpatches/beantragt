@@ -11,11 +11,13 @@ use Drupal\beantragt_application\Service\ApplicationDataProtectionService;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use Drupal\user\Entity\Role;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Tests the explicit one-time legacy boundary and idempotent transfer upgrade.
  */
 #[Group('beantragt_delivery')]
+#[RunTestsInSeparateProcesses]
 final class TransferUpdateTest extends GroupKernelTestBase {
 
   /**

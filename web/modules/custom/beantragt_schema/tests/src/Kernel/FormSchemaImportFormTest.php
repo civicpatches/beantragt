@@ -10,12 +10,14 @@ use Drupal\Core\Form\FormState;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Tests pasted JSON imports through the admin form handler.
  */
 #[CoversClass(FormSchemaImportForm::class)]
 #[Group('beantragt_schema')]
+#[RunTestsInSeparateProcesses]
 final class FormSchemaImportFormTest extends GroupKernelTestBase {
 
   /**

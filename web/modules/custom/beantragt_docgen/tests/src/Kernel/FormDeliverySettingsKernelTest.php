@@ -17,6 +17,7 @@ use Drupal\jsonapi\JsonApiResource\ResourceObject;
 use Drupal\jsonapi\Normalizer\Value\CacheableNormalization;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -24,6 +25,7 @@ use Symfony\Component\HttpFoundation\Response;
  * Delivery offer of a form: storage, PUT rules and the computed public offer.
  */
 #[Group('beantragt_docgen')]
+#[RunTestsInSeparateProcesses]
 final class FormDeliverySettingsKernelTest extends GroupKernelTestBase {
 
   /**

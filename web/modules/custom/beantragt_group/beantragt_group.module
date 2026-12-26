@@ -34,6 +34,7 @@ use Drupal\beantragt_group\Plugin\Validation\Constraint\JurisdictionSettingsSafe
 use Drupal\beantragt_roles_api\BeantragtRoles;
 use Drupal\beantragt_group\Plugin\Validation\Constraint\OrgRootJurisdictionReferenceConstraint;
 use Drupal\beantragt_group\Plugin\Validation\Constraint\OrgParentReferenceConstraint;
+use Drupal\beantragt_group\Service\JurisdictionFontStorage;
 use Drupal\beantragt_group\Service\JsonApiGroupQueryAccess;
 use Drupal\beantragt_group\Service\WorkspaceInviteAccess;
 use Drupal\beantragt_schema\Entity\FormSchemaInterface;
@@ -86,21 +87,6 @@ function beantragt_group_field_widget_single_element_form_alter(
   ) {
     $element['#allowed_formats'] = ['plain_text'];
   }
-}
-
-/**
- * Implements hook_module_implements_alter().
- */
-function beantragt_group_module_implements_alter(array &$implementations, string $hook): void {
-  if ($hook !== 'form_schema_presave' || !isset($implementations['beantragt_group'])) {
-    return;
-  }
-
-  // Scope fields, including the supported single-tenant default, must be
-  // normalized before context-source validation resolves the form workspace.
-  $implementation = $implementations['beantragt_group'];
-  unset($implementations['beantragt_group']);
-  $implementations = ['beantragt_group' => $implementation] + $implementations;
 }
 
 /**
@@ -698,6 +684,9 @@ function beantragt_group_group_presave(EntityInterface $group): void {
   if ($messages !== []) {
     throw new EntityStorageException(implode(' ', array_values(array_unique($messages))));
   }
+  if ($group->hasField('field_jur_config') && !$group->getUntranslated()->get('field_jur_config')->isEmpty()) {
+    \Drupal::service('beantragt_group.jurisdiction_font_storage')->validateReferencesBeforeSave($group);
+  }
 }
 
 /**
@@ -712,6 +701,40 @@ function beantragt_group_group_insert(GroupInterface $group): void {
  */
 function beantragt_group_group_update(GroupInterface $group): void {
   _beantragt_group_log_org_retention_change($group);
+  $original = $group->getOriginal();
+  if ($original instanceof GroupInterface && $group->hasField('field_jur_config')
+    && $original->getUntranslated()->get('field_jur_config')->value !== $group->getUntranslated()->get('field_jur_config')->value) {
+    $fonts = \Drupal::service('beantragt_group.jurisdiction_font_storage');
+    $fonts->cleanupAfterTransaction($group, array_diff($fonts->hashes($original), $fonts->hashes($group)));
+  }
+}
+
+/**
+ * Implements hook_ENTITY_TYPE_delete() for groups.
+ */
+function beantragt_group_group_delete(GroupInterface $group): void {
+  if ($group->hasField('field_jur_config')) {
+    $fonts = \Drupal::service('beantragt_group.jurisdiction_font_storage');
+    $fonts->cleanupAfterTransaction($group, NULL);
+  }
+}
+
+/**
+ * Implements hook_ENTITY_TYPE_revision_delete() for groups.
+ */
+function beantragt_group_group_revision_delete(GroupInterface $group): void {
+  if ($group->hasField('field_jur_config')) {
+    $fonts = \Drupal::service('beantragt_group.jurisdiction_font_storage');
+    $fonts->cleanupAfterTransaction($group, $fonts->hashes($group));
+  }
+}
+
+/**
+ * Implements hook_file_download().
+ */
+function beantragt_group_file_download(string $uri): ?int {
+  // The font route is the only public entry point for these files.
+  return str_starts_with($uri, JurisdictionFontStorage::DIRECTORY . '/') ? -1 : NULL;
 }
 
 /**
@@ -762,6 +785,7 @@ function _beantragt_group_sanitize_jurisdiction_html(GroupInterface $group): voi
 /**
  * Implements hook_ENTITY_TYPE_presave() for form_schema.
  */
+#[\Drupal\Core\Hook\Attribute\LegacyHook]
 function beantragt_group_form_schema_presave(EntityInterface $entity): void {
   _beantragt_group_normalize_scope_fields($entity);
   if ($entity instanceof FormSchemaInterface) {

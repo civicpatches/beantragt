@@ -138,6 +138,14 @@ final class StatusController extends ControllerBase {
       return $flood_response;
     }
 
+    $jurisdiction = $this->slugQueryValue($request, 'jurisdiction');
+    if ($jurisdiction === FALSE) {
+      return $this->noStore(new JsonResponse(
+        ['error' => 'Invalid jurisdiction slug.'],
+        Response::HTTP_BAD_REQUEST,
+      ));
+    }
+
     $data = $this->jsonBody($request);
     $email = isset($data['email']) && is_string($data['email']) ? trim($data['email']) : '';
     if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
@@ -157,7 +165,7 @@ final class StatusController extends ControllerBase {
       return $target_flood_response;
     }
 
-    $this->statusCodeRequests->enqueue($reference_number, $email, $this->mailLangcode($data));
+    $this->statusCodeRequests->enqueue($reference_number, $email, $this->mailLangcode($data), $jurisdiction);
 
     return $this->noStore(new JsonResponse([
       'success' => TRUE,
@@ -193,6 +201,14 @@ final class StatusController extends ControllerBase {
       return $flood_response;
     }
 
+    $jurisdiction = $this->slugQueryValue($request, 'jurisdiction');
+    if ($jurisdiction === FALSE) {
+      return $this->noStore(new JsonResponse(
+        ['error' => 'Invalid jurisdiction slug.'],
+        Response::HTTP_BAD_REQUEST,
+      ));
+    }
+
     $data = $this->jsonBody($request);
     $email = isset($data['email']) && is_string($data['email']) ? trim($data['email']) : '';
     $code = isset($data['code']) && is_string($data['code']) ? trim($data['code']) : '';
@@ -218,7 +234,7 @@ final class StatusController extends ControllerBase {
       ));
     }
 
-    $result = $this->statusBuilder->buildByReferenceAndApplicantEmail($reference_number, $email);
+    $result = $this->statusBuilder->buildByReferenceAndApplicantEmail($reference_number, $email, $jurisdiction);
     if ($result === NULL) {
       return $this->noStore(new JsonResponse(
         ['error' => 'Application not found.'],

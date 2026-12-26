@@ -13,12 +13,14 @@ use Drupal\Core\Entity\EntityStorageInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\KernelTests\KernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Psr\Log\NullLogger;
 
 /**
  * Tests erasure, orphan repair and commit-boundary planning with real SQL.
  */
 #[Group('beantragt_delivery')]
+#[RunTestsInSeparateProcesses]
 final class TransferLifecycleTest extends KernelTestBase {
 
   /**

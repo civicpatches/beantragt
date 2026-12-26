@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Drupal\Tests\beantragt_delivery\Unit\Service;
 
 use Drupal\beantragt_delivery\Exception\FitConnectTransportException;
+use Drupal\beantragt_delivery\Service\FitConnectJose;
 use Drupal\beantragt_delivery\Service\FitConnectJweEncrypter;
 use Drupal\Tests\UnitTestCase;
 use Jose\Component\Core\AlgorithmManager;
@@ -13,20 +14,19 @@ use Jose\Component\Encryption\Algorithm\ContentEncryption\A256GCM;
 use Jose\Component\Encryption\Algorithm\KeyEncryption\RSAOAEP256;
 use Jose\Component\Encryption\JWEDecrypter;
 use Jose\Component\Encryption\Serializer\CompactSerializer;
-use Jose\Component\KeyManagement\JWKFactory;
+use PHPUnit\Framework\Attributes\Group;
 
 /**
  * Verifies actual JWE cryptography and key validation without stored secrets.
- *
- * @group beantragt_delivery
  */
+#[Group('beantragt_delivery')]
 final class FitConnectJweEncrypterTest extends UnitTestCase {
 
   /**
    * Exact binary payloads survive encryption and the header prohibits zip.
    */
   public function testRoundTrip(): void {
-    $private = JWKFactory::createRSAKey(4096, ['kid' => 'unit-key', 'alg' => 'RSA-OAEP-256']);
+    $private = FitConnectJose::rsa(4096, ['kid' => 'unit-key', 'alg' => 'RSA-OAEP-256']);
     $public = $private->toPublic()->all();
     $public['key_ops'] = ['wrapKey'];
     $encrypter = new FitConnectJweEncrypter();
@@ -41,7 +41,7 @@ final class FitConnectJweEncrypterTest extends UnitTestCase {
         'cty' => $mime_type,
       ], $jwe->getSharedProtectedHeader());
       $decrypter = new JWEDecrypter(new AlgorithmManager([new RSAOAEP256(), new A256GCM()]));
-      $this->assertTrue($decrypter->decryptUsingKey($jwe, new JWK($private->all()), 0));
+      $this->assertTrue(FitConnectJose::decrypt($decrypter, $jwe, new JWK($private->all())));
       $this->assertSame($bytes, $jwe->getPayload());
       $this->assertNotSame($serialized, $encrypter->encrypt($bytes, $public, $mime_type));
     }

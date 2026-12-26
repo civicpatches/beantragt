@@ -13,13 +13,13 @@ use Drupal\Core\Database\Query\Delete;
 use Drupal\Core\Database\Query\SelectInterface;
 use Drupal\Core\Database\StatementInterface;
 use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\Group;
 use Psr\Log\LoggerInterface;
 
 /**
  * Tests delivery log normalization.
- *
- * @group beantragt_delivery
  */
+#[Group('beantragt_delivery')]
 final class DeliveryLogRepositoryTest extends UnitTestCase {
 
   /**

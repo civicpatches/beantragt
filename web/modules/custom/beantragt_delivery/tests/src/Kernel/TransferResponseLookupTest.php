@@ -22,11 +22,13 @@ use Drupal\beantragt_delivery\Service\ExternalResponseRepository;
 use Drupal\beantragt_delivery\Service\FitConnectCaseRepository;
 use Drupal\KernelTests\KernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Verifies transfer response lookup without adding citizen-facing metadata.
  */
 #[Group('beantragt_delivery')]
+#[RunTestsInSeparateProcesses]
 final class TransferResponseLookupTest extends KernelTestBase {
 
   /**

@@ -112,7 +112,7 @@ final class CaseLayoutController extends ControllerBase {
       $default = NULL;
     }
     return $this->json([
-      'layout' => CaseLayout::valid($personal) ? $personal : NULL,
+      'layout' => CaseLayout::valid($personal) ? CaseLayout::normalize($personal) : NULL,
       'writable' => !$shared_demo,
       'workspaceDefault' => $default,
       'workspaceDefaultWritable' => !$shared_demo && $this->access->allows($this->currentUser(), $workspace, TRUE),

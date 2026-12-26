@@ -27,11 +27,18 @@ function beantragt_applicant_install(): void {
 }
 
 /**
- * Implements hook_requirements().
+ * Implements hook_runtime_requirements().
+ */
+function beantragt_applicant_runtime_requirements(): array {
+  return _beantragt_applicant_requirements('runtime');
+}
+
+/**
+ * Checks installation and runtime requirements.
  *
  * Reports an error when the applicant encryption key is unavailable.
  */
-function beantragt_applicant_requirements(string $phase): array {
+function _beantragt_applicant_requirements(string $phase): array {
   $requirements = [];
 
   if (!in_array($phase, ['install', 'runtime'], TRUE)) {

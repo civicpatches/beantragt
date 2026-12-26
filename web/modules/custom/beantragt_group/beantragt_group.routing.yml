@@ -196,6 +196,21 @@ beantragt_group.jurisdiction_settings_patch:
     _format: json
     _auth: ['cookie']
 
+beantragt_group.jurisdiction_font_upload:
+  path: '/api/admin/jurisdictions/{jurisdiction_id}/settings/branding/fonts'
+  defaults:
+    _controller: '\Drupal\beantragt_group\Controller\JurisdictionConfigController::uploadFont'
+    _format: json
+    section: branding
+  requirements:
+    _custom_access: '\Drupal\beantragt_group\Controller\JurisdictionConfigController::accessCheck'
+    _csrf_request_header_token: 'TRUE'
+    jurisdiction_id: '[a-z0-9-]+'
+  methods: [POST]
+  options:
+    _format: json
+    _auth: ['cookie']
+
 beantragt_group.jurisdiction_public_config:
   path: '/api/jurisdictions/{slug}/config'
   defaults:
@@ -220,6 +235,18 @@ beantragt_group.api_v1_jurisdiction_public_config:
   methods: [GET]
   options:
     _format: json
+
+beantragt_group.api_v1_jurisdiction_font:
+  # Drupal's route index requires a placeholder to occupy the full segment.
+  path: '/api/v1/jurisdictions/{slug}/fonts/{filename}'
+  defaults:
+    _controller: '\Drupal\beantragt_group\Controller\JurisdictionConfigController::publicFontV1'
+  requirements:
+    # Serves only WOFF2 assets assigned to a published jurisdiction.
+    _access: 'TRUE'
+    slug: '[^/]+'
+    filename: '[^/]+\.woff2'
+  methods: [GET, HEAD]
 
 beantragt_group.api_v1_jurisdiction_public_boundary:
   path: '/api/v1/jurisdictions/{slug}/boundary'

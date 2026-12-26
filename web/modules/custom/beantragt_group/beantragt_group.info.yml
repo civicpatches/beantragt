@@ -1,7 +1,7 @@
 name: 'Beantragt Group'
 type: module
 description: 'Adds group-based access control for form schemas and applications with jurisdiction/organization hierarchy.'
-core_version_requirement: ^11
+core_version_requirement: '^11.2 || ^12'
 package: Beantragt
 dependencies:
   - drupal:group

@@ -14,6 +14,7 @@ use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use Drupal\user\Entity\Role;
 use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -26,6 +27,7 @@ use Symfony\Component\HttpFoundation\Response;
  * refused. Real groups, real site roles, real text-block nodes.
  */
 #[Group('beantragt_content')]
+#[RunTestsInSeparateProcesses]
 final class StatusNoteBoilerplateReadKernelTest extends GroupKernelTestBase {
 
   /**

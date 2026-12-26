@@ -18,7 +18,7 @@ final class StatusCodeSubscriber implements EventSubscriberInterface {
   /**
    * Request-local pending lookups, never persisted or logged.
    *
-   * @var array<array{reference: string, email: string, langcode: string}>
+   * @var array<array{reference: string, email: string, langcode: string, jurisdiction: string|null}>
    */
   private array $pending = [];
 
@@ -34,8 +34,8 @@ final class StatusCodeSubscriber implements EventSubscriberInterface {
   /**
    * Defers all existence checks, bcrypt and SMTP until kernel termination.
    */
-  public function enqueue(string $reference, string $email, string $langcode): void {
-    $this->pending[] = compact('reference', 'email', 'langcode');
+  public function enqueue(string $reference, string $email, string $langcode, ?string $jurisdiction = NULL): void {
+    $this->pending[] = compact('reference', 'email', 'langcode', 'jurisdiction');
   }
 
   /**
@@ -46,7 +46,7 @@ final class StatusCodeSubscriber implements EventSubscriberInterface {
     $this->pending = [];
     foreach ($pending as $lookup) {
       try {
-        if ($this->statusBuilder->referenceMatchesApplicantEmail($lookup['reference'], $lookup['email'])) {
+        if ($this->statusBuilder->referenceMatchesApplicantEmail($lookup['reference'], $lookup['email'], $lookup['jurisdiction'])) {
           $this->statusOtp->requestCode(
             $lookup['reference'],
             $lookup['email'],

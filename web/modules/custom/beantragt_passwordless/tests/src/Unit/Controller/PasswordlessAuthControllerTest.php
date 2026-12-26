@@ -18,6 +18,8 @@ use Drupal\Core\Session\AccountInterface;
 use Drupal\Core\Session\SessionConfigurationInterface;
 use Drupal\Tests\UnitTestCase;
 use Drupal\user\UserInterface;
+use PHPUnit\Framework\Attributes\CoversMethod;
+use PHPUnit\Framework\Attributes\Group;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -26,10 +28,14 @@ use Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage;
 
 /**
  * Tests passwordless controller behavior.
- *
- * @coversDefaultClass \Drupal\beantragt_passwordless\Controller\PasswordlessAuthController
- * @group beantragt_passwordless
  */
+#[Group('beantragt_passwordless')]
+#[CoversMethod(PasswordlessAuthController::class, 'requestCode')]
+#[CoversMethod(PasswordlessAuthController::class, 'verifyCode')]
+#[CoversMethod(PasswordlessAuthController::class, 'requestCodeV1')]
+#[CoversMethod(PasswordlessAuthController::class, 'verifyCodeV1')]
+#[CoversMethod(PasswordlessAuthController::class, 'statusV1')]
+#[CoversMethod(PasswordlessAuthController::class, 'logoutV1')]
 final class PasswordlessAuthControllerTest extends UnitTestCase {
 
   /**
@@ -65,8 +71,6 @@ final class PasswordlessAuthControllerTest extends UnitTestCase {
 
   /**
    * Direct legacy verify-code calls require the session-bound v1 challenge.
-   *
-   * @covers ::verifyCode
    */
   public function testLegacyVerifyCodeRequiresSessionChallenge(): void {
     $this->installUserStorage();
@@ -90,8 +94,6 @@ final class PasswordlessAuthControllerTest extends UnitTestCase {
 
   /**
    * Direct legacy verify-code calls consume a valid v1 challenge on failure.
-   *
-   * @covers ::verifyCode
    */
   public function testLegacyVerifyCodeClearsSessionChallengeAfterOtpFailure(): void {
     $otp = $this->createMock(OtpService::class);
@@ -121,8 +123,6 @@ final class PasswordlessAuthControllerTest extends UnitTestCase {
 
   /**
    * Database errors cannot put OTPs or email addresses in controller logs.
-   *
-   * @covers ::verifyCode
    */
   public function testVerifyCodeLogsOnlyExceptionClass(): void {
     $otp = $this->createMock(OtpService::class);
@@ -153,8 +153,6 @@ final class PasswordlessAuthControllerTest extends UnitTestCase {
 
   /**
    * Tenant-scoped code requests forward a validated jurisdiction slug.
-   *
-   * @covers ::requestCode
    */
   public function testRequestCodeForwardsJurisdictionSlug(): void {
     $this->installUserStorage();
@@ -183,8 +181,6 @@ final class PasswordlessAuthControllerTest extends UnitTestCase {
 
   /**
    * Public v1 code requests use the standard envelope.
-   *
-   * @covers ::requestCodeV1
    */
   public function testRequestCodeV1ReturnsPublicEnvelope(): void {
     $this->installUserStorage();
@@ -225,8 +221,6 @@ final class PasswordlessAuthControllerTest extends UnitTestCase {
 
   /**
    * Public v1 invalid email responses use stable error codes.
-   *
-   * @covers ::requestCodeV1
    */
   public function testRequestCodeV1InvalidEmailUsesErrorEnvelope(): void {
     $otp = $this->createMock(OtpService::class);
@@ -246,8 +240,6 @@ final class PasswordlessAuthControllerTest extends UnitTestCase {
 
   /**
    * Public v1 code requests reject staff or service-account profiles.
-   *
-   * @covers ::requestCodeV1
    */
   public function testRequestCodeV1RejectsPrivilegedProfiles(): void {
     $this->installUserStorage(rolesByEmail: [
@@ -272,8 +264,6 @@ final class PasswordlessAuthControllerTest extends UnitTestCase {
 
   /**
    * Public v1 verification projects only external user identifiers.
-   *
-   * @covers ::verifyCodeV1
    */
   public function testVerifyCodeV1ReturnsSessionWithoutNumericIds(): void {
     $this->installUserStorage();
@@ -326,9 +316,6 @@ final class PasswordlessAuthControllerTest extends UnitTestCase {
 
   /**
    * Public v1 verification normalizes mixed-case email challenges.
-   *
-   * @covers ::requestCodeV1
-   * @covers ::verifyCodeV1
    */
   public function testVerifyCodeV1AcceptsMixedCaseEmailChallenge(): void {
     $this->installUserStorage();
@@ -385,8 +372,6 @@ final class PasswordlessAuthControllerTest extends UnitTestCase {
 
   /**
    * Public v1 verification backfills UUIDs for legacy auth payloads.
-   *
-   * @covers ::verifyCodeV1
    */
   public function testVerifyCodeV1BackfillsUserUuidFromStorage(): void {
     $this->installUserStorage('123', '0fd39160-68e0-42aa-a5ea-f22c4545f877');
@@ -425,8 +410,6 @@ final class PasswordlessAuthControllerTest extends UnitTestCase {
 
   /**
    * Public v1 verification requires the session-bound challenge.
-   *
-   * @covers ::verifyCodeV1
    */
   public function testVerifyCodeV1RejectsMissingChallengeBeforeOtp(): void {
     $this->installUserStorage();
@@ -450,8 +433,6 @@ final class PasswordlessAuthControllerTest extends UnitTestCase {
 
   /**
    * Public v1 verification rejects privileged profiles before OTP verify.
-   *
-   * @covers ::verifyCodeV1
    */
   public function testVerifyCodeV1RejectsPrivilegedProfilesBeforeOtp(): void {
     $this->installUserStorage(rolesByEmail: [
@@ -479,8 +460,6 @@ final class PasswordlessAuthControllerTest extends UnitTestCase {
 
   /**
    * Public v1 status returns an unauthenticated session envelope.
-   *
-   * @covers ::statusV1
    */
   public function testStatusV1AnonymousUsesSessionEnvelope(): void {
     $this->installUserStorage();
@@ -499,8 +478,6 @@ final class PasswordlessAuthControllerTest extends UnitTestCase {
 
   /**
    * Public v1 status rejects privileged authenticated profiles.
-   *
-   * @covers ::statusV1
    */
   public function testStatusV1RejectsPrivilegedProfiles(): void {
     $this->installUserStorage('123', '0fd39160-68e0-42aa-a5ea-f22c4545f877');
@@ -523,8 +500,6 @@ final class PasswordlessAuthControllerTest extends UnitTestCase {
 
   /**
    * Public v1 logout returns JSON errors for missing CSRF tokens.
-   *
-   * @covers ::logoutV1
    */
   public function testLogoutV1MissingCsrfUsesErrorEnvelope(): void {
     $otp = $this->createMock(OtpService::class);

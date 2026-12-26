@@ -8,11 +8,9 @@ use Drupal\beantragt_application\Entity\ApplicationAttachmentInterface;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_application\Exception\ApplicationDeletionLockedException;
 use Drupal\beantragt_application\Service\ApplicantScopeMutationLock;
+use Drupal\beantragt_private_files\DeferredFileDelete;
 use Drupal\Core\DependencyInjection\ContainerBuilder;
-use Drupal\Core\Entity\EntityStorageInterface;
-use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Field\FieldItemListInterface;
-use Drupal\file\FileInterface;
 use Drupal\Tests\UnitTestCase;
 use PHPUnit\Framework\Attributes\Group;
 
@@ -64,14 +62,10 @@ final class BeantragtApplicationModuleTest extends UnitTestCase {
     $attachment->method('hasField')->with('field_guard_derivative')->willReturn(TRUE);
     $attachment->method('get')->with('field_guard_derivative')->willReturn($derivative_field);
 
-    $derivative = $this->createMock(FileInterface::class);
-    $derivative->expects($this->once())->method('delete');
-    $file_storage = $this->createMock(EntityStorageInterface::class);
-    $file_storage->method('load')->with(654)->willReturn($derivative);
-    $entity_type_manager = $this->createMock(EntityTypeManagerInterface::class);
-    $entity_type_manager->method('getStorage')->with('file')->willReturn($file_storage);
+    $deferred = $this->createMock(DeferredFileDelete::class);
+    $deferred->expects($this->once())->method('schedule')->with([654]);
     $container = new ContainerBuilder();
-    $container->set('entity_type.manager', $entity_type_manager);
+    $container->set('beantragt_private_files.deferred_file_delete', $deferred);
     \Drupal::setContainer($container);
 
     \beantragt_application_application_attachment_delete($attachment);

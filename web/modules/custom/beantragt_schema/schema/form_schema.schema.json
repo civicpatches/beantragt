@@ -382,6 +382,12 @@
         "$ref": "#/definitions/contextSource"
       }
     },
+    "agentInstructions": {
+      "type": "string",
+      "title": "Agent instructions",
+      "maxLength": 2000,
+      "description": "Free-text review instructions for casework agents of this form."
+    },
     "precheckSchema": {
       "$ref": "#/definitions/precheckSchema"
     },
@@ -469,7 +475,7 @@
           "uniqueItems": true,
           "items": {
             "type": "string",
-            "enum": ["editor", "citizen_assistant"]
+            "enum": ["editor", "citizen_assistant", "casework_agent"]
           }
         },
         "requiredCitation": {

@@ -7,11 +7,13 @@ namespace Drupal\Tests\beantragt_schema\Functional;
 use Drupal\group\Entity\GroupInterface;
 use Drupal\Tests\BrowserTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Tests admin import route and local-action access.
  */
 #[Group('beantragt_schema')]
+#[RunTestsInSeparateProcesses]
 final class FormSchemaImportAccessTest extends BrowserTestBase {
 
   /**

@@ -37,6 +37,13 @@ final class DocumentGuardClient implements DocumentGuardClientInterface {
   private const MAX_RENDER_TOTAL_BYTES = 8388608;
   private const MAX_ERROR_BODY_BYTES = 4096;
   private const EMPTY_READ_PAUSE_MICROSECONDS = 5000;
+  private const DIRECT_EXTRACTOR_URL = 'http://rag-extractor:8090';
+  private const EXTRACTOR_PATHS = [
+    'derivatives' => '/v1/redact',
+    'pages' => '/v1/render',
+    'codes' => '/v1/codes',
+    'split' => '/v1/split',
+  ];
   private const RENDER_ERROR_CODES = [
     'document_guard.encrypted_pdf',
     'document_guard.invalid_format',
@@ -137,7 +144,7 @@ final class DocumentGuardClient implements DocumentGuardClientInterface {
   /**
    * Validated operator configuration.
    *
-   * @var array{baseUrl: string, tenant: string, apiKey: string, timeout: float, disableProxy: bool}|null
+   * @var array{baseUrl: string, tenant: string, apiKey: string, timeout: float, directExtractor: bool}|null
    */
   private ?array $configuration = NULL;
 
@@ -167,7 +174,7 @@ final class DocumentGuardClient implements DocumentGuardClientInterface {
       throw new \RuntimeException('document_guard.invalid_entity_profile');
     }
 
-    $response = $this->post('/v1/document-guard/derivatives', [
+    $response = $this->post('derivatives', [
       [
         'name' => 'document',
         'contents' => $document,
@@ -268,7 +275,7 @@ final class DocumentGuardClient implements DocumentGuardClientInterface {
       throw new \RuntimeException('document_guard.source_invalid');
     }
 
-    $response = $this->post('/v1/document-guard/pages', [
+    $response = $this->post('pages', [
       [
         'name' => 'document',
         'contents' => $document,
@@ -287,7 +294,7 @@ final class DocumentGuardClient implements DocumentGuardClientInterface {
 
     $status = $response->getStatusCode();
     if ($status === 413 || $status === 422) {
-      throw new \RuntimeException($this->renderErrorCode($response));
+      throw new \RuntimeException($this->errorCode($response, self::RENDER_ERROR_CODES, 'document_guard.render_failed'));
     }
     if ($status < 200 || $status >= 300) {
       throw new \RuntimeException('document_guard.unavailable');
@@ -325,13 +332,15 @@ final class DocumentGuardClient implements DocumentGuardClientInterface {
       $data = base64_decode($page['data'], TRUE);
       if (!is_string($data)
         || $data === ''
-        || strlen($data) > self::MAX_RENDER_PAGE_BYTES
         || !str_starts_with($data, self::RENDER_SIGNATURES[$media_type])) {
         throw new \RuntimeException('document_guard.invalid_envelope');
       }
+      if (strlen($data) > self::MAX_RENDER_PAGE_BYTES) {
+        throw new \RuntimeException('document_guard.render_output_limit');
+      }
       $total_bytes += strlen($data);
       if ($total_bytes > self::MAX_RENDER_TOTAL_BYTES) {
-        throw new \RuntimeException('document_guard.invalid_envelope');
+        throw new \RuntimeException('document_guard.render_output_limit');
       }
       $pages[] = [
         'page' => $index + 1,
@@ -357,7 +366,7 @@ final class DocumentGuardClient implements DocumentGuardClientInterface {
       throw new \RuntimeException('document_guard.source_invalid');
     }
     $timeout = max($this->configuration()['timeout'], self::MIN_CODES_TIMEOUT_SECONDS);
-    $response = $this->post('/v1/document-guard/codes', [
+    $response = $this->post('codes', [
       [
         'name' => 'document',
         'contents' => $document,
@@ -467,7 +476,7 @@ final class DocumentGuardClient implements DocumentGuardClientInterface {
    */
   private function splitOnce(string $document, array $ranges): array {
     $timeout = max($this->configuration()['timeout'], self::MIN_CODES_TIMEOUT_SECONDS);
-    $response = $this->post('/v1/document-guard/split', [
+    $response = $this->post('split', [
       [
         'name' => 'document',
         'contents' => $document,
@@ -612,40 +621,53 @@ final class DocumentGuardClient implements DocumentGuardClientInterface {
       return $fallback;
     }
     $code = is_array($decoded) && is_array($decoded['error'] ?? NULL) ? ($decoded['error']['code'] ?? NULL) : NULL;
+    if (is_string($code) && $this->configuration()['directExtractor']) {
+      // The extractor uses operation-specific names; only stable, allowlisted
+      // client failures pass through to the caller.
+      $code = match ($code) {
+        'render.output_limit' => 'document_guard.render_output_limit',
+        'render.failed' => 'document_guard.render_failed',
+        'split.output_limit' => 'document_guard.split_output_limit',
+        default => preg_replace('/^(source|render|codes|split)\./', 'document_guard.', $code),
+      };
+    }
     return is_string($code) && in_array($code, $allowed, TRUE) ? $code : $fallback;
   }
 
   /**
-   * Sends one authenticated multipart request to the local guard service.
+   * Sends one multipart request to the configured local guard transport.
    *
-   * @param string $path
-   *   Service path below the base URL.
+   * @param string $operation
+   *   Guard operation name.
    * @param list<array<string, mixed>> $multipart
    *   Guzzle multipart parts.
    * @param float|null $timeout
    *   Request timeout, default the configured one.
    */
-  private function post(string $path, array $multipart, ?float $timeout = NULL): ResponseInterface {
+  private function post(string $operation, array $multipart, ?float $timeout = NULL): ResponseInterface {
     $configuration = $this->configuration();
     if ($timeout !== NULL) {
       $configuration['timeout'] = $timeout;
     }
+    $headers = ['Accept' => 'application/json'];
+    if ($configuration['directExtractor']) {
+      $path = self::EXTRACTOR_PATHS[$operation];
+    }
+    else {
+      $path = '/v1/document-guard/' . $operation;
+      $headers['Authorization'] = 'Bearer ' . $configuration['apiKey'];
+      $headers['X-Beantragt-Tenant'] = $configuration['tenant'];
+    }
     $options = [
       RequestOptions::ALLOW_REDIRECTS => FALSE,
       RequestOptions::HTTP_ERRORS => FALSE,
-      RequestOptions::HEADERS => [
-        'Accept' => 'application/json',
-        'Authorization' => 'Bearer ' . $configuration['apiKey'],
-        'X-Beantragt-Tenant' => $configuration['tenant'],
-      ],
+      RequestOptions::HEADERS => $headers,
       RequestOptions::MULTIPART => $multipart,
       RequestOptions::STREAM => TRUE,
       RequestOptions::TIMEOUT => $configuration['timeout'],
       RequestOptions::CONNECT_TIMEOUT => min(10.0, $configuration['timeout']),
+      RequestOptions::PROXY => '',
     ];
-    if ($configuration['disableProxy']) {
-      $options[RequestOptions::PROXY] = '';
-    }
 
     try {
       return $this->httpClient->request('POST', $configuration['baseUrl'] . $path, $options);
@@ -653,36 +675,6 @@ final class DocumentGuardClient implements DocumentGuardClientInterface {
     catch (GuzzleException $exception) {
       throw new \RuntimeException('document_guard.unavailable', 0, $exception);
     }
-  }
-
-  /**
-   * Maps a 4xx render response to an allowlisted stable code.
-   */
-  private function renderErrorCode(ResponseInterface $response): string {
-    $stream = $response->getBody();
-    $body = '';
-    while (!$stream->eof() && strlen($body) <= self::MAX_ERROR_BODY_BYTES) {
-      $chunk = $stream->read(self::MAX_ERROR_BODY_BYTES + 1 - strlen($body));
-      if ($chunk === '') {
-        break;
-      }
-      $body .= $chunk;
-    }
-    if (strlen($body) > self::MAX_ERROR_BODY_BYTES) {
-      return 'document_guard.render_failed';
-    }
-    try {
-      $decoded = json_decode($body, TRUE, 8, JSON_THROW_ON_ERROR);
-    }
-    catch (\JsonException) {
-      return 'document_guard.render_failed';
-    }
-    $code = is_array($decoded) && is_array($decoded['error'] ?? NULL)
-      ? ($decoded['error']['code'] ?? NULL)
-      : NULL;
-    return is_string($code) && in_array($code, self::RENDER_ERROR_CODES, TRUE)
-      ? $code
-      : 'document_guard.render_failed';
   }
 
   /**
@@ -884,12 +876,26 @@ final class DocumentGuardClient implements DocumentGuardClientInterface {
   /**
    * Loads and validates immutable server-side configuration.
    *
-   * @return array{baseUrl: string, tenant: string, apiKey: string, timeout: float, disableProxy: bool}
+   * @return array{baseUrl: string, tenant: string, apiKey: string, timeout: float, directExtractor: bool}
    *   Client configuration.
    */
   private function configuration(): array {
     if ($this->configuration !== NULL) {
       return $this->configuration;
+    }
+    if (getenv('BEANTRAGT_RAG_ENABLED') === 'false') {
+      // This HTTP endpoint is only exposed on the isolated extractor network.
+      // Never send document bytes to a configurable remote or proxy address.
+      if (getenv('BEANTRAGT_DOCUMENT_GUARD_BASE_URL') !== self::DIRECT_EXTRACTOR_URL) {
+        throw new \RuntimeException('document_guard.invalid_configuration');
+      }
+      return $this->configuration = [
+        'baseUrl' => self::DIRECT_EXTRACTOR_URL,
+        'tenant' => '',
+        'apiKey' => '',
+        'timeout' => self::MIN_GUARD_TIMEOUT_SECONDS,
+        'directExtractor' => TRUE,
+      ];
     }
     $base_url = rtrim(trim((string) (getenv('BEANTRAGT_RAG_SERVICE_BASE_URL') ?: '')), '/');
     if ($base_url === '' && $this->isDevelopmentEnvironment()) {
@@ -932,7 +938,7 @@ final class DocumentGuardClient implements DocumentGuardClientInterface {
       'tenant' => $tenant,
       'apiKey' => $api_key,
       'timeout' => $timeout,
-      'disableProxy' => TRUE,
+      'directExtractor' => FALSE,
     ];
   }
 

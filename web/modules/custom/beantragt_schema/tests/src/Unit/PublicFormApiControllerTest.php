@@ -168,6 +168,7 @@ final class PublicFormApiControllerTest extends UnitTestCase {
     $this->assertSame('special_category', $payload['data']['schema']['sections'][0]['fields'][0]['privacy']['kind']);
     $this->assertArrayNotHasKey('internalBasis', $payload['data']['schema']['sections'][0]['fields'][0]['privacy']);
     $this->assertArrayNotHasKey('crm_key', $payload['data']['schema']['sections'][0]['fields'][0]);
+    $this->assertArrayNotHasKey('agentInstructions', $payload['data']['schema']);
     $this->assertArrayNotHasKey('crm_key', $payload['data']['schema']['sections'][0]['fields'][1]);
     $this->assertArrayNotHasKey('options', $payload['data']['schema']['sections'][0]['fields'][1]);
     $this->assertArrayNotHasKey('options', $payload['data']['schema']['sections'][0]['fields'][1]['i18n']['en']);
@@ -586,6 +587,21 @@ final class PublicFormApiControllerTest extends UnitTestCase {
   }
 
   /**
+   * Only computed fields carry the marker, even without a required flag.
+   */
+  public function testComputedFieldProjection(): void {
+    $project = new \ReflectionMethod($this->controller, 'fieldProjections');
+    $input = ['id' => 'amount', 'type' => 'number', 'label' => 'Amount', 'required' => TRUE];
+    $result = ['id' => 'tier', 'type' => 'text', 'label' => 'Tier'];
+    $computed = ['fn' => 'approvalTier', 'args' => ['amount']];
+    $fields = [$input, $result + ['computed' => $computed]];
+    $this->assertSame([
+      $input,
+      $result + ['computed' => TRUE, 'required' => FALSE],
+    ], $project->invoke($this->controller, $fields, []));
+  }
+
+  /**
    * Both valid and rejected defaults pass through the real field projection.
    */
   public function testPublicFieldDefaults(): void {
@@ -725,6 +741,7 @@ final class PublicFormApiControllerTest extends UnitTestCase {
       'title' => $title,
       'description' => 'Public German copy',
       'version' => 1,
+      'agentInstructions' => 'Internal staff review guidance that must stay private.',
       'i18n' => [
         'en' => [
           'title' => 'Smoke request',

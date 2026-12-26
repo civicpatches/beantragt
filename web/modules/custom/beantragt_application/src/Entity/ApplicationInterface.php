@@ -233,6 +233,41 @@ interface ApplicationInterface extends ContentEntityInterface, EntityChangedInte
   public function getApplicantEmail(): ?string;
 
   /**
+   * The bulk workflow tracks missing proofs separately for this save.
+   */
+  public function deferBulkProofs(): void;
+
+  /**
+   * Binds server-prepared attachment metadata to this insert only.
+   */
+  public function setAttachmentClaims(array $claims): void;
+
+  /**
+   * Returns the claims prepared outside the writable answer map.
+   */
+  public function getAttachmentClaims(): array;
+
+  /**
+   * Whether this update only replaces answers with the anonymization marker.
+   */
+  public function isAnonymization(): bool;
+
+  /**
+   * Whether this write has a separate bulk proof review.
+   */
+  public function bulkProofsDeferred(): bool;
+
+  /**
+   * Marks identity keys supplied by a trusted writer outside the schema.
+   */
+  public function setSupplementalIdentityFields(array $ids): void;
+
+  /**
+   * Returns the supplemental identity field ids for this insert only.
+   */
+  public function getSupplementalIdentityFields(): array;
+
+  /**
    * Sets the one-time public status URL for the submit request.
    *
    * This value is request-local and not persisted. It exists so insert hooks

@@ -14,14 +14,16 @@ use Drupal\Core\Entity\Query\QueryInterface;
 use Drupal\Core\Logger\LoggerChannelFactoryInterface;
 use Drupal\Core\Logger\LoggerChannelInterface;
 use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\CoversMethod;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\MockObject\MockObject;
 
 /**
  * Tests automatic status changes by semantic flag.
- *
- * @coversDefaultClass \Drupal\beantragt_workflow\Service\SemanticStatusChanger
- * @group beantragt_workflow
  */
+#[Group('beantragt_workflow')]
+#[CoversMethod(SemanticStatusChanger::class, 'caseSystemAccepted')]
+#[CoversMethod(SemanticStatusChanger::class, 'decisionIssued')]
 class SemanticStatusChangerTest extends UnitTestCase {
 
   /**
@@ -57,8 +59,6 @@ class SemanticStatusChangerTest extends UnitTestCase {
 
   /**
    * FIT-Connect acceptance moves to the handed-over status inside the graph.
-   *
-   * @covers ::caseSystemAccepted
    */
   public function testCaseSystemAcceptedUsesGraphAndMarksReason(): void {
     $changer = $this->changer(1);
@@ -76,8 +76,6 @@ class SemanticStatusChangerTest extends UnitTestCase {
 
   /**
    * A decision notice closes outside the graph on the dedicated status.
-   *
-   * @covers ::decisionIssued
    */
   public function testDecisionIssuedPrefersDedicatedStatusOutsideGraph(): void {
     $changer = $this->changer(2);
@@ -90,8 +88,6 @@ class SemanticStatusChangerTest extends UnitTestCase {
 
   /**
    * A notice a person released keeps that person as actor, silently.
-   *
-   * @covers ::decisionIssued
    */
   public function testDecisionReleasedByPersonIsNoSystemChange(): void {
     $changer = $this->changer(2);
@@ -105,8 +101,6 @@ class SemanticStatusChangerTest extends UnitTestCase {
 
   /**
    * Without a dedicated status, a neutral closed status is used.
-   *
-   * @covers ::decisionIssued
    */
   public function testDecisionIssuedFallsBackToNeutralClosedStatus(): void {
     unset($this->catalogue[5], $this->catalogue[3]);
@@ -120,8 +114,6 @@ class SemanticStatusChangerTest extends UnitTestCase {
 
   /**
    * A procedure closed by staff stays as staff left it.
-   *
-   * @covers ::decisionIssued
    */
   public function testDecisionIssuedLeavesClosedProcedureAlone(): void {
     $changer = $this->changer(3);
@@ -132,8 +124,6 @@ class SemanticStatusChangerTest extends UnitTestCase {
 
   /**
    * A refused save is logged and never thrown at the triggering fact.
-   *
-   * @covers ::caseSystemAccepted
    */
   public function testRefusedSaveIsLoggedNotThrown(): void {
     $changer = $this->changer(1);
@@ -145,8 +135,6 @@ class SemanticStatusChangerTest extends UnitTestCase {
 
   /**
    * A catalogue without the flag leaves the status unchanged.
-   *
-   * @covers ::caseSystemAccepted
    */
   public function testMissingFlagLeavesStatus(): void {
     unset($this->catalogue[2]);
@@ -159,8 +147,6 @@ class SemanticStatusChangerTest extends UnitTestCase {
 
   /**
    * A governing workflow without the flag is a normal outcome, no warning.
-   *
-   * @covers ::caseSystemAccepted
    */
   public function testFlagOutsideGoverningWorkflowIsNoWarning(): void {
     $changer = $this->changer(1, [1, 3]);
@@ -173,8 +159,6 @@ class SemanticStatusChangerTest extends UnitTestCase {
 
   /**
    * A notice closes inside the governing workflow first, then the catalogue.
-   *
-   * @covers ::decisionIssued
    */
   public function testClosingChangePrefersGoverningWorkflowThenCatalogue(): void {
     // "umgesetzt" (closed) is the workflow's own end: the dedicated decision
@@ -195,8 +179,6 @@ class SemanticStatusChangerTest extends UnitTestCase {
    *
    * Neither the governing workflow nor the catalogue holds a closing
    * status: the case stays open, which is no normal outcome.
-   *
-   * @covers ::decisionIssued
    */
   public function testClosingChangeWithoutAnyClosingStatusWarns(): void {
     $this->catalogue = [

@@ -2,7 +2,7 @@ name: Beantragt Docgen
 type: module
 description: 'Decision notices from Word templates: template catalog, placeholders, drafts, mandatory PDF/A preview and release through the docgen service.'
 package: beantragt.ai
-core_version_requirement: ^11
+core_version_requirement: '^11.2 || ^12'
 dependencies:
   - drupal:file
   - group:group

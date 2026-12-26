@@ -14,11 +14,13 @@ use Drupal\group\Entity\GroupInterface;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Tests tenant-scoped entity query behavior against real entities.
  */
 #[Group('beantragt_application')]
+#[RunTestsInSeparateProcesses]
 final class TenantScopedEntityQueryTest extends GroupKernelTestBase {
 
   /**

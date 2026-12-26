@@ -32,6 +32,7 @@ use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Event\ExceptionEvent;
@@ -47,6 +48,7 @@ use Symfony\Component\HttpKernel\HttpKernelInterface;
  * through the lifecycle (published, back to draft, edit, publish).
  */
 #[Group('beantragt_application')]
+#[RunTestsInSeparateProcesses]
 final class WorkflowRevisionKernelTest extends GroupKernelTestBase {
 
   private const KEY_ENV = 'BEANTRAGT_APPLICATION_DATA_ENCRYPTION_KEY';

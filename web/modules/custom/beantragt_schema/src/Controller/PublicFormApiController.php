@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Drupal\beantragt_schema\Controller;
 
+use Drupal\beantragt_schema\Service\FrontendLinks;
 use Drupal\beantragt_schema\Entity\FormSchemaInterface;
 use Drupal\beantragt_schema\Service\PublicFieldContract;
 use Drupal\beantragt_schema\Service\PublicFieldDefault;
@@ -164,6 +165,7 @@ final class PublicFormApiController extends ControllerBase {
     protected readonly LoggerInterface $logger,
     protected readonly FloodInterface $flood,
     private readonly KillSwitch $pageCacheKillSwitch,
+    private readonly FrontendLinks $frontendLinks = new FrontendLinks(),
   ) {
     $this->entityTypeManager = $entity_type_manager;
   }
@@ -177,6 +179,7 @@ final class PublicFormApiController extends ControllerBase {
       $container->get('logger.channel.beantragt_schema'),
       $container->get('flood'),
       $container->get('page_cache_kill_switch'),
+      $container->get('beantragt_schema.frontend_links'),
     );
   }
 
@@ -579,13 +582,7 @@ final class PublicFormApiController extends ControllerBase {
   private function publicFormPath(string $form_uuid, array $scope): string {
     $jurisdiction_slug = $scope['jurisdiction']['slug'] ?? NULL;
     $organisation_slug = $scope['organisation']['slug'] ?? NULL;
-    if (is_string($jurisdiction_slug) && $jurisdiction_slug !== '') {
-      if (is_string($organisation_slug) && $organisation_slug !== '') {
-        return sprintf('/%s/%s/form/%s', $jurisdiction_slug, $organisation_slug, $form_uuid);
-      }
-      return sprintf('/%s/form/%s', $jurisdiction_slug, $form_uuid);
-    }
-    return sprintf('/form/%s', $form_uuid);
+    return $this->frontendLinks->formPath($form_uuid, $jurisdiction_slug, $organisation_slug);
   }
 
   /**
@@ -811,6 +808,12 @@ final class PublicFormApiController extends ControllerBase {
       $default = PublicFieldDefault::project($default_field, $field['defaultValue'] ?? NULL);
       if ($default !== NULL) {
         $projection['defaultValue'] = $default;
+      }
+      // Submission replaces these answers before validation. Only expose
+      // the marker, never the stored function or its arguments.
+      if (isset($field['computed'])) {
+        $projection['computed'] = TRUE;
+        $projection['required'] = FALSE;
       }
       $conditional = $this->conditionalProjection($field['conditionalOn'] ?? NULL, $public_field_ids);
       if ($conditional !== NULL) {

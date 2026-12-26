@@ -58,6 +58,8 @@ Thumbs.db
 /.scratch/
 .ddev/db_snapshots
 .ddev/.webimageBuild
+.ddev/php/README.txt
+.ddev/php/php-example.ini.example
 /.editorconfig
 /.gitattributes
 /frontend/

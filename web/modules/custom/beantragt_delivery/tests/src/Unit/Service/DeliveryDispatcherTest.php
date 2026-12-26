@@ -265,7 +265,6 @@ final class DeliveryDispatcherTest extends UnitTestCase {
     $this->setPrivateProperty($dispatcher, 'entityTypeManager', $manager);
 
     $method = new \ReflectionMethod(DeliveryDispatcher::class, 'loadApplication');
-    $method->setAccessible(TRUE);
 
     $this->assertSame($application, $method->invoke($dispatcher, 165));
   }
@@ -414,7 +413,6 @@ final class DeliveryDispatcherTest extends UnitTestCase {
     ?string $adapter = NULL,
   ): string {
     $reflection = new \ReflectionMethod(DeliveryDispatcher::class, 'resolveAdapter');
-    $reflection->setAccessible(TRUE);
     return $reflection->invoke($dispatcher, $application, $adapter);
   }
 
@@ -423,7 +421,6 @@ final class DeliveryDispatcherTest extends UnitTestCase {
    */
   private function setPrivateProperty(object $object, string $property, mixed $value): void {
     $reflection = new \ReflectionProperty($object, $property);
-    $reflection->setAccessible(TRUE);
     $reflection->setValue($object, $value);
   }
 

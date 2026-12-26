@@ -24,15 +24,22 @@ use Drupal\Core\Logger\LoggerChannelFactoryInterface;
 use Drupal\Core\Logger\LoggerChannelInterface;
 use Drupal\Core\Session\AccountProxyInterface;
 use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\CoversMethod;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
 use Symfony\Contracts\EventDispatcher\EventDispatcherInterface;
 
 /**
  * Tests the group-aware WorkflowManager.
- *
- * @coversDefaultClass \Drupal\beantragt_workflow\Service\WorkflowManager
- * @group beantragt_workflow
  */
+#[Group('beantragt_workflow')]
+#[CoversMethod(WorkflowManager::class, 'getAllowedTransitions')]
+#[CoversMethod(WorkflowManager::class, 'isTransitionAllowed')]
+#[CoversMethod(WorkflowManager::class, 'resolveDefaultStatusForGroup')]
+#[CoversMethod(WorkflowManager::class, 'getEscalationDays')]
+#[CoversMethod(WorkflowManager::class, 'shouldEscalate')]
+#[CoversMethod(WorkflowManager::class, 'validateTransition')]
+#[CoversMethod(WorkflowManager::class, 'dispatchTransition')]
 class WorkflowManagerTest extends UnitTestCase {
 
   /**
@@ -139,7 +146,7 @@ class WorkflowManagerTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getAllowedTransitions
+   * The status entity defines the allowed transitions.
    */
   public function testGetAllowedTransitionsReadsFromStatusEntity(): void {
     $new = $this->makeStatus(1, 5, 'new', [2], ['in_review']);
@@ -147,14 +154,14 @@ class WorkflowManagerTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getAllowedTransitions
+   * A missing status has no allowed transitions.
    */
   public function testGetAllowedTransitionsNullStatusIsEmpty(): void {
     $this->assertSame([], $this->manager->getAllowedTransitions(NULL));
   }
 
   /**
-   * @covers ::isTransitionAllowed
+   * A listed target is reachable from the current status.
    */
   public function testTransitionAllowedWhenTargetIsInAllowedNext(): void {
     $new = $this->makeStatus(1, 5, 'new', [2], ['in_review']);
@@ -163,7 +170,7 @@ class WorkflowManagerTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::isTransitionAllowed
+   * The manager rejects targets outside the allowed list.
    */
   public function testTransitionDeniedWhenTargetNotInAllowedNext(): void {
     // "new" only allows "in_review", not the "approved" target (id 3).
@@ -173,7 +180,7 @@ class WorkflowManagerTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::isTransitionAllowed
+   * A terminal status has no outgoing transitions.
    */
   public function testTerminalStatusHasNoOutgoingTransitions(): void {
     $approved = $this->makeStatus(3, 5, 'approved', [4], ['returned'], TRUE);
@@ -183,7 +190,7 @@ class WorkflowManagerTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::isTransitionAllowed
+   * Keeping the current status is allowed and changes nothing.
    */
   public function testSameStatusTransitionIsAllowedNoOp(): void {
     $new = $this->makeStatus(1, 5, 'new', [2], ['in_review']);
@@ -192,7 +199,7 @@ class WorkflowManagerTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::isTransitionAllowed
+   * Transitions cannot cross group boundaries.
    */
   public function testCrossGroupTransitionAlwaysDenied(): void {
     // Even if the from-status lists id 2 as allowed, a target in another
@@ -203,7 +210,7 @@ class WorkflowManagerTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::isTransitionAllowed
+   * Both status objects must be present for a transition.
    */
   public function testNullStatusOperandsDeny(): void {
     $new = $this->makeStatus(1, 5, 'new', [2], ['in_review']);
@@ -212,7 +219,7 @@ class WorkflowManagerTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::resolveDefaultStatusForGroup
+   * The manager resolves the default status for a group.
    */
   public function testResolveDefaultStatusForGroup(): void {
     $default = $this->makeStatus(1, 5, 'new', [2], ['in_review']);
@@ -237,14 +244,14 @@ class WorkflowManagerTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::resolveDefaultStatusForGroup
+   * An invalid group has no default status.
    */
   public function testResolveDefaultStatusForGroupReturnsNullForInvalidGroup(): void {
     $this->assertNull($this->manager->resolveDefaultStatusForGroup(0));
   }
 
   /**
-   * @covers ::getEscalationDays
+   * The escalation interval comes from global configuration.
    */
   public function testGetEscalationDaysReadsGlobalConfig(): void {
     $config = $this->createMock(Config::class);
@@ -257,7 +264,7 @@ class WorkflowManagerTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::shouldEscalate
+   * A stale application in a nonterminal status requires escalation.
    */
   public function testShouldEscalateTrueForStaleNonTerminalStatus(): void {
     $this->mockEscalationDays(14);
@@ -271,7 +278,7 @@ class WorkflowManagerTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::shouldEscalate
+   * Applications in a terminal status never escalate.
    */
   public function testShouldNotEscalateTerminalStatus(): void {
     $this->mockEscalationDays(14);
@@ -285,7 +292,7 @@ class WorkflowManagerTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::shouldEscalate
+   * Disabling escalation takes precedence over elapsed time.
    */
   public function testShouldNotEscalateWhenEscalationDisabled(): void {
     $this->mockEscalationDays(0);
@@ -296,7 +303,7 @@ class WorkflowManagerTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::shouldEscalate
+   * Applications within the configured interval stay unflagged.
    */
   public function testShouldNotEscalateWithinWindow(): void {
     $this->mockEscalationDays(14);
@@ -310,7 +317,7 @@ class WorkflowManagerTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::validateTransition
+   * Transition validation ignores system workflow attributes.
    */
   public function testValidateTransitionIgnoresSystemWorkflowAttributes(): void {
     $old = $this->makeStatus(1, 5, 'eingegangen', [2], ['in_bearbeitung']);
@@ -364,8 +371,6 @@ class WorkflowManagerTest extends UnitTestCase {
 
   /**
    * Automatic changes are logged as the system, not as the triggering user.
-   *
-   * @covers ::validateTransition
    */
   public function testValidateTransitionLogsSystemChangeWithoutUser(): void {
     $old = $this->makeStatus(1, 5, 'eingegangen', [2], ['fachverfahren_uebergeben']);
@@ -415,8 +420,6 @@ class WorkflowManagerTest extends UnitTestCase {
 
   /**
    * A change caused by a staff comment keeps the staff member as actor.
-   *
-   * @covers ::validateTransition
    */
   public function testValidateTransitionKeepsActorForCommentDrivenChange(): void {
     $old = $this->makeStatus(1, 5, 'eingegangen', [3], ['nachforderung_offen']);
@@ -453,8 +456,6 @@ class WorkflowManagerTest extends UnitTestCase {
    *
    * A received notice belongs to the system; a notice released in
    * beantragt.ai keeps the releasing person as revision author.
-   *
-   * @covers ::validateTransition
    */
   #[DataProvider('decisionReasonProvider')]
   public function testValidateTransitionRecordsDecisionEvent(string $reason, string $event, int $revision_uid): void {
@@ -509,7 +510,7 @@ class WorkflowManagerTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::dispatchTransition
+   * The transition event carries the status labels.
    */
   public function testDispatchTransitionFiresEventWithLabels(): void {
     $old = $this->makeStatus(1, 5, 'eingegangen');
@@ -540,7 +541,7 @@ class WorkflowManagerTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::dispatchTransition
+   * An unchanged status produces no transition event.
    */
   public function testDispatchTransitionSkipsUnchangedStatus(): void {
     $status = $this->makeStatus(1, 5, 'eingegangen');
@@ -554,7 +555,7 @@ class WorkflowManagerTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::dispatchTransition
+   * A missing original prevents transition dispatch.
    */
   public function testDispatchTransitionSkipsWithoutOriginal(): void {
     $status = $this->makeStatus(1, 5, 'eingegangen');

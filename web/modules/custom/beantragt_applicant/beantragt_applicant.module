@@ -20,22 +20,9 @@ use Drupal\beantragt_roles_api\BeantragtRoles;
 use Drupal\field_encrypt\ProcessEntities;
 
 /**
- * Implements hook_module_implements_alter().
- */
-function beantragt_applicant_module_implements_alter(array &$implementations, string $hook): void {
-  if ($hook !== 'entity_presave' || !isset($implementations['beantragt_applicant'])) {
-    return;
-  }
-
-  // Verify Field Encrypt's actual result after all encryption hooks ran.
-  $implementation = $implementations['beantragt_applicant'];
-  unset($implementations['beantragt_applicant']);
-  $implementations['beantragt_applicant'] = $implementation;
-}
-
-/**
  * Implements hook_entity_presave().
  */
+#[\Drupal\Core\Hook\Attribute\LegacyHook]
 function beantragt_applicant_entity_presave(EntityInterface $entity): void {
   if (!$entity instanceof ApplicantInterface) {
     return;

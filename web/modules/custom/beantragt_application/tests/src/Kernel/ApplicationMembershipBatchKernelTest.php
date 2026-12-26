@@ -17,11 +17,13 @@ use Drupal\Core\Language\Language;
 use Drupal\user\Entity\Role;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Real membership queries stay bounded while original owner checks still run.
  */
 #[Group('beantragt_application')]
+#[RunTestsInSeparateProcesses]
 final class ApplicationMembershipBatchKernelTest extends GroupKernelTestBase {
 
   /**
@@ -29,10 +31,10 @@ final class ApplicationMembershipBatchKernelTest extends GroupKernelTestBase {
    */
   protected static $modules = [
     'basic_auth', 'datetime', 'file', 'jsonapi', 'json_form_widget',
-    'serialization', 'language', 'beantragt_schema', 'beantragt_workflow',
-    'beantragt_workflow_status', 'beantragt_application', 'beantragt_group',
-    'beantragt_roles_api', 'beantragt_comment', 'beantragt_notification',
-    'beantragt_delivery', 'beantragt_docgen',
+    'serialization', 'language', 'beantragt_schema', 'beantragt_private_files',
+    'beantragt_workflow', 'beantragt_workflow_status', 'beantragt_application',
+    'beantragt_group', 'beantragt_roles_api', 'beantragt_comment',
+    'beantragt_notification', 'beantragt_delivery', 'beantragt_docgen',
   ];
 
   /**

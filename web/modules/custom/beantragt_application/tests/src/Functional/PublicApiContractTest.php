@@ -13,12 +13,14 @@ use Drupal\Tests\BrowserTestBase;
 use Drupal\Tests\group\Traits\GroupTestTrait;
 use Drupal\user\Entity\Role;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Exercises public v1 HTTP contracts on an isolated canonical starter fixture.
  */
 #[Group('beantragt_application')]
 #[Group('api_contract')]
+#[RunTestsInSeparateProcesses]
 final class PublicApiContractTest extends BrowserTestBase {
 
   use GroupTestTrait;

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Drupal\Tests\beantragt_application\Kernel;
 
+use Drupal\Core\Extension\Requirement\RequirementSeverity;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException;
@@ -30,12 +31,14 @@ use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use Drupal\user\Entity\Role;
 use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Psr\Log\LoggerInterface;
 
 /**
  * Tests application data protection against real entity storage.
  */
 #[Group('beantragt_application')]
+#[RunTestsInSeparateProcesses]
 final class ApplicationDataProtectionKernelTest extends GroupKernelTestBase {
 
   private const KEY_ENV = 'BEANTRAGT_APPLICATION_DATA_ENCRYPTION_KEY';
@@ -258,8 +261,8 @@ final class ApplicationDataProtectionKernelTest extends GroupKernelTestBase {
     $state = $this->container->get('state');
     $this->assertSame([(int) $unresolved->id()], $state->get(ApplicationDataProtectionService::BACKFILL_PENDING_STATE_KEY));
     $this->assertSame(1 + $revision_count + $count_storage_rows($later), $updated);
-    $requirements = beantragt_application_requirements('runtime');
-    $this->assertSame(REQUIREMENT_WARNING, $requirements['beantragt_application_data_backfill']['severity']);
+    $requirements = beantragt_application_runtime_requirements();
+    $this->assertSame(RequirementSeverity::Warning, $requirements['beantragt_application_data_backfill']['severity']);
     $this->assertSame($plaintext, $database->select('application', 'a')->fields('a', ['field_data'])
       ->condition('id', $unresolved->id())->execute()->fetchField());
     $this->assertSame(['updated' => 0, 'pending' => 1], beantragt_application_retry_data_protection());
@@ -268,7 +271,7 @@ final class ApplicationDataProtectionKernelTest extends GroupKernelTestBase {
         ->condition('id', $unresolved->id())->execute();
     }
     $this->assertSame(['updated' => $count_storage_rows($unresolved), 'pending' => 0], beantragt_application_retry_data_protection());
-    $this->assertSame([], beantragt_application_requirements('runtime'));
+    $this->assertSame([], beantragt_application_runtime_requirements());
     foreach (['application', 'application_revision'] as $table) {
       foreach ([$unresolved, $later] as $candidate) {
         $rows = $database->select($table, 'a')->fields('a', ['field_data'])
@@ -361,7 +364,7 @@ final class ApplicationDataProtectionKernelTest extends GroupKernelTestBase {
     $schema = $this->createSensitiveFormSchema($office, $jurisdiction);
     $sensitive_schema = json_decode($schema->getSchema(), TRUE, 512, JSON_THROW_ON_ERROR);
     $schema->setSchema('{"sections":[]}')->save();
-    $application = $this->createApplication($schema, $office, $jurisdiction, $status);
+    $application = $this->createApplication($schema, $office, $jurisdiction, $status, []);
     // Model older stored data with a ciphertext envelope outside the schema.
     $data = $this->dataProtection->protectData(
       ['diagnosis' => 'synthetic encrypted value', 'public_note' => 'visible'],
@@ -411,7 +414,9 @@ final class ApplicationDataProtectionKernelTest extends GroupKernelTestBase {
     $status = $this->createDefaultWorkflowStatus($office);
     $schema = $this->createSensitiveFormSchema($office, $jurisdiction);
     $sensitive_schema = json_decode($schema->getSchema(), TRUE, 512, JSON_THROW_ON_ERROR);
-    $schema->setSchema('{"sections":[]}')->save();
+    $plain_schema = $sensitive_schema;
+    $plain_schema['sections'][0]['fields'][1]['sensitive'] = FALSE;
+    $schema->setSchema(json_encode($plain_schema, JSON_THROW_ON_ERROR))->save();
     $application = $this->createApplication($schema, $office, $jurisdiction, $status);
     $before_id = $application->getRevisionId();
     $corrected_data = '{"diagnosis":"corrected answer","public_note":"visible-note"}';
@@ -1410,11 +1415,11 @@ final class ApplicationDataProtectionKernelTest extends GroupKernelTestBase {
   ): ApplicationInterface {
     $application = $this->entityTypeManager()->getStorage('application')->create([
       'field_schema' => ['target_id' => $schema->id()],
-      'field_data' => json_encode($data ?? [
+      'field_data' => json_encode((object) ($data ?? [
         'applicant_email' => 'max@example.test',
         'diagnosis' => 'IfSG-Meldung',
         'public_note' => 'visible-note',
-      ], JSON_THROW_ON_ERROR),
+      ]), JSON_THROW_ON_ERROR),
       'field_applicant_email' => 'max@example.test',
       'field_workflow_status' => ['target_id' => $workflowStatus->id()],
       'field_jurisdiction' => ['target_id' => $jurisdiction->id()],

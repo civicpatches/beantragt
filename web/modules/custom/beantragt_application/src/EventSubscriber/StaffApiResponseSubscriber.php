@@ -8,8 +8,11 @@ use Drupal\beantragt_application\Exception\StaffApiException;
 use Drupal\beantragt_application\StaffApiResponse;
 use Drupal\Core\Routing\RouteObjectInterface;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
+use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Event\ExceptionEvent;
 use Symfony\Component\HttpKernel\Event\ResponseEvent;
+use Symfony\Component\HttpKernel\Exception\MethodNotAllowedHttpException;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\HttpKernel\KernelEvents;
 use Symfony\Component\Routing\Route;
 
@@ -35,6 +38,24 @@ final class StaffApiResponseSubscriber implements EventSubscriberInterface {
     $error = $event->getThrowable();
     if ($error instanceof StaffApiException) {
       $event->setResponse(StaffApiResponse::error($error->errorCode, $error->getMessage(), $error->getStatusCode(), $error->details));
+      return;
+    }
+    // An address or method without a route, for example of a module that is
+    // not installed. Drupal's HTML error page would check the parent address
+    // for its breadcrumb without a session, which turns the answer into a 401
+    // and signs the person out in the UI.
+    $request = $event->getRequest();
+    if ($request->attributes->has(RouteObjectInterface::ROUTE_OBJECT)
+      || !str_starts_with($request->getPathInfo(), '/api/v1/staff/')) {
+      return;
+    }
+    if ($error instanceof NotFoundHttpException) {
+      $event->setResponse(StaffApiResponse::error('resource.not_found', 'Resource not found.', Response::HTTP_NOT_FOUND));
+    }
+    elseif ($error instanceof MethodNotAllowedHttpException) {
+      $response = StaffApiResponse::error('request.method_not_allowed', 'Method not allowed.', Response::HTTP_METHOD_NOT_ALLOWED);
+      $response->headers->add($error->getHeaders());
+      $event->setResponse($response);
     }
   }
 

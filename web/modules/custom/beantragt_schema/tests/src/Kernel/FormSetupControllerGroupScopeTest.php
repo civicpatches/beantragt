@@ -13,6 +13,7 @@ use Drupal\user\Entity\Role;
 use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 
@@ -25,6 +26,7 @@ use Symfony\Component\HttpFoundation\Request;
 #[CoversClass(FormSetupController::class)]
 #[Group('beantragt_schema')]
 #[Group('beantragt_group')]
+#[RunTestsInSeparateProcesses]
 final class FormSetupControllerGroupScopeTest extends GroupKernelTestBase {
 
   /**

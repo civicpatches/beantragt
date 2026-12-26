@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Drupal\Tests\beantragt_application\Unit\Service;
 
 use Drupal\beantragt_application\Service\RetentionCleanupService;
+use Drupal\beantragt_private_files\DeferredFileDelete;
 use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Core\Config\ConfigFactoryInterface;
 use Drupal\Core\Config\ImmutableConfig;
@@ -18,13 +19,14 @@ use Drupal\Core\Field\FieldItemListInterface;
 use Drupal\Core\Lock\LockBackendInterface;
 use Drupal\Tests\UnitTestCase;
 use Drupal\group\Entity\GroupInterface;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
 use Psr\Log\LoggerInterface;
 
 /**
  * Tests retention policy normalization.
- *
- * @group beantragt_application
  */
+#[Group('beantragt_application')]
 final class RetentionCleanupServiceTest extends UnitTestCase {
 
   /**
@@ -88,11 +90,6 @@ final class RetentionCleanupServiceTest extends UnitTestCase {
     ]);
     $comment_a = $this->fieldableEntity('field_attachments', [401]);
     $comment_b = $this->fieldableEntity('field_attachments', [401, 402]);
-    $file_301 = $this->createMock(EntityInterface::class);
-    $file_302 = $this->createMock(EntityInterface::class);
-    $file_401 = $this->createMock(EntityInterface::class);
-    $file_402 = $this->createMock(EntityInterface::class);
-
     $attachment_storage = $this->storage([10], [10 => $attachment]);
     $attachment_storage->expects($this->once())
       ->method('delete')
@@ -109,18 +106,11 @@ final class RetentionCleanupServiceTest extends UnitTestCase {
         21 => $comment_b,
       ]);
 
-    $deleted_file_batches = [];
-    $file_storage = $this->createMock(EntityStorageInterface::class);
-    $file_storage->expects($this->exactly(2))
-      ->method('loadMultiple')
-      ->willReturnMap([
-        [[301, 302], [301 => $file_301, 302 => $file_302]],
-        [[401, 402], [401 => $file_401, 402 => $file_402]],
-      ]);
-    $file_storage->expects($this->exactly(2))
-      ->method('delete')
-      ->willReturnCallback(static function (array $files) use (&$deleted_file_batches): void {
-        $deleted_file_batches[] = array_keys($files);
+    $scheduled = [];
+    $deferred = $this->createMock(DeferredFileDelete::class);
+    $deferred->expects($this->exactly(2))->method('schedule')
+      ->willReturnCallback(static function (array $ids) use (&$scheduled): void {
+        $scheduled[] = $ids;
       });
 
     $entity_type_manager = $this->createMock(EntityTypeManagerInterface::class);
@@ -133,17 +123,16 @@ final class RetentionCleanupServiceTest extends UnitTestCase {
       ->willReturnMap([
         ['application_attachment', $attachment_storage],
         ['application_comment', $comment_storage],
-        ['file', $file_storage],
       ]);
 
-    $service = $this->service(entityTypeManager: $entity_type_manager);
+    $service = $this->service(entityTypeManager: $entity_type_manager, deferredDelete: $deferred);
     $report = $service->deleteApplicationDependents([77], FALSE);
 
     $this->assertSame(['matched' => 1, 'deleted' => 1], $report['applicationAttachments']);
-    $this->assertSame(['matched' => 3, 'deleted' => 3], $report['applicationAttachmentFiles']);
+    $this->assertSame(['matched' => 3, 'scheduled' => 3], $report['applicationAttachmentFiles']);
     $this->assertSame(['matched' => 2, 'deleted' => 2], $report['comments']);
-    $this->assertSame(['matched' => 2, 'deleted' => 2], $report['commentAttachmentFiles']);
-    $this->assertSame([[301, 302], [401, 402]], $deleted_file_batches);
+    $this->assertSame(['matched' => 2, 'scheduled' => 2], $report['commentAttachmentFiles']);
+    $this->assertSame([[301, 302], [401, 402]], $scheduled);
   }
 
   /**
@@ -222,10 +211,8 @@ final class RetentionCleanupServiceTest extends UnitTestCase {
     $attachment_storage->method('load')->with(77)->willReturn($attachment);
     $attachment_storage->expects($this->once())->method('delete')->with([$attachment]);
 
-    $file = $this->createMock(EntityInterface::class);
-    $file_storage = $this->createMock(EntityStorageInterface::class);
-    $file_storage->method('loadMultiple')->with([301])->willReturn([301 => $file]);
-    $file_storage->expects($this->once())->method('delete')->with([301 => $file]);
+    $deferred = $this->createMock(DeferredFileDelete::class);
+    $deferred->expects($this->once())->method('schedule')->with([301]);
 
     $manager = $this->createMock(EntityTypeManagerInterface::class);
     $manager->method('hasDefinition')
@@ -233,7 +220,6 @@ final class RetentionCleanupServiceTest extends UnitTestCase {
     $manager->method('getStorage')
       ->willReturnCallback(static fn(string $type): EntityStorageInterface => match ($type) {
         'application_attachment' => $attachment_storage,
-        'file' => $file_storage,
         default => throw new \InvalidArgumentException($type),
       });
 
@@ -259,6 +245,7 @@ final class RetentionCleanupServiceTest extends UnitTestCase {
       entityTypeManager: $manager,
       configFactory: $config_factory,
       lock: $lock,
+      deferredDelete: $deferred,
     );
     $report = $service->run(FALSE);
 
@@ -275,7 +262,7 @@ final class RetentionCleanupServiceTest extends UnitTestCase {
       'beantragt_application.retention_cleanup',
     ], $released);
     $this->assertSame(['matched' => 1, 'deleted' => 1], $report['unclaimedAttachmentUploads']['unclaimedAttachmentUploads']);
-    $this->assertSame(['matched' => 1, 'deleted' => 1], $report['unclaimedAttachmentUploads']['unclaimedAttachmentFiles']);
+    $this->assertSame(['matched' => 1, 'deleted' => 0, 'scheduled' => 1], $report['unclaimedAttachmentUploads']['unclaimedAttachmentFiles']);
   }
 
   /**
@@ -329,7 +316,7 @@ final class RetentionCleanupServiceTest extends UnitTestCase {
     $this->assertSame(['matched' => 1, 'deleted' => 0], $report['counts']['unconfirmedApplications']);
     $this->assertSame(['matched' => 1, 'deleted' => 0], $report['unconfirmedApplications']['unconfirmedApplications']);
     $this->assertSame(['matched' => 1, 'deleted' => 0], $report['unconfirmedApplications']['applicationAttachments']);
-    $this->assertSame(['matched' => 2, 'deleted' => 0], $report['unconfirmedApplications']['applicationAttachmentFiles']);
+    $this->assertSame(['matched' => 2, 'scheduled' => 0], $report['unconfirmedApplications']['applicationAttachmentFiles']);
     $this->assertContains(['field_email_confirmed', FALSE, NULL], $unconfirmed_conditions);
     $this->assertContains(['created', 1781678735 - (168 * 3600), '<'], $unconfirmed_conditions);
   }
@@ -541,9 +528,8 @@ final class RetentionCleanupServiceTest extends UnitTestCase {
 
   /**
    * Retention day values are bounded and integer-only.
-   *
-   * @dataProvider invalidRetentionDaysProvider
    */
+  #[DataProvider('invalidRetentionDaysProvider')]
   public function testInvalidRetentionDaysAreRejected(mixed $value): void {
     $this->assertNull(RetentionCleanupService::normalizeRetentionDays($value));
   }
@@ -580,6 +566,7 @@ final class RetentionCleanupServiceTest extends UnitTestCase {
     ?TimeInterface $time = NULL,
     ?LoggerInterface $logger = NULL,
     ?LockBackendInterface $lock = NULL,
+    ?DeferredFileDelete $deferredDelete = NULL,
   ): RetentionCleanupService {
     $time ??= $this->createMock(TimeInterface::class);
     $time->method('getRequestTime')->willReturn(1781678735);
@@ -593,6 +580,7 @@ final class RetentionCleanupServiceTest extends UnitTestCase {
       $time,
       $logger ?? $this->createMock(LoggerInterface::class),
       $lock ?? $this->createMock(LockBackendInterface::class),
+      deferredDelete: $deferredDelete,
     );
   }
 

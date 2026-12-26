@@ -24,7 +24,6 @@ class FormSchemaJsonComparisonTest extends UnitTestCase {
    */
   protected function jsonEquals(?string $left, ?string $right): bool {
     $reflection = new \ReflectionMethod(FormSchema::class, 'jsonEquals');
-    $reflection->setAccessible(TRUE);
     return $reflection->invoke(NULL, $left, $right);
   }
 
@@ -33,7 +32,6 @@ class FormSchemaJsonComparisonTest extends UnitTestCase {
    */
   protected function validateValidationPattern(string $pattern): void {
     $reflection = new \ReflectionMethod(FormSchema::class, 'validateValidationPattern');
-    $reflection->setAccessible(TRUE);
     $reflection->invoke(NULL, $pattern);
   }
 
@@ -42,7 +40,6 @@ class FormSchemaJsonComparisonTest extends UnitTestCase {
    */
   protected function validateFormSchemaDefinition(string $schema): void {
     $reflection = new \ReflectionMethod(FormSchema::class, 'validateFormSchemaDefinition');
-    $reflection->setAccessible(TRUE);
     $reflection->invoke(NULL, $schema);
   }
 
@@ -51,7 +48,6 @@ class FormSchemaJsonComparisonTest extends UnitTestCase {
    */
   protected function validatePublishableFormSchemaDefinition(string $schema): void {
     $reflection = new \ReflectionMethod(FormSchema::class, 'validatePublishableFormSchemaDefinition');
-    $reflection->setAccessible(TRUE);
     $reflection->invoke(NULL, $schema);
   }
 
@@ -60,7 +56,6 @@ class FormSchemaJsonComparisonTest extends UnitTestCase {
    */
   protected function normalizeSchemaPrivacyKinds(string $schema): string {
     $reflection = new \ReflectionMethod(FormSchema::class, 'normalizeSchemaPrivacyKinds');
-    $reflection->setAccessible(TRUE);
     return $reflection->invoke(NULL, $schema);
   }
 
@@ -69,7 +64,6 @@ class FormSchemaJsonComparisonTest extends UnitTestCase {
    */
   protected function validateDeliveryPolicyPermission(string $schema, ?string $original = NULL): void {
     $reflection = new \ReflectionMethod(FormSchema::class, 'validateDeliveryPolicyPermission');
-    $reflection->setAccessible(TRUE);
     $reflection->invoke(NULL, $schema, $original);
   }
 
@@ -78,7 +72,6 @@ class FormSchemaJsonComparisonTest extends UnitTestCase {
    */
   protected function deliveryPolicyFromSchemaValue(?string $schema): ?array {
     $reflection = new \ReflectionMethod(FormSchema::class, 'deliveryPolicyFromSchemaValue');
-    $reflection->setAccessible(TRUE);
     return $reflection->invoke(NULL, $schema);
   }
 
@@ -87,7 +80,6 @@ class FormSchemaJsonComparisonTest extends UnitTestCase {
    */
   protected function deliveryPolicyRequiresPrivilegedPermission(?array $delivery): bool {
     $reflection = new \ReflectionMethod(FormSchema::class, 'deliveryPolicyRequiresPrivilegedPermission');
-    $reflection->setAccessible(TRUE);
     return $reflection->invoke(NULL, $delivery);
   }
 
@@ -2557,6 +2549,51 @@ class FormSchemaJsonComparisonTest extends UnitTestCase {
       ],
       'sections' => [],
     ]));
+  }
+
+  /**
+   * Tests validation of agentInstructions and the casework_agent usage value.
+   */
+  public function testAgentInstructionsAndCaseworkAgentContextUsage(): void {
+    $this->validateFormSchemaDefinition($this->schemaJson([
+      'agentInstructions' => 'Check income proof recency carefully.',
+      'contextSources' => [
+        [
+          'type' => 'public_document',
+          'id' => '22222222-2222-4222-8222-222222222222',
+          'title' => 'Merkblatt',
+          'placement' => 'form_downloads',
+          'version' => 'revision:1:changed:1780000000',
+          'changed' => 1780000000,
+          'enabledFor' => ['casework_agent'],
+          'requiredCitation' => TRUE,
+        ],
+      ],
+      'sections' => [],
+    ]));
+    $this->validateFormSchemaDefinition($this->schemaJson([
+      'agentInstructions' => str_repeat('a', FormSchema::MAX_AGENT_INSTRUCTIONS_LENGTH),
+      'sections' => [],
+    ]));
+    self::assertTrue(TRUE);
+
+    foreach ([
+      123,
+      str_repeat('a', FormSchema::MAX_AGENT_INSTRUCTIONS_LENGTH + 1),
+      "bad\x00value",
+      "bad\x07bell",
+    ] as $invalid) {
+      try {
+        $this->validateFormSchemaDefinition($this->schemaJson([
+          'agentInstructions' => $invalid,
+          'sections' => [],
+        ]));
+        self::fail('Expected invalid agentInstructions to throw InvalidArgumentException.');
+      }
+      catch (\InvalidArgumentException $exception) {
+        self::assertNotSame('', $exception->getMessage());
+      }
+    }
   }
 
   /**

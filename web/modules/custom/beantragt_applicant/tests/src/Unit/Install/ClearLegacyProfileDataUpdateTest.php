@@ -15,12 +15,12 @@ use Drupal\Core\Logger\LoggerChannelFactoryInterface;
 use Drupal\Core\Logger\LoggerChannelInterface;
 use Drupal\Core\Utility\UpdateException;
 use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\Group;
 
 /**
  * Tests the update that clears tax IDs and unconsented bank details.
- *
- * @group beantragt_applicant
  */
+#[Group('beantragt_applicant')]
 final class ClearLegacyProfileDataUpdateTest extends UnitTestCase {
 
   /**

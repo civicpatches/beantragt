@@ -7,6 +7,7 @@ namespace Drupal\Tests\beantragt_delivery\Kernel;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_application\Service\ApplicationDataProtectionService;
 use Drupal\beantragt_application\Service\EffectiveWorkflowResolver;
+use Drupal\beantragt_delivery\Service\FitConnectJose;
 use Drupal\beantragt_delivery\TransferGateInterface;
 use Drupal\beantragt_delivery\Service\TransferGates;
 use Drupal\beantragt_delivery\Exception\IntegrationException;
@@ -72,6 +73,7 @@ use Drupal\KernelTests\KernelTestBase;
 use Drupal\user\UserInterface;
 use Drupal\Tests\beantragt_delivery\SyntheticDataContractRegistry;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Psr\Log\NullLogger;
 use GuzzleHttp\Client;
 use GuzzleHttp\Exception\ConnectException;
@@ -84,13 +86,13 @@ use Jose\Component\Encryption\Algorithm\ContentEncryption\A256GCM;
 use Jose\Component\Encryption\Algorithm\KeyEncryption\RSAOAEP256;
 use Jose\Component\Encryption\JWEDecrypter;
 use Jose\Component\Encryption\Serializer\CompactSerializer;
-use Jose\Component\KeyManagement\JWKFactory;
 use Psr\Http\Message\RequestInterface;
 
 /**
  * Tests immutable planning, encrypted payloads and SQL approval transitions.
  */
 #[Group('beantragt_delivery')]
+#[RunTestsInSeparateProcesses]
 final class TransferPlannerTest extends KernelTestBase {
 
   /**
@@ -918,7 +920,7 @@ final class TransferPlannerTest extends KernelTestBase {
     $application = $this->application(1, 1);
     $row = $this->logs->load($this->planner->plan($application));
     self::assertTrue($this->logs->claimFitConnectProcessing($row['id'], 1));
-    $key = JWKFactory::createRSAKey(4096, ['kid' => 'synthetic-key', 'alg' => 'RSA-OAEP-256']);
+    $key = FitConnectJose::rsa(4096, ['kid' => 'synthetic-key', 'alg' => 'RSA-OAEP-256']);
     $public = $key->toPublic()->all();
     $public['key_ops'] = ['wrapKey'];
     $submission = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
@@ -942,7 +944,7 @@ final class TransferPlannerTest extends KernelTestBase {
     $finalize = json_decode((string) $this->requests[4]->getBody(), TRUE);
     $jwe = (new CompactSerializer())->unserialize($finalize['encryptedData']);
     $decrypter = new JWEDecrypter(new AlgorithmManager([new RSAOAEP256(), new A256GCM()]));
-    self::assertTrue($decrypter->decryptUsingKey($jwe, $key, 0));
+    self::assertTrue(FitConnectJose::decrypt($decrypter, $jwe, $key));
     self::assertSame($this->payloads->verified($row), $jwe->getPayload());
     $saved = $this->logs->load($row['id']);
     self::assertSame('submitted', $saved['metadata']['fitConnect']['phase']);
@@ -1132,7 +1134,7 @@ final class TransferPlannerTest extends KernelTestBase {
     $resumed = $this->planner->resume($application, $row['uuid'], 7);
     self::assertSame('queued', $resumed['status']);
 
-    $key = JWKFactory::createRSAKey(4096, ['kid' => 'synthetic-key', 'alg' => 'RSA-OAEP-256']);
+    $key = FitConnectJose::rsa(4096, ['kid' => 'synthetic-key', 'alg' => 'RSA-OAEP-256']);
     $public = $key->toPublic()->all();
     $public['key_ops'] = ['wrapKey'];
     $this->requests = [];
@@ -1492,7 +1494,7 @@ final class TransferPlannerTest extends KernelTestBase {
     ];
     $storage->write('beantragt_delivery.settings', $settings);
     $this->container->get('config.factory')->reset('beantragt_delivery.settings');
-    $key = JWKFactory::createRSAKey(4096, ['kid' => 'synthetic-key', 'alg' => 'RSA-OAEP-256'])->toPublic()->all();
+    $key = FitConnectJose::rsa(4096, ['kid' => 'synthetic-key', 'alg' => 'RSA-OAEP-256'])->toPublic()->all();
     $key['key_ops'] = ['wrapKey'];
     $gateway = $this->gateway([
       $this->jsonResponse(['access_token' => 'synthetic-token', 'expires_in' => 1800, 'token_type' => 'Bearer']),
@@ -1902,7 +1904,7 @@ final class TransferPlannerTest extends KernelTestBase {
     $resumed = $this->planner->resume($application, $row['uuid'], 8);
     self::assertSame(8, $resumed['dispatch_approved_uid']);
     self::assertSame('queued', $resumed['status']);
-    $key = JWKFactory::createRSAKey(4096, ['kid' => 'synthetic-key', 'alg' => 'RSA-OAEP-256']);
+    $key = FitConnectJose::rsa(4096, ['kid' => 'synthetic-key', 'alg' => 'RSA-OAEP-256']);
     $public = $key->toPublic()->all();
     $public['key_ops'] = ['wrapKey'];
     $gateway = $this->gateway([
@@ -2230,7 +2232,7 @@ final class TransferPlannerTest extends KernelTestBase {
     $application = $this->application(1, 1);
     $id = $this->planner->plan($application);
     $row = $this->logs->load($id);
-    $key = JWKFactory::createRSAKey(4096, ['kid' => 'synthetic-key', 'alg' => 'RSA-OAEP-256']);
+    $key = FitConnectJose::rsa(4096, ['kid' => 'synthetic-key', 'alg' => 'RSA-OAEP-256']);
     $public = $key->toPublic()->all();
     $public['key_ops'] = ['wrapKey'];
     $gateway = $this->gateway([
@@ -2268,7 +2270,7 @@ final class TransferPlannerTest extends KernelTestBase {
    */
   public function testAcceptedTransferRecordsWhyTheStatusStayed(): void {
     $this->assignment(1, 'automatic');
-    $key = JWKFactory::createRSAKey(4096, ['kid' => 'synthetic-key', 'alg' => 'RSA-OAEP-256']);
+    $key = FitConnectJose::rsa(4096, ['kid' => 'synthetic-key', 'alg' => 'RSA-OAEP-256']);
     $public = $key->toPublic()->all();
     $public['key_ops'] = ['wrapKey'];
     foreach ([1 => 'no_transition', 2 => NULL] as $application_id => $reason) {
@@ -2314,7 +2316,7 @@ final class TransferPlannerTest extends KernelTestBase {
     $this->assignment(1, 'automatic');
     $changer = $this->createMock(SemanticStatusChanger::class);
     $changer->expects(self::never())->method('caseSystemAcceptedOutcome');
-    $key = JWKFactory::createRSAKey(4096, ['kid' => 'synthetic-key', 'alg' => 'RSA-OAEP-256']);
+    $key = FitConnectJose::rsa(4096, ['kid' => 'synthetic-key', 'alg' => 'RSA-OAEP-256']);
     $public = $key->toPublic()->all();
     $public['key_ops'] = ['wrapKey'];
     foreach (['transport error' => 1, 'refused submission' => 2] as $scenario => $application_id) {
@@ -2481,7 +2483,7 @@ final class TransferPlannerTest extends KernelTestBase {
     $definition = $this->assignment(1, 'automatic');
     $application = $this->application(1, 1);
     $row = $this->logs->load($this->planner->plan($application));
-    $key = JWKFactory::createRSAKey(4096, ['kid' => 'synthetic-key', 'alg' => 'RSA-OAEP-256']);
+    $key = FitConnectJose::rsa(4096, ['kid' => 'synthetic-key', 'alg' => 'RSA-OAEP-256']);
     $public = $key->toPublic()->all();
     $public['key_ops'] = ['wrapKey'];
     $gateway = $this->gateway([

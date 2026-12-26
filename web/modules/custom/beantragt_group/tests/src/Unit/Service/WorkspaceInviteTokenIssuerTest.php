@@ -23,13 +23,13 @@ use Drupal\group\Entity\GroupInterface;
 use Drupal\group\Entity\GroupRoleInterface;
 use Drupal\Tests\UnitTestCase;
 use Drupal\user\UserInterface;
+use PHPUnit\Framework\Attributes\Group;
 use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 
 /**
  * Tests workspace invite token issuance.
- *
- * @group beantragt_group
  */
+#[Group('beantragt_group')]
 final class WorkspaceInviteTokenIssuerTest extends UnitTestCase {
 
   /**
@@ -439,11 +439,7 @@ final class WorkspaceInviteTokenIssuerTest extends UnitTestCase {
       ->method('execute')
       ->willReturn(123);
 
-    $database = $this->getMockBuilder(Connection::class)
-      ->disableOriginalConstructor()
-      ->onlyMethods(['select', 'insert']);
-    // @phpstan-ignore-next-line method.deprecated
-    $database = $database->getMockForAbstractClass();
+    $database = $this->createMock(Connection::class);
     $database->method('select')
       ->with('beantragt_group_invitations', 'i')
       ->willReturn($select);
@@ -472,11 +468,7 @@ final class WorkspaceInviteTokenIssuerTest extends UnitTestCase {
     $select->method('orderBy')->willReturnSelf();
     $select->method('execute')->willReturn($statement);
 
-    $database = $this->getMockBuilder(Connection::class)
-      ->disableOriginalConstructor()
-      ->onlyMethods(['select']);
-    // @phpstan-ignore-next-line method.deprecated
-    $database = $database->getMockForAbstractClass();
+    $database = $this->createMock(Connection::class);
     $database->method('select')
       ->with('beantragt_group_invitations', 'i')
       ->willReturn($select);
@@ -506,11 +498,7 @@ final class WorkspaceInviteTokenIssuerTest extends UnitTestCase {
       ->method('execute')
       ->willReturn($deleteCount);
 
-    $database = $this->getMockBuilder(Connection::class)
-      ->disableOriginalConstructor()
-      ->onlyMethods(['select', 'delete']);
-    // @phpstan-ignore-next-line method.deprecated
-    $database = $database->getMockForAbstractClass();
+    $database = $this->createMock(Connection::class);
     $database->method('select')
       ->with('beantragt_group_invitations', 'i')
       ->willReturn($select);
@@ -538,11 +526,7 @@ final class WorkspaceInviteTokenIssuerTest extends UnitTestCase {
     $select->method('range')->willReturnSelf();
     $select->method('execute')->willReturn($statement);
 
-    $database = $this->getMockBuilder(Connection::class)
-      ->disableOriginalConstructor()
-      ->onlyMethods(['select']);
-    // @phpstan-ignore-next-line method.deprecated
-    $database = $database->getMockForAbstractClass();
+    $database = $this->createMock(Connection::class);
     $database->method('select')
       ->with('beantragt_group_invitations', 'i')
       ->willReturn($select);
@@ -574,11 +558,7 @@ final class WorkspaceInviteTokenIssuerTest extends UnitTestCase {
     $update->method('isNull')->willReturnSelf();
     $update->method('execute')->willReturn($affectedRows);
 
-    $database = $this->getMockBuilder(Connection::class)
-      ->disableOriginalConstructor()
-      ->onlyMethods(['select', 'update']);
-    // @phpstan-ignore-next-line method.deprecated
-    $database = $database->getMockForAbstractClass();
+    $database = $this->createMock(Connection::class);
     $database->method('update')
       ->with('beantragt_group_invitations')
       ->willReturn($update);

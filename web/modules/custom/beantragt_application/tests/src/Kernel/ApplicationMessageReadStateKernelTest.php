@@ -13,11 +13,13 @@ use Drupal\Core\Session\AccountInterface;
 use Drupal\Core\Field\FieldItemListInterface;
 use Drupal\Tests\group\Kernel\GroupKernelTestBase;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Proves per-person message counts and read boundaries on a real database.
  */
 #[Group('beantragt_application')]
+#[RunTestsInSeparateProcesses]
 final class ApplicationMessageReadStateKernelTest extends GroupKernelTestBase {
 
   /**

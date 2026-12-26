@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Drupal\Tests\beantragt_sso\Kernel;
 
+use Drupal\Core\Extension\Requirement\RequirementSeverity;
 use Psr\Log\LoggerInterface;
 use Drupal\Core\Database\Event\StatementExecutionEndEvent;
 use Drupal\Core\Database\Event\StatementExecutionStartEvent;
@@ -34,6 +35,7 @@ use OneLogin\Saml2\Auth;
 use OneLogin\Saml2\Constants;
 use OneLogin\Saml2\Utils;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Psr\Log\NullLogger;
 use RobRichards\XMLSecLibs\XMLSecurityDSig;
 use RobRichards\XMLSecLibs\XMLSecurityKey;
@@ -47,6 +49,7 @@ use Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage;
  * Exercises real MariaDB identity binding, rollback, and upgrade invariants.
  */
 #[Group('beantragt_sso')]
+#[RunTestsInSeparateProcesses]
 final class SsoSecurityKernelTest extends KernelTestBase {
 
   /**
@@ -212,7 +215,7 @@ final class SsoSecurityKernelTest extends KernelTestBase {
       $config->set('providers.bundid.sp_acs_url', $url)->save();
       $stack->push(Request::create('https://beantragt.example.test/admin/reports/status'));
       try {
-        $requirements = beantragt_sso_requirements('runtime');
+        $requirements = beantragt_sso_runtime_requirements();
       }
       finally {
         $stack->pop();
@@ -221,7 +224,7 @@ final class SsoSecurityKernelTest extends KernelTestBase {
         $this->assertSame([], $requirements);
         continue;
       }
-      $this->assertSame(REQUIREMENT_ERROR, $requirements['beantragt_sso_acs_url']['severity']);
+      $this->assertSame(RequirementSeverity::Error, $requirements['beantragt_sso_acs_url']['severity']);
       $arg = $requirements['beantragt_sso_acs_url']['description']->getArguments();
       $this->assertSame(['@providers' => 'bundid'], $arg);
       $start = $this->ssoRequest('bundid/login', 'GET', []);
@@ -1055,8 +1058,8 @@ final class SsoSecurityKernelTest extends KernelTestBase {
       $this->config('beantragt_sso.settings')->set('providers.bundid_mock.enabled', TRUE)->save();
       require_once DRUPAL_ROOT . '/core/includes/install.inc';
       $this->container->get('module_handler')->loadInclude('beantragt_sso', 'install');
-      $warning = beantragt_sso_requirements('runtime')['beantragt_sso_mock_provider'];
-      self::assertSame(REQUIREMENT_WARNING, $warning['severity']);
+      $warning = beantragt_sso_runtime_requirements()['beantragt_sso_mock_provider'];
+      self::assertSame(RequirementSeverity::Warning, $warning['severity']);
       $description = $warning['description']->getUntranslatedString();
       self::assertStringContainsString('BEANTRAGT_SSO_MOCK=true', $description);
       self::assertStringNotContainsString('BEANTRAGT_DEMO_MODE', $description);
@@ -1087,7 +1090,7 @@ final class SsoSecurityKernelTest extends KernelTestBase {
       $this->config('beantragt_sso.settings')->set('providers.bundid_mock.enabled', TRUE)->save();
       require_once DRUPAL_ROOT . '/core/includes/install.inc';
       $this->container->get('module_handler')->loadInclude('beantragt_sso', 'install');
-      $this->assertSame(REQUIREMENT_ERROR, beantragt_sso_requirements('runtime')['beantragt_sso_mock_provider']['severity']);
+      $this->assertSame(RequirementSeverity::Error, beantragt_sso_runtime_requirements()['beantragt_sso_mock_provider']['severity']);
     }
     finally {
       foreach ($previous as $name => $value) {

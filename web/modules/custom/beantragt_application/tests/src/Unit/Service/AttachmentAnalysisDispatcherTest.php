@@ -29,16 +29,24 @@ use Drupal\group\Entity\GroupInterface;
 use Drupal\Tests\UnitTestCase;
 use GuzzleHttp\ClientInterface;
 use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Exception\RequestException;
+use GuzzleHttp\Exception\ServerException;
 use GuzzleHttp\Psr7\Request;
+use GuzzleHttp\Psr7\Response;
+use PHPUnit\Framework\Attributes\CoversMethod;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\MockObject\MockObject;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Log\LoggerInterface;
 
 /**
  * Tests submit-bound attachment analysis dispatching.
- *
- * @coversDefaultClass \Drupal\beantragt_application\Service\AttachmentAnalysisDispatcher
  */
+#[CoversMethod(AttachmentAnalysisDispatcher::class, 'enqueue')]
+#[CoversMethod(AttachmentAnalysisDispatcher::class, 'processQueuedAttachment')]
+#[CoversMethod(AttachmentAnalysisDispatcher::class, 'enqueueRerun')]
+#[CoversMethod(AttachmentAnalysisQueueWorker::class, 'processItem')]
 final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
 
   private const ATTACHMENT_UUID = '8cf1ce03-5c64-4098-8b1c-a8322a62e073';
@@ -141,7 +149,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::enqueue
+   * A clean, claimed attachment gets a queue item.
    */
   public function testEnqueueCreatesQueueItemForClaimedCleanAttachment(): void {
     $queue = $this->createMock(QueueInterface::class);
@@ -167,7 +175,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::enqueue
+   * Quarantined attachments stay out of the analysis queue.
    */
   public function testEnqueueSkipsQuarantinedAttachments(): void {
     $queue = $this->createMock(QueueInterface::class);
@@ -187,7 +195,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::enqueue
+   * The queue accepts only analysis profiles enabled at runtime.
    */
   public function testEnqueueSkipsAttachmentsWithoutRuntimeAllowedAnalysisProfile(): void {
     $queue = $this->createMock(QueueInterface::class);
@@ -216,7 +224,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::enqueue
+   * External analysis can proceed without a stored consent flag.
    */
   public function testEnqueueAllowsExternalAnalysisWithoutPersistedConsent(): void {
     $queue = $this->createMock(QueueInterface::class);
@@ -295,7 +303,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
   /**
    * Both external policies enqueue and dispatch only the guarded derivative.
    */
-  #[\PHPUnit\Framework\Attributes\DataProvider('externalDerivativePolicies')]
+  #[DataProvider('externalDerivativePolicies')]
   public function testProcessGuardsExternalAttachmentWithoutConsentAndDispatchesDerivative(string $egress_policy): void {
     putenv('BEANTRAGT_NUXT_INTERNAL_BASE_URL=http://node-dev:3000');
     putenv('NUXT_DRUPAL_SERVICE_PASSWORD=proxy-secret');
@@ -740,9 +748,9 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::processQueuedAttachment
+   * The dispatcher sends the private file contents to the Nuxt worker.
    */
-  #[\PHPUnit\Framework\Attributes\DataProvider('analysisLanguageCases')]
+  #[DataProvider('analysisLanguageCases')]
   public function testProcessDispatchesPrivateFileBytesToNuxtWorker(string $stored_metadata, string $expected_language): void {
     putenv('BEANTRAGT_NUXT_INTERNAL_BASE_URL=http://node-dev:3000');
     putenv('NUXT_DRUPAL_SERVICE_PASSWORD=proxy-secret');
@@ -921,7 +929,9 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
   /**
    * A transport timeout keeps both the durable pending state and egress lock.
    */
-  public function testProcessKeepsAnalysisLockedWhenDispatchOutcomeIsUncertain(): void {
+  #[TestWith([ConnectException::class])]
+  #[TestWith([RequestException::class])]
+  public function testProcessKeepsAnalysisLockedWhenDispatchOutcomeIsUncertain(string $exception_class): void {
     putenv('BEANTRAGT_NUXT_INTERNAL_BASE_URL=http://node-dev:3000');
     putenv('NUXT_DRUPAL_SERVICE_PASSWORD=proxy-secret');
 
@@ -952,7 +962,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
     $http_client = $this->createMock(ClientInterface::class);
     $http_client->expects($this->once())
       ->method('request')
-      ->willThrowException(new ConnectException(
+      ->willThrowException(new $exception_class(
         'Worker response timed out.',
         new Request('POST', 'http://node-dev:3000/api/internal/attachments/analyze'),
       ));
@@ -976,9 +986,11 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::processQueuedAttachment
+   * An HTTP error with a response and a worker failure both allow retry.
    */
-  public function testProcessRetriesDispatchFailures(): void {
+  #[TestWith([FALSE])]
+  #[TestWith([TRUE])]
+  public function testProcessRetriesDispatchFailures(bool $has_response): void {
     [$attachment, $file_path] = $this->attachmentWithReadableFile();
     $attachment->expects($this->exactly(4))
       ->method('set')
@@ -986,14 +998,17 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
     $attachment->expects($this->exactly(2))->method('save');
 
     $client = $this->createMock(ClientInterface::class);
-    $client->method('request')->willThrowException(new \RuntimeException('FICTIONAL_PAYSLIP_CONTENT_FROM_PROVIDER'));
+    $exception = $has_response
+      ? new ServerException('Worker unavailable.', new Request('POST', 'http://node-dev:3000/api/internal/attachments/analyze'), new Response(503))
+      : new \RuntimeException('FICTIONAL_PAYSLIP_CONTENT_FROM_PROVIDER');
+    $client->method('request')->willThrowException($exception);
     $logger = $this->createMock(LoggerInterface::class);
     $logger->expects($this->once())->method('warning')->with(
       'Attachment analysis dispatch failed for @attachment on attempt @attempt: @exception.',
       [
         '@attachment' => self::ATTACHMENT_UUID,
         '@attempt' => 1,
-        '@exception' => \RuntimeException::class,
+        '@exception' => $exception::class,
       ],
     );
 
@@ -1053,7 +1068,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::processQueuedAttachment
+   * The dispatcher stops retrying at the attempt limit.
    */
   public function testProcessStopsRetryingAfterMaxAttempts(): void {
     [$attachment, $file_path] = $this->attachmentWithReadableFile([
@@ -1078,7 +1093,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
   }
 
   /**
-   * @covers \Drupal\beantragt_application\Plugin\QueueWorker\AttachmentAnalysisQueueWorker::processItem
+   * The queue worker delays retries after a dispatch failure.
    */
   public function testQueueWorkerDelaysRetryableDispatchFailures(): void {
     [$attachment, $file_path] = $this->attachmentWithReadableFile();
@@ -1331,7 +1346,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
    *
    * Without consent this is story A's only run; it gets its own run id.
    */
-  #[\PHPUnit\Framework\Attributes\DataProvider('externalDerivativePolicies')]
+  #[DataProvider('externalDerivativePolicies')]
   public function testStoryExternalPolicyRunsCitizenOnGuardDerivativeAfterClaim(string $egress_policy): void {
     putenv('BEANTRAGT_NUXT_INTERNAL_BASE_URL=http://node-dev:3000');
     putenv('NUXT_DRUPAL_SERVICE_PASSWORD=proxy-secret');
@@ -1836,7 +1851,7 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
   /**
    * The single legacy queue after submission uses citizen protection.
    */
-  #[\PHPUnit\Framework\Attributes\DataProvider('unredactableImageFiles')]
+  #[DataProvider('unredactableImageFiles')]
   public function testLegacyImageCannotBeDispatchedAfterClaim(string $filename, string $mime_type, bool $key_configured): void {
     if (!$key_configured) {
       putenv('BEANTRAGT_INTELLIGENCE_SERVICE_KEY');
@@ -1986,8 +2001,6 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
 
   /**
    * The rerun item for a queue item carries the story and run id.
-   *
-   * @covers ::enqueueRerun
    */
   public function testEnqueueRerunQueuesStoryAndRunId(): void {
     $queue = $this->createMock(QueueInterface::class);
@@ -2333,7 +2346,6 @@ final class AttachmentAnalysisDispatcherTest extends UnitTestCase {
       privateFiles: $this->privateFileStoreFixture(),
     );
     $method = new \ReflectionMethod($dispatcher, 'intelligenceServiceAuthorizationHeader');
-    $method->setAccessible(TRUE);
     return (string) $method->invoke($dispatcher);
   }
 

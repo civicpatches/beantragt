@@ -72,6 +72,58 @@ final class Scratch {
   }
 
   /**
+   * Allocates an exclusive, flocked RAM-backed scratch file.
+   */
+  public static function allocate(): MaterializedFile {
+    $path = self::directory() . '/btf-' . bin2hex(random_bytes(16));
+    $previous = umask(0077);
+    try {
+      $lease = @fopen($path, 'xb');
+    }
+    finally {
+      umask($previous);
+    }
+    if ($lease === FALSE) {
+      throw new PrivateFileException('Could not allocate private scratch file.');
+    }
+    if (!flock($lease, LOCK_EX)) {
+      fclose($lease);
+      @unlink($path);
+      throw new PrivateFileException('Could not lock private scratch file.');
+    }
+    return new MaterializedFile($path, $lease);
+  }
+
+  /**
+   * Acquires an exclusive flock lease on an existing scratch file inode.
+   *
+   * Native writers such as libzip replace the target path via rename(); calling
+   * this immediately after close() rebinds the lease to the live inode.
+   */
+  public static function reacquireLease(string $path): MaterializedFile {
+    $directory = self::directory(FALSE);
+    $filename = basename($path);
+    if (dirname($path) !== $directory || preg_match('/^btf-[a-f0-9]{32}$/D', $filename) !== 1) {
+      throw new PrivateFileException('Refused to lease a path outside private scratch.');
+    }
+    $stat = Paths::statFile($path);
+    $lease = @fopen($path, 'rb');
+    if ($lease === FALSE) {
+      throw new PrivateFileException('Could not open private scratch file for lease.');
+    }
+    if (!flock($lease, LOCK_EX)) {
+      fclose($lease);
+      throw new PrivateFileException('Could not lock private scratch file.');
+    }
+    $opened = fstat($lease);
+    if ($opened === FALSE || $opened['dev'] !== $stat['dev'] || $opened['ino'] !== $stat['ino']) {
+      fclose($lease);
+      throw new PrivateFileException('Private scratch file changed while acquiring lease.');
+    }
+    return new MaterializedFile($path, $lease);
+  }
+
+  /**
    * Counts or removes recognizable inactive scratch files after one hour.
    */
   public static function recover(int $now, bool $remove): int {
@@ -81,13 +133,27 @@ final class Scratch {
     }
     $count = 0;
     foreach (new \FilesystemIterator($directory) as $entry) {
-      if (!preg_match('/^btf-[a-f0-9]{32}$/D', $entry->getFilename())) {
+      $filename = $entry->getFilename();
+      if (preg_match('/^(btf-(?:[a-f0-9]{32}|case-[a-f0-9]{32}\.zip))(?:\.[A-Za-z0-9_-]{1,32})?$/D', $filename, $matches) !== 1) {
         continue;
       }
       $path = $entry->getPathname();
       $stat = Paths::statFile($path);
       if ($stat['mtime'] >= $now - 3600) {
         continue;
+      }
+      if ($filename !== $matches[1]) {
+        $parentPath = $directory . '/' . $matches[1];
+        if (Paths::statFile($parentPath, TRUE) !== NULL) {
+          $parentLease = @fopen($parentPath, 'rb');
+          if ($parentLease !== FALSE) {
+            $parentLocked = !flock($parentLease, LOCK_EX | LOCK_NB);
+            fclose($parentLease);
+            if ($parentLocked) {
+              continue;
+            }
+          }
+        }
       }
       $lease = @fopen($path, 'rb');
       if ($lease === FALSE) {

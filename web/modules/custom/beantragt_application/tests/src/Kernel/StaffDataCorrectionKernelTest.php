@@ -15,6 +15,7 @@ use Drupal\Core\Lock\LockBackendInterface;
 use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -23,6 +24,7 @@ use Symfony\Component\HttpFoundation\Response;
  * Exercises data correction, versioning and protected history over HTTP.
  */
 #[Group('beantragt_application')]
+#[RunTestsInSeparateProcesses]
 final class StaffDataCorrectionKernelTest extends StaffApiKernelTestBase {
 
   /**
@@ -160,6 +162,37 @@ final class StaffDataCorrectionKernelTest extends StaffApiKernelTestBase {
   }
 
   /**
+   * Both staff routes identify malformed strings as format errors.
+   */
+  #[DataProvider('invalidFormats')]
+  public function testStaffFormat(array $field, string $message): void {
+    [$case] = $this->createWorkflowCase(message_field: $field + ['privacy' => ['kind' => 'other_personal']]);
+    $staff = $this->createStaffAccount(permissions: self::PERMISSIONS);
+    $this->assertFieldRefusal($case, $staff, 'invalid', NULL, 'pattern', $message);
+  }
+
+  /**
+   * Examples of strings that fail a declared format.
+   */
+  public static function invalidFormats(): iterable {
+    yield 'telephone' => [['type' => 'tel'], 'Field "message" must be a valid phone number.'];
+    yield 'postal' => [['format' => 'postal_code'], 'Field "message" must be a five-digit postal code.'];
+    yield 'iban' => [['format' => 'iban'], 'Field "message" must be a valid IBAN.'];
+  }
+
+  /**
+   * The same malformed integer is refused on both staff edit routes.
+   */
+  public function testInvalidInteger(): void {
+    [$case] = $this->createWorkflowCase(message_field: ['type' => 'number', 'validation' => ['min' => 0, 'step' => 1]]);
+    $staff = $this->createStaffAccount(permissions: self::PERMISSIONS);
+    $this->assertFieldRefusal($case, $staff, '3sdsdsds', NULL, 'type', 'Field "message" must be numeric.');
+    $this->assertFieldRefusal($case, $staff, '3.2', NULL, 'step', 'Field "message" does not match the required step.');
+    $this->assertSame(200, $this->legacyWrite($case, $staff, ' 3,00 ')->getStatusCode());
+    $this->assertSame('3.00', json_decode($this->reload($case)->getData(), TRUE)['message']);
+  }
+
+  /**
    * A required-field refusal identifies the zero-based repeatable entry.
    */
   public function testRequiredRefusalNamesRepeatableEntry(): void {
@@ -174,7 +207,7 @@ final class StaffDataCorrectionKernelTest extends StaffApiKernelTestBase {
   /**
    * Asserts the v1 coordinates and the original legacy JSON for one refusal.
    */
-  private function assertFieldRefusal(ApplicationInterface $case, UserInterface $staff, array $value, ?int $entry, string $reason, string $legacy_message): void {
+  private function assertFieldRefusal(ApplicationInterface $case, UserInterface $staff, array|string $value, ?int $entry, string $reason, string $legacy_message): void {
     $response = $this->write($case, $staff, [
       'expectedVersion' => $this->version($case),
       'data' => ['message' => $value],

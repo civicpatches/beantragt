@@ -10,13 +10,13 @@ use Drupal\beantragt_delivery\Service\DeliveryEnvelopeBuilder;
 use Drupal\beantragt_delivery\Service\TransferAttachmentSelector;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\Group;
 use Psr\Log\NullLogger;
 
 /**
  * Tests delivery envelope building.
- *
- * @group beantragt_delivery
  */
+#[Group('beantragt_delivery')]
 final class DeliveryEnvelopeBuilderTest extends UnitTestCase {
 
   /**

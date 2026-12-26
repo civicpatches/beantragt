@@ -11,12 +11,12 @@ use Drupal\beantragt_delivery\Value\DeliveryResult;
 use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Core\State\StateInterface;
 use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\Group;
 
 /**
  * Tests the local mock delivery gateway.
- *
- * @group beantragt_delivery
  */
+#[Group('beantragt_delivery')]
 final class MockDeliveryGatewayTest extends UnitTestCase {
 
   /**

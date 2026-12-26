@@ -5,178 +5,23 @@ declare(strict_types=1);
 namespace Drupal\beantragt_application\Service;
 
 use Drupal\beantragt_application\Exception\ApplicationDataValidationException;
+use Drupal\beantragt_compute_api\ComputedFieldEvaluatorInterface;
 use Drupal\beantragt_schema\Entity\FormSchemaInterface;
 use Drupal\beantragt_schema\Service\PublicFieldContract;
 use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
 use Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException;
 
 /**
- * Validates administrative application data edits against a form schema.
+ * Validates flat answers and repeatable sections on intake and correction.
  */
 final class ApplicationDataEditValidator {
 
+  public function __construct(
+    private readonly PublicApplicationSubmissionValidator $rules = new PublicApplicationSubmissionValidator(),
+    private readonly ?ComputedFieldEvaluatorInterface $evaluator = NULL,
+  ) {}
+
   private const UNSAFE_DATA_KEYS = ['__proto__', 'constructor', 'prototype', '_anonymized'];
-  private const STRING_FIELD_TYPES = ['text', 'textarea', 'email', 'tel', 'date', 'select', 'radio'];
-  private const SUPPORTED_FIELD_TYPES = [
-    'text',
-    'textarea',
-    'email',
-    'tel',
-    'number',
-    'date',
-    'select',
-    'radio',
-    'checkbox',
-    'address',
-    'file',
-  ];
-  private const SUPPORTED_FIELD_FORMATS = [
-    'postal_code',
-    'iban',
-    'bic',
-    'tax_id',
-    'currency',
-    'reference_number',
-    'url',
-  ];
-  private const FIELD_TYPE_ALIASES = [
-    'textinput' => 'text',
-    'textfield' => 'text',
-    'string' => 'text',
-    'input' => 'text',
-    'shorttext' => 'text',
-    'longtext' => 'textarea',
-    'multiline' => 'textarea',
-    'paragraph' => 'textarea',
-    'emailaddress' => 'email',
-    'e_mail' => 'email',
-    'mail' => 'email',
-    'telephone' => 'tel',
-    'phone' => 'tel',
-    'phonenumber' => 'tel',
-    'mobile' => 'tel',
-    'mobilenumber' => 'tel',
-    'numeric' => 'number',
-    'integer' => 'number',
-    'decimal' => 'number',
-    'datepicker' => 'date',
-    'datetime' => 'date',
-    'dropdown' => 'select',
-    'selectbox' => 'select',
-    'combobox' => 'select',
-    'radiogroup' => 'radio',
-    'singlechoice' => 'radio',
-    'checkboxgroup' => 'checkbox',
-    'multiselect' => 'checkbox',
-    'url' => 'text',
-    'uri' => 'text',
-    'website' => 'text',
-    'webseite' => 'text',
-    'homepage' => 'text',
-    'link' => 'text',
-    'webaddress' => 'text',
-    'internetadresse' => 'text',
-    'upload' => 'file',
-    'attachment' => 'file',
-    'documentupload' => 'file',
-  ];
-  private const FIELD_FORMAT_ALIASES = [
-    'postalcode' => 'postal_code',
-    'zipcode' => 'postal_code',
-    'zip' => 'postal_code',
-    'plz' => 'postal_code',
-    'iban' => 'iban',
-    'bic' => 'bic',
-    'swift' => 'bic',
-    'taxid' => 'tax_id',
-    'steuerid' => 'tax_id',
-    'steueridentifikationsnummer' => 'tax_id',
-    'currency' => 'currency',
-    'amount' => 'currency',
-    'betrag' => 'currency',
-    'referencenumber' => 'reference_number',
-    'referenznummer' => 'reference_number',
-    'referenz' => 'reference_number',
-    'aktenzeichen' => 'reference_number',
-    'kassenzeichen' => 'reference_number',
-    'vorgangsnummer' => 'reference_number',
-    'url' => 'url',
-    'uri' => 'url',
-    'website' => 'url',
-    'webseite' => 'url',
-    'homepage' => 'url',
-    'link' => 'url',
-    'webaddress' => 'url',
-    'internetadresse' => 'url',
-  ];
-  private const FIELD_TYPE_VALIDATION_DEFAULTS = [
-    'email' => [
-      'pattern' => '^[^\s@]+@[^\s@]+\.[^\s@]+$',
-      'maxLength' => 254,
-    ],
-    'tel' => [
-      'pattern' => '^[+0-9()\-/\s]{6,20}$',
-      'minLength' => 6,
-      'maxLength' => 20,
-    ],
-    'date' => [
-      'pattern' => '^\d{4}-\d{2}-\d{2}$',
-    ],
-  ];
-  private const FIELD_FORMAT_DEFAULTS = [
-    'postal_code' => [
-      'type' => 'text',
-      'validation' => [
-        'pattern' => '^[0-9]{5}$',
-        'minLength' => 5,
-        'maxLength' => 5,
-      ],
-    ],
-    'iban' => [
-      'type' => 'text',
-      'validation' => [
-        'pattern' => '^[A-Za-z]{2}[0-9]{2}[A-Za-z0-9 ]{11,30}$',
-        'minLength' => 15,
-        'maxLength' => 34,
-      ],
-    ],
-    'bic' => [
-      'type' => 'text',
-      'validation' => [
-        'pattern' => '^[A-Za-z]{6}[A-Za-z0-9]{2}([A-Za-z0-9]{3})?$',
-        'minLength' => 8,
-        'maxLength' => 11,
-      ],
-    ],
-    'tax_id' => [
-      'type' => 'text',
-      'validation' => [
-        'pattern' => '^[0-9]{11}$',
-        'minLength' => 11,
-        'maxLength' => 11,
-      ],
-    ],
-    'currency' => [
-      'type' => 'number',
-      'validation' => [
-        'min' => 0,
-        'step' => 0.01,
-      ],
-    ],
-    'reference_number' => [
-      'type' => 'text',
-      'validation' => [
-        'maxLength' => 64,
-      ],
-    ],
-    'url' => [
-      'type' => 'text',
-      'validation' => [
-        'maxLength' => 2048,
-      ],
-    ],
-  ];
-  private const MAX_VALIDATION_PATTERN_LENGTH = 160;
 
   /**
    * Rejects object keys that can mutate prototypes in JavaScript clients.
@@ -196,30 +41,24 @@ final class ApplicationDataEditValidator {
   }
 
   /**
-   * Canonicalizes structured values before administrative persistence.
-   *
-   * @return array<string, mixed>
-   *   Normalized application data.
+   * Canonicalizes new answers while preserving unchanged legacy values.
    */
-  public function normalizeData(FormSchemaInterface $schema_entity, array $data): array {
+  public function normalizeData(FormSchemaInterface $schema_entity, array $data, array $original = []): array {
     $fields = $this->schemaFields($this->decodeSchema($schema_entity));
-    foreach ($fields as $field_id => $field) {
-      if (($field['type'] ?? NULL) !== 'address' || !array_key_exists($field_id, $data)) {
+    foreach ($fields as $id => $field) {
+      if (!isset($data[$id]) || $data[$id] === ($original[$id] ?? NULL)
+        || !in_array($field['type'], ['address', 'number'], TRUE)) {
         continue;
       }
-      if (is_array($data[$field_id]) && array_is_list($data[$field_id])) {
-        // An entry column of a repeatable section: one address per entry.
-        foreach ($data[$field_id] as $index => $element) {
-          $normalized = $this->normalizeAddressValue($element);
-          if ($normalized !== NULL) {
-            $data[$field_id][$index] = $normalized;
+      if (is_array($data[$id]) && array_is_list($data[$id])) {
+        foreach ($data[$id] as $index => $value) {
+          if (!is_array($original[$id] ?? NULL) || $value !== ($original[$id][$index] ?? NULL)) {
+            $data[$id][$index] = $this->rules->parsedValue($field, $value)['value'];
           }
         }
-        continue;
       }
-      $normalized = $this->normalizeAddressValue($data[$field_id]);
-      if ($normalized !== NULL) {
-        $data[$field_id] = $normalized;
+      else {
+        $data[$id] = $this->rules->parsedValue($field, $data[$id])['value'];
       }
     }
     return $data;
@@ -228,7 +67,7 @@ final class ApplicationDataEditValidator {
   /**
    * Validates submitted data against a form schema.
    *
-   * Every visible field is validated with its value. Entry columns of a
+   * Only changed or newly visible answers are validated. Entry columns of a
    * batch application (see entrySections()) are validated entry by entry:
    * each element as one value of its field, conditions on a sibling inside
    * the entry, the hidden-field rule per element, and the number of entries
@@ -248,16 +87,70 @@ final class ApplicationDataEditValidator {
   public function validate(FormSchemaInterface $schema_entity, array $data, array $original_data, ?string $origin = NULL): void {
     $schema = $this->decodeSchema($schema_entity);
     $fields = $this->schemaFields($schema);
+    $this->validateFields($schema, $fields, $data, $original_data, $origin, TRUE);
+  }
+
+  /**
+   * Checks the persisted shape, including file claims and bulk columns.
+   *
+   * NULL original data means creation. Use the actual submitted definition,
+   * without inferring any additional rules from staff-facing field labels.
+   */
+  public function validateWrite(FormSchemaInterface $form, array $data, ?array $original, ?string $origin, array $supplemental, bool $defer_proofs, array $claims): void {
+    $schema = $this->decodeSchema($form);
+    $fields = $this->schemaFields($schema);
+    // The public controller can add a supplemental identity outside the form.
+    if ($original === NULL) {
+      foreach (['applicant_full_name' => 'text', 'applicant_email' => 'email'] as $id => $type) {
+        if (!in_array($id, $supplemental, TRUE)) {
+          continue;
+        }
+        $fields[$id] ??= $this->rules->normalizeField(['id' => $id, 'type' => $type]) + ['sectionId' => NULL];
+      }
+      foreach ($fields as $id => $field) {
+        if ($this->isFileField($field) && !FormValueParser::isAbsent($data[$id] ?? NULL)
+          && ($claims[$id] ?? NULL) !== $data[$id]) {
+          throw $this->fieldRefusal($field, 'read_only', 'File field "%s" requires a verified attachment claim.');
+        }
+      }
+    }
+    if ($origin === 'bulk' && $defer_proofs) {
+      // Only a trusted intake or reassignment with separate proof review
+      // can defer a missing document. Validate all present claims normally.
+      foreach ($fields as $id => $field) {
+        if ($this->isFileField($field)) {
+          $fields[$id]['required'] = FALSE;
+        }
+      }
+    }
+    $this->validateFields($schema, $fields, $data, $original, $origin, FALSE);
+  }
+
+  /**
+   * Shares visibility, changed-value selection and entry shape across writers.
+   */
+  private function validateFields(array $schema, array $fields, array $data, ?array $original, ?string $origin, bool $staff): void {
+    $creating = $original === NULL;
+    $original_data = $original ?? [];
     $schema_field_ids = array_fill_keys(array_keys($fields), TRUE);
 
     $this->assertUnknownKeysPreserved($data, $original_data, $schema_field_ids);
+    if ($this->evaluator !== NULL) {
+      // Only server-owned values may bypass the hidden answer guard.
+      foreach ($this->evaluator->computedFieldIds($schema) as $id) {
+        if (isset($fields[$id])) {
+          $fields[$id]['serverComputed'] = TRUE;
+        }
+      }
+      $data = $this->rules->computedData($data, $schema, $this->evaluator);
+    }
 
     $entry_field_ids = [];
     // Section of each other member of a section with entries (file fields,
     // fields stored flat): their condition may point at a column.
     $entry_scope = [];
-    foreach ($this->entrySections($schema, $fields, $original_data, $origin) as $section) {
-      $this->validateEntrySection($section['id'], $section['fields'], $section['length'], $fields, $data, $original_data);
+    foreach ($this->entrySections($schema, $fields, $original ?? $data, $origin) as $section) {
+      $this->validateEntrySection($section['id'], $section['fields'], $section['length'], $fields, $data, $original_data, $creating, $staff);
       $entry_field_ids += array_fill_keys($section['fields'], TRUE);
       $entry_scope += array_fill_keys(array_diff($section['members'], $section['fields']), $section);
     }
@@ -267,10 +160,13 @@ final class ApplicationDataEditValidator {
         continue;
       }
       $is_visible = $this->sectionFieldIsVisible($field, $data, $entry_scope[$field_id] ?? NULL);
-      $was_visible = $this->sectionFieldIsVisible($field, $original_data, $entry_scope[$field_id] ?? NULL);
+      $was_visible = !$creating && $this->sectionFieldIsVisible($field, $original_data, $entry_scope[$field_id] ?? NULL);
       $has_value = array_key_exists($field_id, $data);
 
       if (!$is_visible) {
+        if (!empty($field['serverComputed'])) {
+          continue;
+        }
         if (!$has_value) {
           if (!$was_visible && array_key_exists($field_id, $original_data)) {
             throw $this->fieldRefusal($field, 'hidden', 'Hidden field "%s" cannot be removed.');
@@ -286,16 +182,16 @@ final class ApplicationDataEditValidator {
         continue;
       }
 
-      if ($this->isFileField($field)) {
+      if ($staff && $this->isFileField($field)) {
         $this->validateUnchangedFileField($field, $has_value, $data, $original_data, $was_visible);
         continue;
       }
 
-      $this->validateFieldValue(
-        $field,
-        $has_value ? $data[$field_id] : NULL,
-        $has_value && array_key_exists($field_id, $original_data) && $data[$field_id] === $original_data[$field_id],
-      );
+      if ($was_visible && $has_value === array_key_exists($field_id, $original_data)
+        && (!$has_value || $data[$field_id] === $original_data[$field_id])) {
+        continue;
+      }
+      $this->validateFieldValue($field, $data[$field_id] ?? NULL, $staff);
     }
   }
 
@@ -376,8 +272,7 @@ final class ApplicationDataEditValidator {
           continue;
         }
         $members[] = $field_id;
-        // A file field is never a column (batch intake skips the raw type
-        // "file"; an alias counts the same here).
+        // Attachments are shared across the entries of a section.
         if ($this->isFileField($fields[$field_id])) {
           continue;
         }
@@ -446,8 +341,19 @@ final class ApplicationDataEditValidator {
    *   Submitted application data.
    * @param array<string, mixed> $original_data
    *   Existing stored application data.
+   * @param bool $creating
+   *   Whether all entries are new.
+   * @param bool $staff
+   *   Whether to return staff edit diagnostics.
    */
-  private function validateEntrySection(?string $section_id, array $field_ids, int $length, array $fields, array $data, array $original_data): void {
+  private function validateEntrySection(?string $section_id, array $field_ids, int $length, array $fields, array $data, array $original_data, bool $creating, bool $staff): void {
+    if ($creating && $length === 0) {
+      foreach ($field_ids as $id) {
+        if ($fields[$id]['required'] && $this->fieldIsVisible($fields[$id], $data)) {
+          $this->validateFieldValue($fields[$id], NULL, $staff);
+        }
+      }
+    }
     // Shape first: one value per entry, as many entries as stored.
     foreach ($field_ids as $field_id) {
       $value = $data[$field_id] ?? NULL;
@@ -472,7 +378,7 @@ final class ApplicationDataEditValidator {
       $stored_entry = $this->entryData($original_data, $field_ids, $index);
       foreach ($field_ids as $field_id) {
         try {
-          $this->validateEntryElement($fields[$field_id], $entry[$field_id], $stored_entry[$field_id], $entry, $stored_entry);
+          $this->validateEntryElement($fields[$field_id], $entry[$field_id], $stored_entry[$field_id], $entry, $creating ? NULL : $stored_entry, $staff);
         }
         catch (ApplicationDataValidationException $exception) {
           throw new ApplicationDataValidationException(
@@ -522,12 +428,17 @@ final class ApplicationDataEditValidator {
    *   Stored element.
    * @param array<string, mixed> $entry
    *   Submitted data as the entry sees it.
-   * @param array<string, mixed> $stored_entry
-   *   Stored data as the entry sees it.
+   * @param array<string, mixed>|null $stored_entry
+   *   Stored data as the entry sees it, or NULL on create.
+   * @param bool $staff
+   *   Whether to return staff edit diagnostics.
    */
-  private function validateEntryElement(array $field, mixed $element, mixed $stored_element, array $entry, array $stored_entry): void {
+  private function validateEntryElement(array $field, mixed $element, mixed $stored_element, array $entry, ?array $stored_entry, bool $staff): void {
+    $was_visible = $stored_entry !== NULL && $this->fieldIsVisible($field, $stored_entry);
     if (!$this->fieldIsVisible($field, $entry)) {
-      $was_visible = $this->fieldIsVisible($field, $stored_entry);
+      if (!empty($field['serverComputed'])) {
+        return;
+      }
       if ($element === NULL) {
         if (!$was_visible && $stored_element !== NULL) {
           throw $this->fieldRefusal($field, 'hidden', 'Hidden field "%s" cannot be removed.');
@@ -539,10 +450,13 @@ final class ApplicationDataEditValidator {
       }
       return;
     }
+    if ($was_visible && $element === $stored_element) {
+      return;
+    }
     if ($this->isCheckboxGroup($field) && is_string($element) && trim($element) !== '') {
       $element = [$element];
     }
-    $this->validateFieldValue($field, $element, $element === $stored_element);
+    $this->validateFieldValue($field, $element, $staff);
   }
 
   /**
@@ -552,7 +466,7 @@ final class ApplicationDataEditValidator {
    *   Normalized schema field.
    */
   private function isCheckboxGroup(array $field): bool {
-    return ($field['type'] ?? NULL) === 'checkbox' && $this->fieldOptions($field) !== [];
+    return ($field['type'] ?? NULL) === 'checkbox' && !empty($field['options']);
   }
 
   /**
@@ -626,6 +540,7 @@ final class ApplicationDataEditValidator {
    */
   private function schemaFields(array $schema): array {
     $fields_by_id = [];
+    $public_ids = PublicFieldContract::publicFieldIds($schema['sections'] ?? NULL);
     $sections = $schema['sections'] ?? [];
     if (!is_array($sections)) {
       return $fields_by_id;
@@ -649,124 +564,27 @@ final class ApplicationDataEditValidator {
         }
         $field['id'] = $field_id;
         $field['sectionId'] = is_string($section['id'] ?? NULL) ? $section['id'] : NULL;
-        $fields_by_id[$field_id] = $this->normalizeSchemaField($field);
+        $normalized = $this->rules->normalizeField($field, $public_ids);
+        if ($normalized === NULL) {
+          throw new UnprocessableEntityHttpException('Application schema contains an invalid field type.');
+        }
+        $normalized['serverComputed'] = FALSE;
+        $fields_by_id[$field_id] = $normalized + $field;
       }
     }
 
+    // Visibility sees the same canonical numbers as public submissions.
+    // Keep comparisons of old and new answers byte-for-byte independent.
+    foreach ($fields_by_id as $id => $field) {
+      $dependency = $field['conditionalOn']['fieldId'] ?? NULL;
+      $fields_by_id[$id]['numericDependency'] = is_string($dependency)
+        && ($fields_by_id[$dependency]['type'] ?? NULL) === 'number';
+    }
     return $fields_by_id;
   }
 
   /**
-   * Normalizes a schema field to the same persisted contract as Nuxt.
-   *
-   * @param array<string, mixed> $field
-   *   Raw schema field.
-   *
-   * @return array<string, mixed>
-   *   Normalized schema field.
-   */
-  private function normalizeSchemaField(array $field): array {
-    $normalized_type = $this->normalizeFieldType($field['type'] ?? NULL, $field);
-    // A declared upload (type "file" or an alias) stays one: no format,
-    // inferred from the label ("Kosten", "IBAN", "Link") or declared, may
-    // turn it into a number or text field, so isFileField() and with it the
-    // file guard and the entry-column rule always see it.
-    $normalized_format = $normalized_type === 'file'
-      ? NULL
-      : $this->normalizeFieldFormat($field['format'] ?? NULL, $field);
-    $preferred_type = $normalized_format !== NULL
-        ? (string) self::FIELD_FORMAT_DEFAULTS[$normalized_format]['type']
-        : $normalized_type;
-
-    $field['type'] = $preferred_type;
-    if ($normalized_format !== NULL) {
-      $field['format'] = $normalized_format;
-    }
-    else {
-      unset($field['format']);
-    }
-
-    $type_defaults = self::FIELD_TYPE_VALIDATION_DEFAULTS[$preferred_type] ?? [];
-    $format_defaults = $normalized_format !== NULL
-        ? (self::FIELD_FORMAT_DEFAULTS[$normalized_format]['validation'] ?? [])
-        : [];
-    $explicit_validation = $this->normalizeFieldValidation($field['validation'] ?? NULL);
-    $validation = array_merge($type_defaults, $format_defaults, $explicit_validation);
-    if ($validation !== []) {
-      $field['validation'] = $validation;
-    }
-    else {
-      unset($field['validation']);
-    }
-
-    if (isset($field['options']) && is_array($field['options'])) {
-      $field['options'] = array_values(array_map('strval', $field['options']));
-    }
-    else {
-      unset($field['options']);
-    }
-
-    return $field;
-  }
-
-  /**
-   * Normalizes a schema field type.
-   *
-   * @param mixed $type
-   *   Raw field type.
-   * @param array<string, mixed> $field
-   *   Raw schema field.
-   */
-  private function normalizeFieldType(mixed $type, array $field): string {
-    $normalized_type = $this->normalizeToken($type);
-    if (isset(self::FIELD_TYPE_ALIASES[$normalized_type])) {
-      return self::FIELD_TYPE_ALIASES[$normalized_type];
-    }
-
-    if (in_array($normalized_type, self::SUPPORTED_FIELD_TYPES, TRUE)) {
-      return $normalized_type === 'text'
-            ? ($this->inferFieldType($field) ?? $normalized_type)
-            : $normalized_type;
-    }
-
-    return $this->inferFieldType($field)
-        ?? (isset($field['options']) && is_array($field['options']) && $field['options'] !== [] ? 'select' : 'text');
-  }
-
-  /**
-   * Normalizes a schema field format.
-   *
-   * @param mixed $format
-   *   Raw field format.
-   * @param array<string, mixed> $field
-   *   Raw schema field.
-   */
-  private function normalizeFieldFormat(mixed $format, array $field): ?string {
-    $normalized_format = $this->normalizeToken($format);
-    if (isset(self::FIELD_FORMAT_ALIASES[$normalized_format])) {
-      return self::FIELD_FORMAT_ALIASES[$normalized_format];
-    }
-
-    if (in_array($normalized_format, self::SUPPORTED_FIELD_FORMATS, TRUE)) {
-      return $normalized_format;
-    }
-
-    return $this->inferFieldFormat($field);
-  }
-
-  /**
-   * Normalizes free-form schema tokens.
-   *
-   * @param mixed $value
-   *   Raw token value.
-   */
-  private function normalizeToken(mixed $value): string {
-    $token = strtolower(trim((string) ($value ?? '')));
-    return (string) preg_replace('/[^a-z0-9]+/', '', $token);
-  }
-
-  /**
-   * Builds the field context used for type and format inference.
+   * Builds the field context used only for financial data protection.
    *
    * @param array<string, mixed> $field
    *   Raw schema field.
@@ -780,76 +598,6 @@ final class ApplicationDataEditValidator {
       }
     }
     return strtolower(implode(' ', $parts));
-  }
-
-  /**
-   * Infers a field type from CRM keys and labels.
-   *
-   * @param array<string, mixed> $field
-   *   Raw schema field.
-   */
-  private function inferFieldType(array $field): ?string {
-    $context = self::buildFieldContext($field);
-    if ($context === '') {
-      return NULL;
-    }
-
-    if (($field['crm_key'] ?? NULL) === 'person.email'
-          || str_contains($context, '@')
-          || preg_match('/\b(e[- ]?mail|email)\b/u', $context)
-      ) {
-      return 'email';
-    }
-
-    if (($field['crm_key'] ?? NULL) === 'person.phone'
-          || preg_match('/\b(telefon|telefonnummer|handy|mobil|mobile|phone|tel)\b/u', $context)
-      ) {
-      return 'tel';
-    }
-
-    if (($field['crm_key'] ?? NULL) === 'person.birthdate'
-          || preg_match('/\b(geburtsdatum|date|datum|birthdate)\b/u', $context)
-      ) {
-      return 'date';
-    }
-
-    return NULL;
-  }
-
-  /**
-   * Infers a field format from CRM keys and labels.
-   *
-   * @param array<string, mixed> $field
-   *   Raw schema field.
-   */
-  private function inferFieldFormat(array $field): ?string {
-    $context = self::buildFieldContext($field);
-    if ($context === '') {
-      return NULL;
-    }
-
-    if (($field['crm_key'] ?? NULL) === 'person.postal_code'
-          || preg_match('/\b(plz|postleitzahl|postal code|zipcode|zip)\b/u', $context)
-      ) {
-      return 'postal_code';
-    }
-    if (($financial = self::financialFieldFormat($field)) !== NULL) {
-      return $financial;
-    }
-    if (preg_match('/\b(bic|swift)\b/u', $context)) {
-      return 'bic';
-    }
-    if (preg_match('/\b(aktenzeichen|kassenzeichen|referenznummer|reference number|referenz|vorgangsnummer)\b/u', $context)) {
-      return 'reference_number';
-    }
-    if (preg_match('/\b(url|uri|webseite|website|homepage|link|internetadresse|web address)\b/u', $context)) {
-      return 'url';
-    }
-    if (preg_match('/\b(betrag|gebuehr|gebühr|kosten|summe|euro|eur|beitrag)\b/u', $context)) {
-      return 'currency';
-    }
-
-    return NULL;
   }
 
   /**
@@ -869,9 +617,11 @@ final class ApplicationDataEditValidator {
     $format = $field['format'] ?? NULL;
     if (is_string($format)) {
       $alias = strtolower((string) preg_replace('/[^a-zA-Z0-9]+/', '', $format));
-      $format = self::FIELD_FORMAT_ALIASES[$alias] ?? NULL;
-      if (in_array($format, ['iban', 'tax_id'], TRUE)) {
-        return $format;
+      if ($alias === 'iban') {
+        return 'iban';
+      }
+      if (in_array($alias, ['taxid', 'steuerid', 'steueridentifikationsnummer'], TRUE)) {
+        return 'tax_id';
       }
     }
 
@@ -890,73 +640,6 @@ final class ApplicationDataEditValidator {
       return 'tax_id';
     }
     return NULL;
-  }
-
-  /**
-   * Normalizes explicit schema validation rules.
-   *
-   * @param mixed $validation
-   *   Raw validation configuration.
-   *
-   * @return array<string, int|float|string>
-   *   Normalized validation rules.
-   */
-  private function normalizeFieldValidation(mixed $validation): array {
-    if (!is_array($validation)) {
-      return [];
-    }
-
-    $normalized = [];
-    if (isset($validation['pattern']) && is_string($validation['pattern'])) {
-      $pattern = trim($validation['pattern']);
-      if ($pattern !== '' && strlen($pattern) <= self::MAX_VALIDATION_PATTERN_LENGTH) {
-        $normalized['pattern'] = $pattern;
-      }
-    }
-
-    foreach (['minLength', 'maxLength'] as $key) {
-      $value = $this->normalizeValidationNumber($validation[$key] ?? NULL, 0, TRUE);
-      if ($value !== NULL) {
-        $normalized[$key] = (int) $value;
-      }
-    }
-    foreach (['min', 'max'] as $key) {
-      $value = $this->normalizeValidationNumber($validation[$key] ?? NULL);
-      if ($value !== NULL) {
-        $normalized[$key] = $value;
-      }
-    }
-    $step = $this->normalizeValidationNumber($validation['step'] ?? NULL, 0);
-    if ($step !== NULL) {
-      $normalized['step'] = $step;
-    }
-
-    return $normalized;
-  }
-
-  /**
-   * Normalizes numeric validation values.
-   *
-   * @param mixed $value
-   *   Raw numeric value.
-   * @param float|null $min
-   *   Optional minimum value.
-   * @param bool $integer
-   *   Whether to truncate the value to an integer.
-   */
-  private function normalizeValidationNumber(mixed $value, ?float $min = NULL, bool $integer = FALSE): int|float|null {
-    if (!is_int($value) && !is_float($value)) {
-      return NULL;
-    }
-    if (!is_finite((float) $value)) {
-      return NULL;
-    }
-
-    $normalized = $integer ? (int) $value : (float) $value;
-    if ($min !== NULL && $normalized < $min) {
-      return $integer ? (int) $min : $min;
-    }
-    return $normalized;
   }
 
   /**
@@ -1008,23 +691,15 @@ final class ApplicationDataEditValidator {
       return TRUE;
     }
 
+    if (!empty($field['numericDependency']) && isset($data[$dependency_id])) {
+      $data[$dependency_id] = $this->rules->parsedValue(['type' => 'number'], $data[$dependency_id])['value'];
+    }
     // The shared rule of every PHP evaluator (list operands, empty values).
     return FormValueParser::conditionMatches($condition, $data);
   }
 
   /**
-   * Whether a field is an upload field: the one test of this validator.
-   *
-   * Decided from the declared type alone: "file" or an alias (upload,
-   * attachment, documentupload), before any label- or format-based
-   * normalization (normalizeSchemaField() keeps a declared upload a file
-   * field; inference never yields "file"). Used for the entry-column rule,
-   * the file rule of validate() and the sensitive default. Stored schemas
-   * carry "file" only (FormSchema::ALLOWED_FIELD_TYPES at save), the test
-   * the rest of the product uses.
-   *
-   * @param array<string, mixed> $field
-   *   Normalized schema field.
+   * Checks the declared upload type.
    */
   private function isFileField(array $field): bool {
     return ($field['type'] ?? NULL) === 'file';
@@ -1037,325 +712,57 @@ final class ApplicationDataEditValidator {
    *   Schema field.
    * @param mixed $value
    *   Submitted field value.
-   * @param bool $unchanged
-   *   Whether the value equals the stored element.
+   * @param bool $staff
+   *   Whether to map public issues to the existing staff edit contract.
    */
-  private function validateFieldValue(array $field, mixed $value, bool $unchanged = FALSE): void {
-    $type = is_string($field['type'] ?? NULL) ? (string) $field['type'] : 'text';
-    $required = (bool) ($field['required'] ?? FALSE);
-    $options = $this->fieldOptions($field);
-
-    if ($this->fieldValueIsEmpty($value)) {
-      if ($required) {
-        throw $this->fieldRefusal($field, 'required', 'Required field "%s" is empty.');
-      }
+  private function validateFieldValue(array $field, mixed $value, bool $staff = TRUE): void {
+    $issue = $this->rules->fieldIssue($field, $value);
+    if ($issue === NULL) {
       return;
     }
-
-    if ($type === 'checkbox' && $required && $options === [] && $value !== TRUE) {
-      throw $this->fieldRefusal($field, 'required', 'Required checkbox field "%s" must be checked.');
+    if (!$staff) {
+      throw $this->fieldRefusal($field, $issue, 'Invalid application field "%s".');
     }
-
-    if ($options !== []) {
-      $this->validateOptionsValue($field, $type, $value, $options);
-    }
-
-    if (in_array($type, self::STRING_FIELD_TYPES, TRUE) && !is_string($value)) {
-      throw $this->fieldRefusal($field, 'type', 'Field "%s" must be a string.');
-    }
-
-    if ($type === 'checkbox' && $options === [] && !is_bool($value)) {
-      throw $this->fieldRefusal($field, 'type', 'Field "%s" must be a boolean.');
-    }
-
-    if ($type === 'address' && !$this->isValidAddressValue($value)) {
-      throw $this->fieldRefusal($field, 'type', 'Field "%s" must be a structured address.');
-    }
-
-    // Preserve comma and dot numeric values when another field is edited.
-    // New values must satisfy the shared parser's unambiguous-number contract.
-    if ($type === 'number' && ($unchanged ? !$this->isNumericValue($value) : (new FormValueParser())->parse(['type' => 'number'], $value)['issue'] !== NULL)) {
-      throw $this->fieldRefusal($field, 'type', 'Field "%s" must be numeric.');
-    }
-
-    if ($type === 'email' && is_string($value) && !filter_var($value, FILTER_VALIDATE_EMAIL)) {
-      throw $this->fieldRefusal($field, 'type', 'Field "%s" must be an email address.');
-    }
-
-    if ($type === 'date' && is_string($value) && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $value)) {
-      throw $this->fieldRefusal($field, 'type', 'Field "%s" must be an ISO date.');
-    }
-
-    if (($field['format'] ?? NULL) === 'url' && is_string($value) && !$this->validUrlFormat($value)) {
-      throw $this->fieldRefusal($field, 'type', 'Field "%s" must be a valid URL.');
-    }
-
-    $this->validateFieldRules($field, $value);
+    [$reason, $message] = match ($issue) {
+      'required' => ['required', 'Required field "%s" is empty.'],
+      'minLength' => ['length', 'Field "%s" is too short.'],
+      'maxLength' => ['length', 'Field "%s" is too long.'],
+      'pattern' => ['pattern', 'Field "%s" does not match the required pattern.'],
+      'min' => ['min', 'Field "%s" is below the minimum.'],
+      'max' => ['max', 'Field "%s" is above the maximum.'],
+      'step' => ['step', 'Field "%s" does not match the required step.'],
+      'option', 'options_missing' => $this->isCheckboxGroup($field) && !is_array($value)
+        ? ['type', 'Field "%s" must be a list of options.']
+        : ['option', 'Field "%s" contains an invalid option.'],
+      'format' => is_string($value) && ($field['type'] === 'tel' || ($field['format'] ?? NULL) !== NULL)
+        ? [
+          'pattern',
+          match ($field['type'] === 'tel' ? 'tel' : $field['format']) {
+            'tel' => 'Field "%s" must be a valid phone number.',
+            'postal_code' => 'Field "%s" must be a five-digit postal code.',
+            'iban' => 'Field "%s" must be a valid IBAN.',
+            'url' => 'Field "%s" must be a valid URL.',
+            default => 'Field "%s" has an invalid format.',
+          },
+        ]
+        : ['type', $this->typeMessage($field)],
+      default => ['type', $this->typeMessage($field)],
+    };
+    throw $this->fieldRefusal($field, $reason, $message);
   }
 
   /**
-   * Returns TRUE for the canonical structured address value.
+   * Describes the expected field type without echoing the submitted value.
    */
-  private function isValidAddressValue(mixed $value): bool {
-    $normalized = $this->normalizeAddressValue($value);
-    return $normalized !== NULL && $this->stableJson($normalized) === $this->stableJson($value);
-  }
-
-  /**
-   * Normalizes a structured address to the public submission contract.
-   *
-   * @return array<string, int|float|string>|null
-   *   Canonical address or NULL for an invalid value.
-   */
-  private function normalizeAddressValue(mixed $value): ?array {
-    if (!is_array($value) || array_is_list($value)) {
-      return NULL;
-    }
-    $string_keys = [
-      'street',
-      'houseNumber',
-      'postcode',
-      'city',
-      'district',
-      'state',
-      'country',
-      'countryCode',
-      'formatted',
-    ];
-    $allowed = array_fill_keys([...$string_keys, 'lat', 'lng'], TRUE);
-    foreach ($value as $key => $item) {
-      if (!is_string($key) || !isset($allowed[$key])) {
-        return NULL;
-      }
-      if (in_array($key, $string_keys, TRUE) && !is_string($item)) {
-        return NULL;
-      }
-      if (in_array($key, ['lat', 'lng'], TRUE) && !is_int($item) && !is_float($item)) {
-        return NULL;
-      }
-    }
-
-    $normalized = [];
-    foreach (array_slice($string_keys, 0, -1) as $key) {
-      $part = preg_replace('/\s+/u', ' ', trim((string) ($value[$key] ?? '')));
-      if (is_string($part) && $part !== '') {
-        $normalized[$key] = $key === 'countryCode'
-          ? strtoupper(substr($part, 0, 2))
-          : substr($part, 0, 200);
-      }
-    }
-    $formatted = preg_replace('/\s+/u', ' ', trim((string) ($value['formatted'] ?? '')));
-    if (!is_string($formatted) || $formatted === '') {
-      $street = trim(implode(' ', array_filter([
-        $normalized['street'] ?? NULL,
-        $normalized['houseNumber'] ?? NULL,
-      ])));
-      $locality = trim(implode(' ', array_filter([
-        $normalized['postcode'] ?? NULL,
-        $normalized['city'] ?? NULL,
-      ])));
-      $formatted = implode(', ', array_filter([$street, $locality]));
-    }
-    if ($formatted === '') {
-      return NULL;
-    }
-    $normalized['formatted'] = substr($formatted, 0, 500);
-
-    foreach (['lat' => [-90.0, 90.0], 'lng' => [-180.0, 180.0]] as $key => [$min, $max]) {
-      $coordinate = $value[$key] ?? NULL;
-      if ($coordinate !== NULL) {
-        if (!is_finite((float) $coordinate) || (float) $coordinate < $min || (float) $coordinate > $max) {
-          return NULL;
-        }
-        $normalized[$key] = $coordinate;
-      }
-    }
-    return $normalized;
-  }
-
-  /**
-   * Returns normalized field options.
-   *
-   * @param array<string, mixed> $field
-   *   Schema field.
-   *
-   * @return string[]
-   *   Allowed option values.
-   */
-  private function fieldOptions(array $field): array {
-    $options = $field['options'] ?? [];
-    if (!is_array($options)) {
-      return [];
-    }
-    return array_values(array_map('strval', $options));
-  }
-
-  /**
-   * Validates select, radio, and checkbox-group values.
-   *
-   * @param array<string, mixed> $field
-   *   Normalized schema field.
-   * @param string $type
-   *   Field type.
-   * @param mixed $value
-   *   Submitted field value.
-   * @param string[] $options
-   *   Allowed option values.
-   */
-  private function validateOptionsValue(array $field, string $type, mixed $value, array $options): void {
-    if ($type === 'checkbox') {
-      if (!is_array($value) || !array_is_list($value)) {
-        throw $this->fieldRefusal($field, 'type', 'Field "%s" must be a list of options.');
-      }
-      foreach ($value as $item) {
-        if (!is_string($item) || !in_array($item, $options, TRUE)) {
-          throw $this->fieldRefusal($field, 'option', 'Field "%s" contains an invalid option.');
-        }
-      }
-      return;
-    }
-
-    if (($type === 'select' || $type === 'radio') && !in_array((string) $value, $options, TRUE)) {
-      throw $this->fieldRefusal($field, 'option', 'Field "%s" contains an invalid option.');
-    }
-  }
-
-  /**
-   * Validates scalar validation rules.
-   *
-   * @param array<string, mixed> $field
-   *   Schema field.
-   * @param mixed $value
-   *   Submitted field value.
-   */
-  private function validateFieldRules(array $field, mixed $value): void {
-    $validation = $field['validation'] ?? NULL;
-    if (!is_array($validation)) {
-      return;
-    }
-
-    if (is_string($value)) {
-      $trimmed = trim($value);
-      if (isset($validation['minLength']) && is_numeric($validation['minLength']) && mb_strlen($trimmed) < (int) $validation['minLength']) {
-        throw $this->fieldRefusal($field, 'length', 'Field "%s" is too short.');
-      }
-      if (isset($validation['maxLength']) && is_numeric($validation['maxLength']) && mb_strlen($trimmed) > (int) $validation['maxLength']) {
-        throw $this->fieldRefusal($field, 'length', 'Field "%s" is too long.');
-      }
-      if (isset($validation['pattern']) && is_string($validation['pattern'])) {
-        $pattern = trim($validation['pattern']);
-        if ($pattern !== '' && $this->matchValidationPattern($pattern, $trimmed) !== TRUE) {
-          throw $this->fieldRefusal($field, 'pattern', 'Field "%s" does not match the required pattern.');
-        }
-      }
-    }
-
-    if ($this->isNumericValue($value)) {
-      $number = is_int($value) || is_float($value) ? (float) $value : (float) str_replace(',', '.', (string) $value);
-      if (isset($validation['min']) && is_numeric($validation['min']) && $number < (float) $validation['min']) {
-        throw $this->fieldRefusal($field, 'min', 'Field "%s" is below the minimum.');
-      }
-      if (isset($validation['max']) && is_numeric($validation['max']) && $number > (float) $validation['max']) {
-        throw $this->fieldRefusal($field, 'max', 'Field "%s" is above the maximum.');
-      }
-      if (isset($validation['step']) && is_numeric($validation['step']) && (float) $validation['step'] > 0.0) {
-        $base = isset($validation['min']) && is_numeric($validation['min']) ? (float) $validation['min'] : 0.0;
-        $remainder = abs(($number - $base) / (float) $validation['step']);
-        if (abs($remainder - round($remainder)) > 0.0000001) {
-          throw $this->fieldRefusal($field, 'step', 'Field "%s" does not match the required step.');
-        }
-      }
-    }
-  }
-
-  /**
-   * Matches a schema validation pattern with bounded PCRE work.
-   */
-  private function matchValidationPattern(string $pattern, string $value): ?bool {
-    if (strlen($pattern) > self::MAX_VALIDATION_PATTERN_LENGTH) {
-      return NULL;
-    }
-
-    return PublicFieldContract::matchValidationPattern($pattern, $value);
-  }
-
-  /**
-   * Returns TRUE when a submitted value is empty.
-   */
-  private function fieldValueIsEmpty(mixed $value): bool {
-    if ($value === NULL) {
-      return TRUE;
-    }
-    if (is_string($value)) {
-      return trim($value) === '';
-    }
-    if (is_array($value)) {
-      return $value === [];
-    }
-    if (is_bool($value)) {
-      return $value === FALSE;
-    }
-    return FALSE;
-  }
-
-  /**
-   * Returns TRUE for finite numeric input values.
-   */
-  private function isNumericValue(mixed $value): bool {
-    if (is_int($value) || is_float($value)) {
-      return is_finite((float) $value);
-    }
-    if (!is_string($value)) {
-      return FALSE;
-    }
-    return is_numeric(str_replace(',', '.', $value));
-  }
-
-  /**
-   * Validates the same simple public URL shape as the Nuxt form validator.
-   *
-   * @param string $value
-   *   URL value.
-   */
-  private function validUrlFormat(string $value): bool {
-    $candidate = trim($value);
-    if ($candidate === '' || preg_match('/\s/u', $candidate)) {
-      return FALSE;
-    }
-
-    if (!preg_match('/^[a-z][a-z0-9+.-]*:\/\//i', $candidate)) {
-      $candidate = 'https://' . $candidate;
-    }
-
-    $parts = parse_url($candidate);
-    if (!is_array($parts)) {
-      return FALSE;
-    }
-
-    $scheme = strtolower((string) ($parts['scheme'] ?? ''));
-    if ($scheme !== 'http' && $scheme !== 'https') {
-      return FALSE;
-    }
-    if (isset($parts['user']) || isset($parts['pass'])) {
-      return FALSE;
-    }
-
-    $host = rtrim((string) ($parts['host'] ?? ''), '.');
-    $labels = $host !== '' ? explode('.', $host) : [];
-    if (count($labels) < 2) {
-      return FALSE;
-    }
-    foreach ($labels as $label) {
-      if (!preg_match('/^[\p{L}0-9](?:[\p{L}0-9-]{0,61}[\p{L}0-9])?$/u', $label)) {
-        return FALSE;
-      }
-    }
-
-    if (isset($parts['port']) && $parts['port'] < 1) {
-      return FALSE;
-    }
-
-    return TRUE;
+  private function typeMessage(array $field): string {
+    return match ($field['type']) {
+      'number' => 'Field "%s" must be numeric.',
+      'date' => 'Field "%s" must be an ISO date.',
+      'email' => 'Field "%s" must be an email address.',
+      'checkbox' => 'Field "%s" must be a boolean.',
+      'address' => 'Field "%s" must be a structured address.',
+      default => 'Field "%s" must be a string.',
+    };
   }
 
   /**

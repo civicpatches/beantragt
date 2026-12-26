@@ -13,6 +13,7 @@ use Drupal\user\Entity\Role;
 use Drupal\user\Entity\User;
 use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Psr\Log\AbstractLogger;
 use Symfony\Component\Console\Output\BufferedOutput;
 
@@ -23,6 +24,7 @@ use Symfony\Component\Console\Output\BufferedOutput;
  * against an account of an instance.
  */
 #[Group('beantragt_group')]
+#[RunTestsInSeparateProcesses]
 final class FachadministrationGrantKernelTest extends GroupKernelTestBase {
 
   /**

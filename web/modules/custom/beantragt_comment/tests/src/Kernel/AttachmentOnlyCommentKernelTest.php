@@ -16,6 +16,7 @@ use Drupal\user\Entity\User;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -25,6 +26,7 @@ use Symfony\Component\HttpFoundation\Response;
 #[CoversClass(ApplicationComment::class)]
 #[CoversClass(CommentApiController::class)]
 #[Group('beantragt_comment')]
+#[RunTestsInSeparateProcesses]
 final class AttachmentOnlyCommentKernelTest extends GroupKernelTestBase {
 
   use NativePrivateFilesTrait;

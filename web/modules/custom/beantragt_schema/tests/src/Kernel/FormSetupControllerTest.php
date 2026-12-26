@@ -16,6 +16,7 @@ use Drupal\user\Entity\Role;
 use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\Validator\ConstraintViolationInterface;
@@ -26,6 +27,7 @@ use Symfony\Component\Validator\ConstraintViolationInterface;
 #[CoversClass(FormSetupController::class)]
 #[CoversClass(FormSetupState::class)]
 #[Group('beantragt_schema')]
+#[RunTestsInSeparateProcesses]
 final class FormSetupControllerTest extends KernelTestBase {
 
   use UserCreationTrait;

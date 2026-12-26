@@ -145,7 +145,7 @@ final class ApplicationDataCorrection {
     $original_data = $this->dataProtection?->revealDataJson($application->getData())
       ?? json_decode($application->getData() ?? '', TRUE);
     $original_data = is_array($original_data) && !array_is_list($original_data) ? $original_data : [];
-    $data = $this->dataEditValidator->normalizeData($schema, $data);
+    $data = $this->dataEditValidator->normalizeData($schema, $data, $original_data);
     // The read-only origin determines the shape of repeatable sections.
     $this->dataEditValidator->validate($schema, $data, $original_data, $application->getOrigin());
 

@@ -14,14 +14,18 @@ use Drupal\Core\Field\FieldItemListInterface;
 use Drupal\Core\Logger\LoggerChannelFactoryInterface;
 use Drupal\group\Entity\GroupInterface;
 use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\CoversMethod;
+use PHPUnit\Framework\Attributes\Group;
 use Psr\Log\LoggerInterface;
 
 /**
  * Tests the OrgHierarchyResolver service.
- *
- * @group beantragt_group
- * @coversDefaultClass \Drupal\beantragt_group\Service\OrgHierarchyResolver
  */
+#[Group('beantragt_group')]
+#[CoversMethod(OrgHierarchyResolver::class, 'getRootOrgId')]
+#[CoversMethod(OrgHierarchyResolver::class, 'getDescendantIds')]
+#[CoversMethod(OrgHierarchyResolver::class, 'getAncestorIds')]
+#[CoversMethod(OrgHierarchyResolver::class, 'isChildOrg')]
 final class OrgHierarchyResolverTest extends UnitTestCase {
 
   /**
@@ -278,7 +282,7 @@ final class OrgHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getRootOrgId
+   * Root lookup follows the chain to the top organization.
    */
   public function testRootOfChainResolvesToTopOrg(): void {
     $leaf = $this->createMockGroup(30, 'org', 20);
@@ -296,7 +300,7 @@ final class OrgHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getDescendantIds
+   * An organization belongs to its own subtree.
    */
   public function testDescendantsIncludeSelf(): void {
     $root = $this->createMockGroup(10);
@@ -313,7 +317,7 @@ final class OrgHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getAncestorIds
+   * The nearest parent comes first in the ancestor list.
    */
   public function testAncestorsReturnNearestParentFirst(): void {
     $leaf = $this->createMockGroup(30, 'org', 20);
@@ -331,7 +335,7 @@ final class OrgHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::isChildOrg
+   * The parent reference determines whether an organization is a child.
    */
   public function testIsChildOrgReflectsParentReference(): void {
     $child = $this->createMockGroup(20, 'org', 10);
@@ -348,7 +352,7 @@ final class OrgHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::isChildOrg
+   * A missing parent cannot establish a child relationship.
    */
   public function testIsChildOrgFailsClosedWhenParentIsMissing(): void {
     $child = $this->createMockGroup(20, 'org', 99);
@@ -369,8 +373,7 @@ final class OrgHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getRootOrgId
-   * @covers ::getDescendantIds
+   * An unknown group triggers a warning and yields no root.
    */
   public function testUnknownGroupFailsClosedWithWarning(): void {
     $this->groupStorage->method('load')
@@ -389,8 +392,7 @@ final class OrgHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getRootOrgId
-   * @covers ::getDescendantIds
+   * A group from another bundle triggers a warning and yields no root.
    */
   public function testNonOrgBundleFailsClosedWithWarning(): void {
     $jurisdiction = $this->createMockGroup(5, 'jur');
@@ -412,7 +414,7 @@ final class OrgHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getRootOrgId
+   * Root lookup rejects a parent from another jurisdiction.
    */
   public function testCrossJurisdictionParentEdgeFailsClosed(): void {
     $child = $this->createMockGroup(20, 'org', 10, 1);
@@ -435,7 +437,7 @@ final class OrgHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getDescendantIds
+   * Traversal skips children from other jurisdictions.
    */
   public function testCrossJurisdictionChildEdgeIsSkipped(): void {
     $root = $this->createMockGroup(10, 'org', NULL, 1);
@@ -458,7 +460,7 @@ final class OrgHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getRootOrgId
+   * A parent cycle cannot supply a valid root.
    */
   public function testParentCycleFailsClosed(): void {
     $groupA = $this->createMockGroup(1, 'org', 2);
@@ -481,7 +483,7 @@ final class OrgHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getAncestorIds
+   * A cycle invalidates the ancestor list.
    */
   public function testAncestorCycleFailsClosed(): void {
     $groupA = $this->createMockGroup(1, 'org', 2);
@@ -504,7 +506,7 @@ final class OrgHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getDescendantIds
+   * Traversal visits each child at most once.
    */
   public function testDescendantCycleSkipsVisitedChild(): void {
     $root = $this->createMockGroup(10);
@@ -529,7 +531,7 @@ final class OrgHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getRootOrgId
+   * The resolver rejects a parent chain beyond the depth limit.
    */
   public function testParentDepthGuardFailsClosed(): void {
     $map = [];
@@ -551,7 +553,7 @@ final class OrgHierarchyResolverTest extends UnitTestCase {
   }
 
   /**
-   * @covers ::getDescendantIds
+   * Traversal skips branches beyond the depth limit.
    */
   public function testChildDepthGuardSkipsTooDeepBranch(): void {
     $root = $this->createMockGroup(1);

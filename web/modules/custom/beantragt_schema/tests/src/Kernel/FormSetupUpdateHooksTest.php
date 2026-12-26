@@ -8,11 +8,13 @@ use Drupal\beantragt_schema\Repository\FormSetupLog;
 use Drupal\KernelTests\KernelTestBase;
 use Drupal\user\Entity\Role;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 
 /**
  * Tests the update hooks of the guided form setup.
  */
 #[Group('beantragt_schema')]
+#[RunTestsInSeparateProcesses]
 final class FormSetupUpdateHooksTest extends KernelTestBase {
 
   /**

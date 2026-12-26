@@ -11,22 +11,21 @@ use Drupal\beantragt_group\Plugin\Validation\Constraint\JurisdictionParentRefere
 use Drupal\beantragt_group\Plugin\Validation\Constraint\JurisdictionParentReferenceConstraintValidator;
 use Drupal\group\Entity\GroupInterface;
 use Drupal\Tests\UnitTestCase;
+use PHPUnit\Framework\Attributes\CoversMethod;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
 use Symfony\Component\Validator\Context\ExecutionContextInterface;
 use Symfony\Component\Validator\Violation\ConstraintViolationBuilderInterface;
 
 /**
  * Tests jurisdiction parent reference validation.
- *
- * @group beantragt_group
- * @coversDefaultClass \Drupal\beantragt_group\Plugin\Validation\Constraint\JurisdictionParentReferenceConstraintValidator
  */
+#[Group('beantragt_group')]
+#[CoversMethod(JurisdictionParentReferenceConstraintValidator::class, 'validate')]
 final class JurisdictionParentReferenceConstraintValidatorTest extends UnitTestCase {
 
   /**
    * Tests a jurisdiction cannot reference itself as parent.
-   *
-   * @covers ::validate
    */
   public function testSelfParentReferenceIsRejected(): void {
     $constraint = new JurisdictionParentReferenceConstraint();
@@ -54,8 +53,6 @@ final class JurisdictionParentReferenceConstraintValidatorTest extends UnitTestC
 
   /**
    * Tests a different parent jurisdiction is accepted.
-   *
-   * @covers ::validate
    */
   public function testDifferentParentReferenceIsAccepted(): void {
     $context = $this->createMock(ExecutionContextInterface::class);
@@ -71,8 +68,6 @@ final class JurisdictionParentReferenceConstraintValidatorTest extends UnitTestC
 
   /**
    * The parent bundle is validated even before a jurisdiction has an ID.
-   *
-   * @covers ::validate
    */
   #[DataProvider('jurisdictionIdProvider')]
   public function testNonJurisdictionParentIsRejected(int $jurisdiction_id): void {
@@ -118,8 +113,6 @@ final class JurisdictionParentReferenceConstraintValidatorTest extends UnitTestC
 
   /**
    * Tests indirect circular parent references are rejected.
-   *
-   * @covers ::validate
    */
   public function testCircularParentReferenceIsRejected(): void {
     $constraint = new JurisdictionParentReferenceConstraint();
@@ -149,8 +142,6 @@ final class JurisdictionParentReferenceConstraintValidatorTest extends UnitTestC
 
   /**
    * Tests non-jurisdiction groups are ignored.
-   *
-   * @covers ::validate
    */
   public function testNonJurisdictionGroupIsIgnored(): void {
     $context = $this->createMock(ExecutionContextInterface::class);

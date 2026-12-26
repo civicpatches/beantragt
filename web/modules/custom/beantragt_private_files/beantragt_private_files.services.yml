@@ -5,6 +5,11 @@ services:
   beantragt_private_files.migration:
     class: Drupal\beantragt_private_files\Migration
     arguments: ['@beantragt_private_files.store', '@entity_type.manager', '@database', '@state', '@datetime.time', '@lock']
+  beantragt_private_files.deferred_file_delete:
+    class: Drupal\beantragt_private_files\DeferredFileDelete
+    arguments: ['@database', '@keyvalue.database', '@entity_type.manager', '@entity_field.manager', '@file_system', '@lock', '@datetime.time', '@logger.channel.beantragt_private_files']
+  Drupal\beantragt_private_files\DeferredFileDelete:
+    alias: beantragt_private_files.deferred_file_delete
   logger.channel.beantragt_private_files:
     parent: logger.channel_base
     arguments: ['beantragt_private_files']

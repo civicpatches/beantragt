@@ -31,7 +31,7 @@ class ApplicationEventReadState {
 
   public const RECEIPTS_TABLE = 'beantragt_application_event_receipt';
 
-  public const KINDS = ['transfer', 'scan', 'release', 'message', 'documents', 'reply', 'assigned'];
+  public const KINDS = ['transfer', 'scan', 'release', 'message', 'documents', 'reply', 'assigned', 'agent'];
   public const SINCE_SEEN = ['message', 'documents', 'reply', 'assigned', 'scan'];
 
   /**
@@ -65,6 +65,7 @@ class ApplicationEventReadState {
     private readonly ?DocumentService $documents = NULL,
     private readonly ?ScanEventIntakeSourceInterface $intakeSource = NULL,
     private readonly ?SharedAccountReadOnlyInterface $sharedAccounts = NULL,
+    private readonly ?AgentEventSourceInterface $agentSource = NULL,
   ) {}
 
   /**
@@ -270,6 +271,19 @@ class ApplicationEventReadState {
       if ($permitted === []) {
         continue;
       }
+      if ($kind === 'agent') {
+        $agent_counts = $this->agentSource?->openCountsForApplications($permitted, $account) ?? [];
+        foreach ($agent_counts as $id => $count) {
+          $numeric_app_id = (int) $id;
+          if (!isset($permitted[$numeric_app_id]) || $count < 1) {
+            continue;
+          }
+          $uuid = (string) $permitted[$numeric_app_id]->uuid();
+          $result[$uuid]['counts']['agent'] = (int) $count;
+          $result[$uuid]['newEventIds']['agent'][] = 'agent:' . $uuid;
+        }
+        continue;
+      }
       foreach ($permitted as $id => $application) {
         if ($since_seen) {
           $previous = isset($read_state[$id][$kind]) ? (int) $read_state[$id][$kind]['seen_at'] : NULL;
@@ -357,6 +371,9 @@ class ApplicationEventReadState {
       'assigned' => $account->hasPermission('view workflow assignments')
         && $this->classes->getInstanceFromDefinition(ApplicationAssignmentController::class)->viewAccess($application, $account)->isAllowed(),
       'scan' => $this->protectedGate->allows($application, $account),
+      'agent' => $this->agentSource !== NULL
+        && $application->access('update', $account)
+        && $this->protectedGate->allows($application, $account),
       default => FALSE,
     };
   }

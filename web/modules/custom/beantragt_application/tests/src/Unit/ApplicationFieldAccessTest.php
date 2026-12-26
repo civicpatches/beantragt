@@ -15,13 +15,13 @@ use Drupal\Core\Field\FieldItemListInterface;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\Tests\UnitTestCase;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
 use Psr\Log\LoggerInterface;
 
 /**
  * Tests application field access hooks.
- *
- * @group beantragt_application
  */
+#[Group('beantragt_application')]
 final class ApplicationFieldAccessTest extends UnitTestCase {
 
   /**
