@@ -123,8 +123,13 @@ final class DocgenClientTest extends UnitTestCase {
       $answer(['profile' => '2u', 'compliant' => TRUE]),
       $answer(['profile' => '2b', 'compliant' => FALSE, 'failedRules' => 2, 'failedChecks' => 5]),
     ]);
-    self::assertTrue($client->finalize($docx)['validation']['compliant']);
+    self::assertTrue($client->finalize($docx, 'Bescheid „Müller“')['validation']['compliant']);
+    $body = json_decode((string) $this->history[0]['request']->getBody(), TRUE);
+    self::assertSame(['docx' => base64_encode($docx), 'title' => 'Bescheid „Müller“'], $body);
+    // The hosting tool probes docgen with the draft alone.
     self::assertFalse($client->finalize($docx)['validation']['compliant']);
+    $body = json_decode((string) $this->history[1]['request']->getBody(), TRUE);
+    self::assertSame(['docx' => base64_encode($docx), 'title' => ''], $body);
     $failed = $client->finalize($docx)['validation'];
     self::assertFalse($failed['compliant']);
     self::assertSame(2, $failed['failedRules']);

@@ -113,7 +113,7 @@ The document service health check expects `status: ok` and reachable instances o
 
 For the first upgrade to a release with encrypted attachments, use the closed migration procedure below.
 
-An update uses the source tree of the new release. The project name `beantragt-selfhost` is set in `compose.yaml`, so the new source tree takes over the database, files and secrets from the existing volumes. `.env` and an existing `compose.override.yaml` are copied from the previous directory, and `BEANTRAGT_VERSION` is set to the new release tag. A backup of the volumes before the update allows a return to the previous version.
+An update uses the source tree of the new release. The project name `beantragt-selfhost` is set in `compose.yaml`, so the new source tree takes over the database, files and secrets from the existing volumes. `.env` and an existing `compose.override.yaml` are copied from the previous directory, and `BEANTRAGT_VERSION` is set to the new release tag. The source tree and `BEANTRAGT_VERSION` must belong to the same release: with mixed versions the document service cannot create PDF notices. A backup of the volumes before the update allows a return to the previous version.
 
 ```sh
 cd deploy/selfhost

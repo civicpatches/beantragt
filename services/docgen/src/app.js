@@ -3,7 +3,7 @@
 //   GET  /health   -> { status, gotenberg, verapdf }
 //   POST /inspect  { template }        -> { placeholders, loops, errors }
 //   POST /render   { template, data }  -> { docx, sha256, missing, sanitized }
-//   POST /finalize { docx }            -> { pdf, sha256, docxSha256, validation, sanitized }
+//   POST /finalize { docx, title? }    -> { pdf, sha256, docxSha256, validation, accessibility, sanitized }
 //
 // `sanitized.removedExternalRelationships` is an additive field: the number of
 // external relationships docgen removed from the received DOCX before use.
@@ -36,7 +36,7 @@ import { createTenantVerifier } from './auth.js';
 import { DocgenError, badRequest, overloaded, tooLarge } from './errors.js';
 import { createJobRunner } from './jobs.js';
 import { createLimiter, createTenantLimiter } from './limiter.js';
-import { convertToPdfA, upstreamHealth, validatePdfA } from './finalize.js';
+import { finalizeDocument, upstreamHealth } from './finalize.js';
 
 // Byte classes of the base64 alphabet (RFC 4648, section 4).
 const BASE64_ALPHABET = new Uint8Array(128);
@@ -139,6 +139,18 @@ function decodeDocxField(body, field, limits) {
     throw badRequest('invalid_base64', `Field "${field}" is not valid base64.`);
   }
   return Buffer.from(value, 'base64');
+}
+
+// Drupal allows 200 characters; the limit only keeps nonsense out.
+const MAX_TITLE_LENGTH = 1000;
+
+function optionalTitle(body) {
+  const title = body.title ?? '';
+  if (typeof title !== 'string' || title.length > MAX_TITLE_LENGTH) {
+    throw badRequest('invalid_request', `Field "title" must be a string of at most ${MAX_TITLE_LENGTH} characters.`);
+  }
+  // Characters XML 1.0 cannot hold, and line breaks, become a space.
+  return title.replace(/[\p{Cc}\p{Cs}\uFFFE\uFFFF]+/gu, ' ').trim();
 }
 
 function requireDataObject(body) {
@@ -257,17 +269,17 @@ export function createApp(config, dependencies = {}) {
       requireCapacity(workersAvailable, () => conversions.hasCapacity());
       const body = await readJsonBody(request, limits.maxRequestBytes);
       const received = decodeDocxField(body, 'docx', limits);
-      const { docx: draft, sanitized } = await runJob('sanitize', received);
+      const { docx: draft, titled, sanitized } = await runJob('sanitize', received, { title: optionalTitle(body) });
       // One slot per Gotenberg replica covers conversion and validation.
-      const { pdf, validation } = await conversions.run(async () => {
-        const converted = await convertToPdfA(draft, config, fetchImpl, { traceId: requestId });
-        return { pdf: converted, validation: await validatePdfA(converted, config, fetchImpl) };
-      });
+      const { pdf, validation, accessibility } = await conversions.run(
+        () => finalizeDocument(draft, config, fetchImpl, { titled, traceId: requestId, log }),
+      );
       return [200, {
         pdf: pdf.toString('base64'),
         sha256: sha256(pdf),
         docxSha256: sha256(received),
         validation,
+        accessibility,
         sanitized,
       }];
     },

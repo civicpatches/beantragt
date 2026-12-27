@@ -1253,6 +1253,13 @@ final class StaffApplicationApiController extends ControllerBase {
     if ($applicant !== []) {
       $data['applicant'] = $applicant;
     }
+    elseif (($this->fieldValue($application, 'field_applicant_email_hash') !== ''
+        || $this->fieldValue($application, 'field_applicant_email') !== '')
+      && $this->dataProtection->applicationHasProtectedIdentityLinkage($application)) {
+      // Lists, exports and the search tell "protected" from "not given". A
+      // protected case normally has only the hash of its address.
+      $data['applicantEmailProtected'] = TRUE;
+    }
     if ($crm_data !== []) {
       $data['crmData'] = $crm_data;
     }

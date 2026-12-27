@@ -853,8 +853,10 @@ final class CoverSheetLetterKernelTest extends GroupKernelTestBase {
       'sha256' => hash('sha256', $template),
       'missing' => [],
     ]);
-    $client->method('finalize')->willReturnCallback(function (string $docx): array {
+    $client->method('finalize')->willReturnCallback(function (string $docx, string $title): array {
       $cover = str_starts_with($docx, 'LH:PK');
+      $this->assertSame($cover, $title === DocumentService::COVER_TITLE);
+      $this->assertNotSame('', $title);
       if ($cover && $this->duringCoverRender !== NULL) {
         ($this->duringCoverRender)();
       }

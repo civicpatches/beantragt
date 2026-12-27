@@ -136,11 +136,20 @@ class DocgenClient {
   /**
    * Converts a DOCX into PDF/A-2b and validates it with veraPDF.
    *
+   * With a title, docgen also exports PDF/UA-1 (accessible) whenever the
+   * document allows it; the result depends on PDF/A-2b alone.
+   *
+   * @param string $docx
+   *   Draft bytes.
+   * @param string $title
+   *   Title for the PDF metadata, read out by screen readers. Without one the
+   *   document keeps its own title; the probes of the hosting tool send none.
+   *
    * @return array{pdf: string, sha256: string, docxSha256: string, validation: array{profile: string, compliant: bool, failedRules: int, failedChecks: int, summary: string}}
    *   PDF bytes, hashes and the validation result.
    */
-  public function finalize(string $docx): array {
-    $body = $this->post('/finalize', ['docx' => base64_encode($docx)]);
+  public function finalize(string $docx, string $title = ''): array {
+    $body = $this->post('/finalize', ['docx' => base64_encode($docx), 'title' => $title]);
     $pdf = $this->decodeDocument($body['pdf'] ?? NULL, self::MAX_PDF_BYTES);
     $sha256 = hash('sha256', $pdf);
     $docx_sha256 = hash('sha256', $docx);

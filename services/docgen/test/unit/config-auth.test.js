@@ -173,4 +173,16 @@ describe('summarizeVeraPdfReport', () => {
     assert.equal(result.compliant, false);
     assert.match(result.summary, /Unexpected validation profile/u);
   });
+
+  it('accepts no PDF/A-2b result as proof of PDF/UA-1', () => {
+    const report = { report: { jobs: [{ validationResult: [{
+      compliant: true,
+      jobEndStatus: 'normal',
+      profileName: 'PDF/A-2b validation profile',
+      statement: 'ok',
+      details: { failedRules: 0, failedChecks: 0 },
+    }] }] } };
+    assert.equal(summarizeVeraPdfReport(report, '2b').compliant, true);
+    assert.equal(summarizeVeraPdfReport(report, 'ua1').compliant, false);
+  });
 });

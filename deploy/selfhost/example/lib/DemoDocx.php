@@ -55,7 +55,7 @@ final class DemoDocx {
   public static function letter(array $letter): string {
     $blocks = array_merge(
       [self::MARKER, ''],
-      [['text' => $letter['subject'], 'bold' => TRUE, 'size' => 24]],
+      [['text' => $letter['subject'], 'heading' => 1, 'size' => 24]],
       $letter['body'],
     );
     $bytes = self::rewrite(DocxWriter::build($blocks), self::addressBlock($letter['recipient'], $letter['info']), $letter['footer']);

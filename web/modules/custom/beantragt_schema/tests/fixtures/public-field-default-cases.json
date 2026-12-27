@@ -815,6 +815,24 @@
     "valid": true
   },
   {
+    "name": "iban lower case valid",
+    "field": {
+      "type": "text",
+      "format": "iban"
+    },
+    "value": "gb29 nwbk 6016 1331 9268 19",
+    "valid": true
+  },
+  {
+    "name": "iban with two digits swapped",
+    "field": {
+      "type": "text",
+      "format": "iban"
+    },
+    "value": "DE89 3704 0044 0532 0310 00",
+    "valid": false
+  },
+  {
     "name": "iban invalid",
     "field": {
       "type": "text",

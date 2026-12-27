@@ -43,7 +43,7 @@ function rejected(code, message) {
   return unprocessable(code, message);
 }
 
-function parseXml(text, partName) {
+export function parseXml(text, partName) {
   if (/<!DOCTYPE/iu.test(text)) {
     throw rejected('docx_forbidden_content', `XML part ${partName} declares a DTD.`);
   }

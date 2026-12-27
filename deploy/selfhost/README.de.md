@@ -113,7 +113,7 @@ Der Dokumentendienst erwartet im Gesundheitscheck `status: ok` und erreichbare I
 
 Beim ersten Upgrade auf ein Release mit verschlüsselten Anlagen gilt das Verfahren im geschlossenen Wartungsfenster weiter unten.
 
-Ein Update verwendet den Quellbaum des neuen Releases. Der Projektname `beantragt-selfhost` steht in `compose.yaml`, deshalb übernimmt der neue Quellbaum Datenbank, Dateien und Geheimnisse aus den bestehenden Volumes. `.env` und eine vorhandene `compose.override.yaml` werden aus dem bisherigen Verzeichnis übernommen, `BEANTRAGT_VERSION` wird auf den neuen Release-Tag gesetzt. Eine Sicherung der Volumes vor dem Update erlaubt die Rückkehr zur vorherigen Version.
+Ein Update verwendet den Quellbaum des neuen Releases. Der Projektname `beantragt-selfhost` steht in `compose.yaml`, deshalb übernimmt der neue Quellbaum Datenbank, Dateien und Geheimnisse aus den bestehenden Volumes. `.env` und eine vorhandene `compose.override.yaml` werden aus dem bisherigen Verzeichnis übernommen, `BEANTRAGT_VERSION` wird auf den neuen Release-Tag gesetzt. Quellbaum und `BEANTRAGT_VERSION` müssen zum selben Release gehören: Bei gemischten Ständen kann der Dokumentendienst keine PDF-Bescheide erzeugen. Eine Sicherung der Volumes vor dem Update erlaubt die Rückkehr zur vorherigen Version.
 
 ```sh
 cd deploy/selfhost

@@ -758,7 +758,8 @@ final class DocumentReleaseKernelTest extends GroupKernelTestBase {
 
     // Preview: the application is deleted while docgen converts.
     $client = $this->createMock(DocgenClient::class);
-    $client->method('finalize')->willReturnCallback(function () use ($before): array {
+    $client->method('finalize')->willReturnCallback(function (string $docx, string $title) use ($before): array {
+      self::assertSame($before['title'], $title);
       $this->current = NULL;
       return [
         'pdf' => "%PDF-1.7\n% new\n%%EOF",

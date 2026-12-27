@@ -98,6 +98,31 @@ final class DocxWriterCardTest extends UnitTestCase {
   }
 
   /**
+   * Headings carry a heading style, the first table row is a header row.
+   *
+   * Both survive into the tagged PDF (H1, H2, TH); bold text alone does not.
+   */
+  public function testHeadingsAndHeaderRow(): void {
+    $bytes = DocxWriter::build([
+      ['text' => 'Bescheid', 'heading' => 1, 'size' => 28, 'align' => 'center'],
+      ['text' => 'Begründung', 'heading' => 2],
+      ['table' => [['Angabe', 'Wert'], ['A', 'B']]],
+      ['table' => [['Einzeln', 'Zeile']]],
+    ]);
+    $xml = $this->part($bytes, 'word/document.xml');
+    $this->assertStringContainsString('<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:sz w:val="28"/></w:rPr><w:t xml:space="preserve">Bescheid</w:t></w:r></w:p>', $xml);
+    $this->assertStringContainsString('<w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t xml:space="preserve">Begründung</w:t></w:r></w:p>', $xml);
+    $this->assertSame(1, substr_count($xml, '<w:tr><w:trPr><w:tblHeader/></w:trPr>'));
+    $this->assertLessThan(strpos($xml, 'Angabe'), strpos($xml, '<w:tblHeader/>'));
+    $this->assertGreaterThan(strrpos($xml, '<w:tblHeader/>'), strpos($xml, 'Einzeln'));
+
+    $styles = $this->part($bytes, 'word/styles.xml');
+    foreach ([1, 2, 3] as $level) {
+      $this->assertStringContainsString('<w:style w:type="paragraph" w:styleId="Heading' . $level . '"><w:name w:val="heading ' . $level . '"/><w:pPr><w:outlineLvl w:val="' . ($level - 1) . '"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>', $styles);
+    }
+  }
+
+  /**
    * Unusable card and paragraph options are refused.
    */
   public function testInvalidOptionsAreRefused(): void {
@@ -116,6 +141,8 @@ final class DocxWriterCardTest extends UnitTestCase {
       'padding' => ['card' => [['a']], 'widths' => [1000], 'padding' => -1],
       'paragraph align' => ['text' => 'a', 'align' => 'middle'],
       'paragraph color' => ['text' => 'a', 'color' => '12345'],
+      'heading level' => ['text' => 'a', 'heading' => 4],
+      'heading string' => ['text' => 'a', 'heading' => '1"/><w:x'],
     ] as $case => $block) {
       try {
         DocxWriter::build([$block]);

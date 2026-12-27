@@ -162,6 +162,7 @@ class ApplicantManagerTest extends UnitTestCase {
       'only letters' => ['ABCDEFGH'],
       'empty after country' => ['DE'],
       'special characters' => ['DE89-3704-0044'],
+      'wrong check digits' => ['DE88370400440532013000'],
     ];
   }
 

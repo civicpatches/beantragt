@@ -382,7 +382,7 @@ final class PublicApplicationSubmissionValidator {
     }
     return match ($field['format']) {
       'postal_code' => preg_match('/^[0-9]{5}$/', $value) === 1,
-      'iban' => preg_match('/^[A-Za-z]{2}[0-9]{2}[A-Za-z0-9 ]{11,30}$/', $value) === 1,
+      'iban' => PublicFieldContract::isValidIban($value),
       'bic' => preg_match('/^[A-Za-z]{6}[A-Za-z0-9]{2}([A-Za-z0-9]{3})?$/', $value) === 1,
       'tax_id' => preg_match('/^[0-9]{11}$/', $value) === 1,
       'url' => filter_var($value, FILTER_VALIDATE_URL) !== FALSE

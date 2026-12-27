@@ -245,6 +245,79 @@ final class TenantMailBrandingTest extends GroupKernelTestBase {
   }
 
   /**
+   * The button of every shipped template opens the link of its text.
+   */
+  public function testButtonOpensTheLinkOfTheText(): void {
+    $links = [
+      '@confirmation_url' => 'https://forms.example.test/musterstadt/confirm/abc',
+      '@citizen_application_url' => 'https://forms.example.test/musterstadt/meine-antraege/1',
+      '@admin_application_url' => 'https://forms.example.test/musterstadt/admin/applications/1',
+    ];
+    foreach ($this->shippedTemplates() as $name => [$locale, $key, $template]) {
+      $expected = array_values(array_filter(
+        $links,
+        static fn(string $token): bool => str_contains($template['body'], $token),
+        ARRAY_FILTER_USE_KEY,
+      ));
+      // A name or a note may contain a link. It must never become the button.
+      $html = $this->renderTemplate($locale, $key, $template, $links + [
+        '@full_name' => 'https://phishing.example.test',
+        '@note' => 'https://phishing.example.test',
+      ]);
+      preg_match_all('/<a\b[^>]*href="([^"]+)"/', $html, $buttons);
+      self::assertSame($expected, array_values(array_unique($buttons[1])), $name);
+    }
+  }
+
+  /**
+   * No shipped template shows a person label without a person.
+   */
+  public function testLinesWithoutPersonAreLeftOut(): void {
+    $empty = ['@full_name' => '', '@assigned_to' => '', '@assigned_team' => ''];
+    $label = '/^(?:Antragsteller|Applicant|Zugewiesen an|Assigned to):.*$/mu';
+    foreach ($this->shippedTemplates() as $name => [$locale, $key, $template]) {
+      $expected = preg_match_all($label, $template['body']);
+      $message = ['langcode' => $locale, 'body' => []];
+      \beantragt_notification_mail($key, $message, ['resolvedTemplate' => $template, 'replacements' => $empty]);
+      self::assertDoesNotMatchRegularExpression($label, $message['body'][0], $name);
+
+      $message = ['langcode' => $locale, 'body' => []];
+      \beantragt_notification_mail($key, $message, [
+        'resolvedTemplate' => $template,
+        'replacements' => ['@full_name' => 'Alex Kim', '@assigned_to' => 'Sam Muster'] + $empty,
+      ]);
+      self::assertSame($expected, preg_match_all($label, $message['body'][0]), $name);
+    }
+  }
+
+  /**
+   * Yields every shipped German and English mail template.
+   *
+   * @return iterable<string, array{string, string, array{subject: string, body: string}}>
+   *   Locale, template key and template by name.
+   */
+  private function shippedTemplates(): iterable {
+    $config = dirname(__DIR__, 3) . '/config/install/';
+    foreach (['de' => '', 'en' => 'language/en/'] as $locale => $path) {
+      foreach (Yaml::parseFile($config . $path . 'beantragt_notification.mail.yml') as $key => $template) {
+        if (is_array($template) && isset($template['subject'], $template['body'])) {
+          yield "$locale/$key" => [$locale, $key, $template];
+        }
+      }
+    }
+  }
+
+  /**
+   * Renders one template to HTML the way a sent mail is rendered.
+   */
+  private function renderTemplate(string $locale, string $key, array $template, array $replacements): string {
+    $params = ['resolvedTemplate' => $template, 'replacements' => $replacements];
+    $message = ['langcode' => $locale, 'body' => [], 'params' => $params];
+    \beantragt_notification_mail($key, $message, $params);
+    return $this->container->get('beantragt_notification.html_renderer')->render([], $message)['html'];
+  }
+
+  /**
    * Returns the branding service under test.
    */
   private function branding(): TenantMailBranding {

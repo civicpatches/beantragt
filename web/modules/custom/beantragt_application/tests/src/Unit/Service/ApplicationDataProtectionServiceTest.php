@@ -469,6 +469,50 @@ final class ApplicationDataProtectionServiceTest extends UnitTestCase {
   }
 
   /**
+   * Only the applicant's own address receives mail about a protected case.
+   *
+   * @param array<int, array<string, mixed>> $fields
+   *   Schema fields next to the sensitive one.
+   * @param array<string, string> $data
+   *   Submitted answers.
+   * @param string|null $expected
+   *   Expected applicant address.
+   */
+  #[DataProvider('applicantEmailCases')]
+  public function testProtectedApplicantEmailIgnoresThirdPartyFields(array $fields, array $data, ?string $expected): void {
+    $schema = $this->schema([
+      ...$fields,
+      ['id' => 'diagnosis', 'type' => 'text', 'label' => 'Diagnose', 'sensitive' => TRUE],
+    ]);
+    $application = $this->createApplicationForProtection(
+      json_encode($this->service->protectData($data + ['diagnosis' => 'x'], $schema), JSON_THROW_ON_ERROR),
+      $schema,
+    );
+
+    $this->assertSame($expected, $this->service->protectedApplicantEmail($application));
+  }
+
+  /**
+   * Provides email fields, answers and the address of the applicant.
+   */
+  public static function applicantEmailCases(): iterable {
+    $business = ['id' => 'business_email', 'type' => 'email', 'label' => 'E-Mail des Betriebs'];
+    $own = ['id' => 'email', 'type' => 'email', 'label' => 'E-Mail', 'crm_key' => 'person.email'];
+    yield 'stored sign-in address wins over a business field' => [
+      [$business],
+      ['business_email' => 'shop@example.test', 'applicant_email' => 'ada@example.test'],
+      'ada@example.test',
+    ];
+    yield 'own field after a business field' => [
+      [$business, $own],
+      ['business_email' => 'shop@example.test', 'email' => 'ada@example.test'],
+      'ada@example.test',
+    ];
+    yield 'business field alone' => [[$business], ['business_email' => 'shop@example.test'], NULL];
+    yield 'sensitive field' => [[['sensitive' => TRUE] + $own], ['email' => 'third@example.test'], NULL];
+  }
+
+  /**
    * Protected identity linkage derives hashes, clears cleartext side channels.
    */
   public function testProtectApplicationIdentityLinkageHashesAndClearsSidechannels(): void {

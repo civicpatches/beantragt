@@ -10,12 +10,12 @@ namespace Drupal\beantragt_docgen\Docx;
  * Used for the base template of the placeholder sample download, for the
  * demo template and in tests. The content stays reviewable here; the only
  * binary part is an optional letterhead image (option header_image, a PNG
- * the caller passes). Blocks are paragraphs (string or ['text', 'bold',
- * 'size', 'align', 'color']), tables (['table' => rows], each row a list of
- * cell texts; a row whose first cell opens a loop and whose last cell closes
- * it repeats per item in docxtemplater) and cards (['card' => rows], a
- * framed, fixed-width table with shaded and spanned cells, for printable
- * cards such as a parking permit; see card()).
+ * the caller passes). Blocks are paragraphs (string or ['text', 'heading',
+ * 'bold', 'size', 'align', 'color']), tables (['table' => rows], each row a
+ * list of cell texts; a row whose first cell opens a loop and whose last
+ * cell closes it repeats per item in docxtemplater) and cards (['card' =>
+ * rows], a framed, fixed-width table with shaded and spanned cells, for
+ * printable cards such as a parking permit; see card()).
  */
 final class DocxWriter {
 
@@ -26,6 +26,10 @@ final class DocxWriter {
   private const PIC = 'http://schemas.openxmlformats.org/drawingml/2006/picture';
   private const HEADER_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml';
   private const ALIGNMENTS = ['left', 'center', 'right', 'both'];
+  /**
+   * Heading levels; screen readers find a heading by its style, not by bold.
+   */
+  private const HEADINGS = [1, 2, 3];
   private const BORDER_STYLES = ['single', 'double', 'dashed', 'dotted'];
 
   /**
@@ -41,6 +45,11 @@ final class DocxWriter {
   public static function build(array $blocks, array $options = []): string {
     if (!class_exists(\ZipArchive::class)) {
       throw new \RuntimeException('ext-zip is required to build DOCX files.');
+    }
+    $headings = '';
+    foreach (self::HEADINGS as $level) {
+      $headings .= '<w:style w:type="paragraph" w:styleId="Heading' . $level . '"><w:name w:val="heading ' . $level . '"/>'
+        . '<w:pPr><w:outlineLvl w:val="' . ($level - 1) . '"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>';
     }
     $image = isset($options['header_image']) ? self::headerImage($options['header_image']) : NULL;
     $body = '';
@@ -78,7 +87,7 @@ final class DocxWriter {
       . '<w:styles xmlns:w="' . self::W . '"><w:docDefaults><w:rPrDefault><w:rPr>'
       . '<w:rFonts w:ascii="Liberation Sans" w:hAnsi="Liberation Sans" w:cs="Liberation Sans"/>'
       . '<w:sz w:val="22"/><w:lang w:val="de-DE"/></w:rPr></w:rPrDefault>'
-      . '<w:pPrDefault><w:pPr><w:spacing w:after="120"/></w:pPr></w:pPrDefault></w:docDefaults></w:styles>',
+      . '<w:pPrDefault><w:pPr><w:spacing w:after="120"/></w:pPr></w:pPrDefault></w:docDefaults>' . $headings . '</w:styles>',
       'word/document.xml' => '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
       . '<w:document xmlns:w="' . self::W . '" xmlns:r="' . self::R . '"><w:body>'
       . $body
@@ -174,19 +183,26 @@ final class DocxWriter {
    * Renders one paragraph.
    *
    * @param string|array<string, mixed> $block
-   *   Text or ['text' => string, 'bold' => bool, 'size' => half points,
-   *   'align' => left|center|right|both, 'color' => RRGGBB].
+   *   Text or ['text' => string, 'heading' => 1|2|3 (bold by its style),
+   *   'bold' => bool, 'size' => half points, 'align' =>
+   *   left|center|right|both, 'color' => RRGGBB].
    */
   private static function paragraph(string|array $block): string {
     $text = is_array($block) ? (string) ($block['text'] ?? '') : $block;
     $paragraph_properties = '';
     $properties = '';
     if (is_array($block)) {
+      if (isset($block['heading'])) {
+        if (!in_array($block['heading'], self::HEADINGS, TRUE)) {
+          throw new \InvalidArgumentException('heading must be one of ' . implode(', ', self::HEADINGS) . '.');
+        }
+        $paragraph_properties .= '<w:pStyle w:val="Heading' . $block['heading'] . '"/>';
+      }
       if (isset($block['align'])) {
         if (!in_array($block['align'], self::ALIGNMENTS, TRUE)) {
           throw new \InvalidArgumentException('align must be one of ' . implode(', ', self::ALIGNMENTS) . '.');
         }
-        $paragraph_properties = '<w:pPr><w:jc w:val="' . $block['align'] . '"/></w:pPr>';
+        $paragraph_properties .= '<w:jc w:val="' . $block['align'] . '"/>';
       }
       if (!empty($block['bold'])) {
         $properties .= '<w:b/>';
@@ -198,6 +214,7 @@ final class DocxWriter {
         $properties .= '<w:sz w:val="' . (int) $block['size'] . '"/>';
       }
     }
+    $paragraph_properties = $paragraph_properties === '' ? '' : '<w:pPr>' . $paragraph_properties . '</w:pPr>';
     $run_properties = $properties === '' ? '' : '<w:rPr>' . $properties . '</w:rPr>';
     return '<w:p>' . $paragraph_properties . '<w:r>' . $run_properties . '<w:t xml:space="preserve">' . self::escape($text) . '</w:t></w:r></w:p>';
   }
@@ -332,7 +349,7 @@ final class DocxWriter {
     }
     $xml .= '</w:tblGrid>';
     foreach (array_values($rows) as $row_index => $row) {
-      $xml .= '<w:tr>';
+      $xml .= '<w:tr>' . ($row_index === 0 && count($rows) > 1 ? '<w:trPr><w:tblHeader/></w:trPr>' : '');
       foreach (array_values($row) as $cell_index => $cell) {
         $xml .= '<w:tc><w:tcPr><w:tcW w:w="' . $widths[$cell_index] . '" w:type="dxa"/></w:tcPr>'
           . self::paragraph(['text' => (string) $cell, 'bold' => $row_index === 0]) . '</w:tc>';

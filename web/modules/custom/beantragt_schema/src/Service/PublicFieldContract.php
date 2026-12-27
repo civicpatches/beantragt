@@ -178,6 +178,26 @@ final class PublicFieldContract {
   }
 
   /**
+   * Checks the shape and the check digits of an IBAN (ISO 13616, mod 97).
+   *
+   * Spaces and lower case are fine. The check digits catch a typing error
+   * before a payment fails; whether the account exists stays unknown.
+   */
+  public static function isValidIban(string $value): bool {
+    if (preg_match('/^[A-Za-z]{2}[0-9]{2}[A-Za-z0-9 ]{11,30}$/D', $value) !== 1) {
+      return FALSE;
+    }
+    $iban = strtoupper(str_replace(' ', '', $value));
+    $remainder = 0;
+    foreach (str_split(substr($iban, 4) . substr($iban, 0, 4)) as $character) {
+      $remainder = ctype_digit($character)
+        ? ($remainder * 10 + (int) $character) % 97
+        : ($remainder * 100 + ord($character) - 55) % 97;
+    }
+    return $remainder === 1;
+  }
+
+  /**
    * Resolves the effective number of attachments for one file field.
    *
    * @param array<string, mixed> $field

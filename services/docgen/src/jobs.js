@@ -91,7 +91,7 @@ export function createJobRunner(config, options = {}) {
   /**
    * @param {'inspect'|'render'|'sanitize'} operation
    * @param {Buffer} docx Received DOCX bytes.
-   * @param {object} [data] Render data (render only).
+   * @param {object} [data] Render data (render) or `{ title }` (sanitize).
    */
   function runJob(operation, docx, data = undefined) {
     return limiter.run(() => execute(operation, docx, data));

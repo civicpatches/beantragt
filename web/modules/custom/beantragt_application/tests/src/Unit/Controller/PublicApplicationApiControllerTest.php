@@ -1427,7 +1427,9 @@ final class PublicApplicationApiControllerTest extends UnitTestCase {
     $this->assertSame('Ada Lovelace', $data['full_name']);
     $this->assertSame('ada@example.org', $data['email']);
     $this->assertArrayNotHasKey('applicant_full_name', $data);
-    $this->assertArrayNotHasKey('applicant_email', $data);
+    // The presave hook encrypts this copy. Without it the case would keep no
+    // usable address, because a sensitive field is never the applicant's.
+    $this->assertSame('ada@example.org', $data['applicant_email']);
     $this->assertArrayNotHasKey('field_applicant_email', $created_values);
   }
 
@@ -1475,7 +1477,7 @@ final class PublicApplicationApiControllerTest extends UnitTestCase {
     $application->expects($this->once())->method('save');
     $application->expects($this->once())
       ->method('setSupplementalIdentityFields')
-      ->with($expect_supplemental ? ['applicant_full_name'] : []);
+      ->with([$expect_supplemental ? 'applicant_full_name' : 'applicant_email']);
     $application->method('uuid')->willReturn('d01e79f8-11a8-4a01-8b4d-67f0f1f5e81f');
     $application->method('getReferenceNumber')->willReturn('MS-BB-2026-00001');
     $created_values = [];
@@ -1519,6 +1521,7 @@ final class PublicApplicationApiControllerTest extends UnitTestCase {
     }
     else {
       $this->assertArrayNotHasKey('applicant_full_name', $data);
+      $this->assertSame('ada@example.org', $data['applicant_email']);
       $this->assertArrayNotHasKey('field_applicant_email', $created_values);
     }
   }
@@ -1672,7 +1675,8 @@ final class PublicApplicationApiControllerTest extends UnitTestCase {
                       $data = json_decode((string) $values['field_data'], TRUE);
                       $this->assertSame('Ada Lovelace', $data['full_name']);
                       $this->assertSame('third-party@example.org', $data['email']);
-                      $this->assertArrayNotHasKey('applicant_email', $data);
+                      // The address of the contact block, not the field.
+                      $this->assertSame('ada@example.org', $data['applicant_email']);
                       $this->assertArrayNotHasKey('field_applicant_email', $values);
                       $this->assertMatchesRegularExpression('/^[a-f0-9]{64}$/', (string) $values['field_applicant_email_hash']);
                       return TRUE;

@@ -4,6 +4,7 @@ import { createServer, request as httpRequest } from 'node:http';
 import { after, before, beforeEach, describe, it } from 'node:test';
 import PizZip from 'pizzip';
 import { createApp, guardRequestHandler, isCanonicalBase64 } from '../../src/app.js';
+import { finalizeDocument } from '../../src/finalize.js';
 import { buildDocx } from '../helpers/docx-fixture.js';
 import { TEST_TOKEN, testConfig } from '../helpers/config.js';
 
@@ -27,11 +28,23 @@ function sha256(buffer) {
 }
 
 /** Records upstream calls and answers like Gotenberg and veraPDF-rest. */
+/** A veraPDF-rest answer for one profile. */
+function report(profile, compliant, ruleSummaries = []) {
+  return { report: { jobs: [{ validationResult: [{
+    compliant,
+    jobEndStatus: 'normal',
+    profileName: `${profile} validation profile`,
+    statement: `PDF file is ${compliant ? '' : 'not '}compliant with Validation Profile requirements.`,
+    details: { failedRules: ruleSummaries.length, failedChecks: ruleSummaries.length, ruleSummaries },
+  }] }] } };
+}
+
 function createUpstream() {
   const upstream = {
     calls: [],
     gotenbergResponse: () => new Response(FAKE_PDF, { status: 200, headers: { 'Content-Type': 'application/pdf' } }),
     verapdfResponse: () => Response.json(COMPLIANT_REPORT),
+    accessibilityResponse: () => Response.json(report('PDF/UA-1', true)),
     healthy: true,
   };
   upstream.fetch = async (url, init = {}) => {
@@ -55,6 +68,9 @@ function createUpstream() {
     }
     if (target.host === 'verapdf.test:8080' && target.pathname === '/api/validate/2b') {
       return upstream.verapdfResponse();
+    }
+    if (target.host === 'verapdf.test:8080' && target.pathname === '/api/validate/ua1') {
+      return upstream.accessibilityResponse();
     }
     return new Response('unexpected upstream call', { status: 599 });
   };
@@ -277,7 +293,7 @@ describe('docgen HTTP API', () => {
       const response = await call('POST', '/finalize', { docx: draft.toString('base64') });
       assert.equal(response.status, 200);
       const body = await response.json();
-      assert.deepEqual(Object.keys(body).sort(), ['docxSha256', 'pdf', 'sanitized', 'sha256', 'validation']);
+      assert.deepEqual(Object.keys(body).sort(), ['accessibility', 'docxSha256', 'pdf', 'sanitized', 'sha256', 'validation']);
       assert.deepEqual(body.sanitized, { removedExternalRelationships: 0 });
       assert.equal(Buffer.from(body.pdf, 'base64').toString(), FAKE_PDF.toString());
       assert.equal(body.sha256, sha256(FAKE_PDF));
@@ -290,11 +306,20 @@ describe('docgen HTTP API', () => {
         summary: 'PDF file is compliant with Validation Profile requirements.',
       });
 
+      assert.deepEqual(body.accessibility, {
+        profile: 'ua1',
+        compliant: false,
+        failedRules: 0,
+        failedChecks: 0,
+        summary: 'Not checked: the document has no title.',
+      });
+
+      assert.equal(upstream.calls.length, 2);
       const [convert, validate] = upstream.calls;
       assert.equal(convert.url, 'http://gotenberg.test:3000/forms/libreoffice/convert');
       assert.equal(convert.method, 'POST');
       assert.equal(convert.headers.Authorization, `Basic ${Buffer.from('docgen:gotenberg-test-password').toString('base64')}`);
-      assert.equal(convert.form.pdfa, 'PDF/A-2b');
+      assert.equal(convert.form.nativePdfa, 'PDF/A-2b');
       assert.equal(convert.form.files.name, 'document.docx');
       assert.equal(Object.keys(convert.form).length, 2, 'no downloadFrom, webhook or other fields');
 
@@ -302,6 +327,111 @@ describe('docgen HTTP API', () => {
       assert.equal(validate.headers.Accept, 'application/json');
       assert.equal(validate.form.file.bytes.toString(), FAKE_PDF.toString());
       assert.ok(upstream.calls.every(item => !item.url.includes('/api/validate/url')));
+    });
+
+    it('exports a titled document as PDF/UA-1 when veraPDF confirms both profiles', async () => {
+      const draft = buildDocx();
+      const response = await call('POST', '/finalize', { docx: draft.toString('base64'), title: ' Bescheid\n„Müller & Söhne“ <1>\u0000 ' });
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      assert.equal(body.accessibility.compliant, true);
+      assert.equal(body.accessibility.profile, 'ua1');
+      assert.equal(body.validation.compliant, true);
+      assert.equal(body.docxSha256, sha256(draft), 'the hash stays the one of the received draft');
+
+      const [convert, accessibility, validate] = upstream.calls;
+      assert.equal(upstream.calls.length, 3, 'one conversion, two checks');
+      assert.equal(convert.form.nativePdfa, 'PDF/A-2b');
+      assert.equal(convert.form.nativePdfua, 'PDF/UA-1');
+      assert.equal(accessibility.url, 'http://verapdf.test:8080/api/validate/ua1');
+      assert.equal(validate.url, 'http://verapdf.test:8080/api/validate/2b');
+      const core = new PizZip(convert.form.files.bytes).file('docProps/beantragt-core.xml').asText();
+      assert.match(core, /<dc:title>Bescheid „Müller &amp; Söhne“ &lt;1(&gt;|>)<\/dc:title>/u);
+    });
+
+    for (const [label, change, summary] of [
+      ['PDF/UA-1', { accessibilityResponse: () => Response.json(report('PDF/UA-1', false, [{ status: 'failed', clause: '7.3', testNumber: 1 }])) }, /7\.3-1/u],
+      ['PDF/A-2b', { answers: [false, true] }, /not PDF\/A-2b compliant/u],
+    ]) {
+      it(`exports again without the PDF/UA claim when the first PDF fails ${label}`, async () => {
+        Object.assign(upstream, change);
+        if (change.answers) {
+          const answers = [...change.answers];
+          upstream.verapdfResponse = () => Response.json(report('PDF/A-2b', answers.shift()));
+        }
+        const pdfs = [Buffer.from('%PDF-1.7 tagged'), Buffer.from('%PDF-1.7 plain')];
+        upstream.gotenbergResponse = () => new Response(pdfs.shift(), { status: 200 });
+        const body = await (await call('POST', '/finalize', { docx: buildDocx().toString('base64'), title: 'Bescheid' })).json();
+        assert.equal(Buffer.from(body.pdf, 'base64').toString(), '%PDF-1.7 plain');
+        assert.equal(body.validation.compliant, true, 'release still depends on PDF/A-2b alone');
+        assert.equal(body.accessibility.compliant, false);
+        assert.match(body.accessibility.summary, summary);
+        const conversions = upstream.calls.filter(item => item.url.endsWith('/convert'));
+        assert.deepEqual(conversions.map(item => item.form.nativePdfua), ['PDF/UA-1', undefined]);
+        assert.equal(upstream.calls.at(-1).form.file.bytes.toString(), '%PDF-1.7 plain', 'the delivered PDF is the checked one');
+      });
+    }
+
+    for (const [label, change, code] of [
+      ['conversion fails', { gotenberg: () => new Response('boom', { status: 500 }) }, 'converter_failed'],
+      ['PDF is too large', { gotenberg: () => new Response(Buffer.concat([FAKE_PDF, Buffer.alloc(21 * 1024 * 1024)]), { status: 200 }) }, 'pdf_too_large'],
+      ['queue is full', { gotenberg: () => new Response('full', { status: 503 }) }, 'docgen_busy'],
+      ['check fails', { accessibilityResponse: () => new Response('boom', { status: 500 }) }, 'validator_failed'],
+    ]) {
+      it(`falls back to plain PDF/A-2b when only the PDF/UA-1 ${label}`, async () => {
+        const answers = [change.gotenberg, () => new Response(FAKE_PDF, { status: 200 })].filter(Boolean);
+        upstream.gotenbergResponse = () => (answers.length > 1 ? answers.shift() : answers[0])();
+        upstream.accessibilityResponse = change.accessibilityResponse ?? upstream.accessibilityResponse;
+        const response = await call('POST', '/finalize', { docx: buildDocx().toString('base64'), title: 'Bescheid' });
+        assert.equal(response.status, 200);
+        const body = await response.json();
+        assert.equal(body.validation.compliant, true);
+        assert.equal(body.accessibility.compliant, false);
+        assert.match(body.accessibility.summary, new RegExp(code, 'u'));
+        assert.equal(upstream.calls.filter(item => item.url.endsWith('/convert')).at(-1).form.nativePdfua, undefined);
+        const warnings = logs.filter(line => line.level === 'warn');
+        assert.deepEqual(warnings.map(line => line.reason), [code]);
+        assert.equal(warnings[0].requestId, response.headers.get('x-request-id'));
+      });
+    }
+
+    it('still reports an outage that also hits the plain conversion', async () => {
+      upstream.gotenbergResponse = () => new Response('full', { status: 503 });
+      const response = await call('POST', '/finalize', { docx: buildDocx().toString('base64'), title: 'Bescheid' });
+      assert.equal(response.status, 503);
+      assert.equal((await response.json()).error, 'docgen_busy');
+    });
+
+    // The limit of the test is far below the 70 s of a plain conversion.
+    for (const stage of ['headers', 'body']) {
+      it(`gives the PDF/UA-1 attempt a budget of its own (${stage} stall)`, { timeout: 5000 }, async () => {
+        const calls = [];
+        const lines = [];
+        const slow = (url, init) => {
+          calls.push(init.body.get('nativePdfua'));
+          if (init.body.get('nativePdfua') !== 'PDF/UA-1') {
+            return upstream.fetch(url, init);
+          }
+          const aborted = new Promise((resolve, reject) => {
+            init.signal.addEventListener('abort', () => reject(init.signal.reason));
+          });
+          return stage === 'headers' ? aborted : new Response(new ReadableStream({ pull: () => aborted }));
+        };
+        const result = await finalizeDocument(buildDocx(), testConfig(), slow, { titled: true, budgetMs: 50, log: line => lines.push(line) });
+        assert.equal(result.validation.compliant, true);
+        assert.equal(result.accessibility.summary, 'Not checked: the PDF/UA-1 export failed (budget_exceeded).');
+        assert.deepEqual(lines.map(line => line.reason), ['budget_exceeded']);
+        assert.deepEqual(calls, ['PDF/UA-1', null, null]);
+      });
+    }
+
+    it('rejects a title that is no string or too long', async () => {
+      for (const title of [7, ['x'], { a: 1 }, 'x'.repeat(1001)]) {
+        const response = await call('POST', '/finalize', { docx: buildDocx().toString('base64'), title });
+        assert.equal(response.status, 400);
+        assert.equal((await response.json()).error, 'invalid_request');
+      }
+      assert.equal(upstream.calls.length, 0);
     });
 
     it('sends the sanitized DOCX to the converter but hashes the received one', async () => {

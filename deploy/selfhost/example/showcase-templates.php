@@ -412,11 +412,11 @@ function beantragt_showcase_docgen_handout_directory(): string {
  */
 function beantragt_showcase_docgen_definitions(): array {
   $remedy_a = [
-    ['text' => 'Rechtsbehelfsbelehrung', 'bold' => TRUE],
+    ['text' => 'Rechtsbehelfsbelehrung', 'heading' => 2],
     'Gegen diesen Bescheid kann innerhalb eines Monats nach Bekanntgabe Widerspruch erhoben werden. Der Widerspruch ist schriftlich oder zur Niederschrift bei der Stadt Musterstadt, Bürgerbüro, Rathausplatz 1, 12345 Musterstadt, einzulegen.',
   ];
   $remedy_b = [
-    ['text' => 'Rechtsbehelfsbelehrung', 'bold' => TRUE],
+    ['text' => 'Rechtsbehelfsbelehrung', 'heading' => 2],
     'Gegen diesen Bescheid kann innerhalb eines Monats nach Bekanntgabe Widerspruch erhoben werden. Der Widerspruch ist schriftlich oder zur Niederschrift bei der Stadt Musterstadt, Hauptamt, Rathausplatz 1, 12345 Musterstadt, einzulegen.',
   ];
   $area_table = [
@@ -489,11 +489,11 @@ function beantragt_showcase_docgen_definitions(): array {
           'body' => array_merge([
             'auf Ihren Antrag vom {vorgang.eingang} erteilen wir Ihnen die widerrufliche Erlaubnis, die folgende Fläche des öffentlichen Straßenlandes für Tische und Stühle Ihres Betriebs zu nutzen:',
             $area_table,
-            ['text' => 'Auflagen', 'bold' => TRUE],
+            ['text' => 'Auflagen', 'heading' => 2],
             // Plan 5.5: square brackets, so docgen leaves the paragraph alone
             // and the clerk writes the conditions in Word.
             '[Bitte hier die Auflagen für diese Fläche eintragen]',
-            ['text' => 'Hinweise', 'bold' => TRUE],
+            ['text' => 'Hinweise', 'heading' => 2],
             'Neben der Fläche muss ein Gehweg von mindestens 1,50 Metern frei bleiben. Hauseingänge, Einfahrten, Hydranten und Schächte bleiben frei. Die Erlaubnis ist widerruflich; bei Bauarbeiten oder Veranstaltungen kann die Stadt verlangen, die Fläche vorübergehend zu räumen.',
             'Die Gebühr für die Sondernutzung setzen wir mit gesondertem Bescheid fest.',
           ], $remedy_a),
@@ -506,7 +506,7 @@ function beantragt_showcase_docgen_definitions(): array {
           'body' => array_merge([
             'über Ihren Antrag vom {vorgang.eingang} auf Nutzung einer Fläche von {antrag.flaeche_m2} m² vor {antrag.betrieb_strasse} {antrag.betrieb_hausnummer} entscheiden wir wie folgt:',
             ['text' => 'Ihr Antrag wird abgelehnt.', 'bold' => TRUE],
-            ['text' => 'Begründung', 'bold' => TRUE],
+            ['text' => 'Begründung', 'heading' => 2],
             'Neben der Fläche muss ein Gehweg von mindestens 1,50 Metern frei bleiben. Nach Ihren Angaben und Ihrer Äußerung im Anhörungsverfahren bleiben {antrag.restgehweg_m} Meter. Damit ist der Gehweg für den Fußverkehr nicht mehr sicher nutzbar.',
             'Für diese Entscheidung erheben wir keine Gebühr. Sie können jederzeit einen neuen Antrag für eine kleinere Fläche stellen.',
           ], $remedy_a),
@@ -533,7 +533,7 @@ function beantragt_showcase_docgen_definitions(): array {
           'body' => array_merge([
             'auf Ihren Antrag vom {vorgang.eingang} bewilligen wir dem Verein für die folgende Veranstaltung einen Zuschuss in Höhe von {antrag.zuschuss} Euro:',
             $grant_table,
-            ['text' => 'Nebenbestimmungen', 'bold' => TRUE],
+            ['text' => 'Nebenbestimmungen', 'heading' => 2],
             'Der Zuschuss ist zweckgebunden und darf nur für die genannte Veranstaltung verwendet werden. Bitte reichen Sie innerhalb von drei Monaten nach der Veranstaltung einen kurzen Verwendungsnachweis mit einer Aufstellung der tatsächlichen Kosten ein. Nicht verwendete Mittel sind zurückzuzahlen.',
             'Der Betrag wird auf das im Antrag genannte Konto des Vereins überwiesen.',
           ], $remedy_b),
@@ -546,7 +546,7 @@ function beantragt_showcase_docgen_definitions(): array {
           'body' => array_merge([
             'über Ihren Antrag vom {vorgang.eingang} auf einen Zuschuss für die Veranstaltung „{antrag.titel}“ am {antrag.datum} entscheiden wir wie folgt:',
             ['text' => 'Ihr Antrag wird abgelehnt.', 'bold' => TRUE],
-            ['text' => 'Begründung', 'bold' => TRUE],
+            ['text' => 'Begründung', 'heading' => 2],
             'Die Fördermittel für Vereinsveranstaltungen sind für dieses Jahr bereits vergeben. Nach der Richtlinie zur Förderung von Vereinsveranstaltungen besteht auf einen Zuschuss kein Rechtsanspruch.',
             'Für diese Entscheidung erheben wir keine Gebühr. Sie können für eine spätere Veranstaltung einen neuen Antrag stellen.',
           ], $remedy_b),

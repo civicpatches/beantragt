@@ -55,6 +55,11 @@
             "php-http/discovery": true,
             "symfony/runtime": true
         },
+        "audit": {
+            "ignore": {
+                "GHSA-c6f7-963g-57x7": "CPU exhaustion through oversized RSA keys in SAML messages, robrichards/xmlseclibs 4.0.2. The fix (5.0.3) is blocked by onelogin/php-saml 4.6.0, which requires ^4.0 (SAML-Toolkits/php-saml#687). Both workarounds of the advisory are in place: phpseclib 3.0.60 (composer.lock) and the gmp extension (Dockerfile). Reviewed 2026-12-27; remove with the update to xmlseclibs 5."
+            }
+        },
         "sort-packages": true
     },
     "extra": {

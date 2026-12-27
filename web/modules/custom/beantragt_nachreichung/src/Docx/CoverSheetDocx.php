@@ -7,6 +7,7 @@ namespace Drupal\beantragt_nachreichung\Docx;
 use Drupal\beantragt_docgen\Docx\DocxPrecheck;
 use Drupal\beantragt_docgen\Docx\DocxWriter;
 use Drupal\beantragt_docgen\Exception\DocgenApiException;
+use Drupal\beantragt_docgen\Service\DocumentService;
 
 /**
  * Builds the standalone cover sheet DOCX: one page, body only.
@@ -166,8 +167,8 @@ final class CoverSheetDocx {
       . $runs . '</w:p>';
 
     $xml = $paragraph('<w:bookmarkStart w:id="' . $bookmark_id . '" w:name="' . self::BOOKMARK . '"/>'
-      . $text('Deckblatt für Ihre Unterlagen', '<w:b/><w:sz w:val="32"/>')
-      . '<w:bookmarkEnd w:id="' . $bookmark_id . '"/>', '<w:keepNext/><w:spacing w:after="240"/>');
+      . $text(DocumentService::COVER_TITLE, '<w:sz w:val="32"/>')
+      . '<w:bookmarkEnd w:id="' . $bookmark_id . '"/>', '<w:pStyle w:val="Heading1"/><w:keepNext/><w:spacing w:after="240"/>');
     $xml .= $paragraph($text('Legen Sie dieses Blatt obenauf, wenn Sie Unterlagen zu Ihrem Antrag schicken oder abgeben. Das gilt auch, wenn jemand anderes die Unterlagen für Sie schickt. Bitte nicht über den Code heften oder knicken. Sie dürfen dieses Blatt kopieren und für weitere Unterlagen verwenden.'));
     $xml .= $paragraph($text('Aktenzeichen: ' . $content->referenceNumber));
     $xml .= $paragraph($text('Antrag: ' . $content->formLabel));

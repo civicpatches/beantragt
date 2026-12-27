@@ -7,6 +7,7 @@ namespace Drupal\beantragt_applicant\Service;
 use Drupal\beantragt_application\ApplicantContactKeys;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_applicant\Entity\ApplicantInterface;
+use Drupal\beantragt_schema\Service\PublicFieldContract;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Entity\Query\QueryInterface;
 use Drupal\Core\Lock\LockBackendInterface;
@@ -1317,10 +1318,7 @@ class ApplicantManager {
         return (bool) filter_var($value, FILTER_VALIDATE_EMAIL);
 
       case 'person.iban':
-        // IBAN: 2 uppercase letters + 2 digits + up to 30 alphanumeric chars.
-        // Strip spaces for validation.
-        $clean = str_replace(' ', '', $value);
-        return (bool) preg_match('/^[A-Z]{2}\d{2}[A-Z0-9]{4,30}$/', strtoupper($clean));
+        return PublicFieldContract::isValidIban(str_replace(' ', '', $value));
 
       case 'person.tax_id':
         // German tax ID: 11 digits.

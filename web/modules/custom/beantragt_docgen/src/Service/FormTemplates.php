@@ -382,7 +382,7 @@ class FormTemplates {
    */
   public static function baseTemplate(): string {
     return DocxWriter::build([
-      ['text' => '{titel}', 'bold' => TRUE, 'size' => 32],
+      ['text' => '{titel}', 'heading' => 1, 'size' => 32],
       '{hinweis}',
       [
         'table' => [
@@ -391,7 +391,7 @@ class FormTemplates {
         ],
         'widths' => [3600, 3400, 2000],
       ],
-      ['text' => '{beispiel_titel}', 'bold' => TRUE, 'size' => 28],
+      ['text' => '{beispiel_titel}', 'heading' => 2, 'size' => 28],
       '{#brief}',
       '{zeile}',
       '{/brief}',

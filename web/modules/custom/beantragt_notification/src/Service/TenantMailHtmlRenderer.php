@@ -91,16 +91,28 @@ final class TenantMailHtmlRenderer {
   }
 
   /**
-   * Selects a public HTTP(S) action link from known mail parameters.
+   * Selects the HTTP(S) target of the button.
+   *
+   * An application mail always carries the citizen and the staff address. Only
+   * the text of the template says which one is meant, so the button repeats
+   * the link of the text. Any other mail uses the first link in its text.
    */
   private function safeCtaUrl(array $params, string $body): string {
-    $candidates = [
-      $params['claim_url'] ?? NULL,
-      $params['replacements']['@confirmation_url'] ?? NULL,
-      $params['replacements']['@citizen_application_url'] ?? NULL,
-      $params['replacements']['@admin_application_url'] ?? NULL,
-    ];
-    if (preg_match('#https?://[^\s<>]+#i', $body, $matches) === 1) {
+    $replacements = (array) ($params['replacements'] ?? []);
+    $candidates = [$params['claim_url'] ?? NULL];
+    $application_links = array_intersect_key($replacements, array_flip([
+      '@confirmation_url',
+      '@citizen_application_url',
+      '@admin_application_url',
+    ]));
+    foreach ($application_links as $url) {
+      if (is_string($url) && $url !== '' && str_contains($body, $url)) {
+        $candidates[] = $url;
+      }
+    }
+    // Names and notes in an application mail come from other people. A link in
+    // them must never become the button.
+    if ($application_links === [] && preg_match('#https?://[^\s<>]+#i', $body, $matches) === 1) {
       $candidates[] = rtrim($matches[0], '.,;:)');
     }
     foreach ($candidates as $candidate) {

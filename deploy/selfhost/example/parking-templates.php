@@ -126,7 +126,7 @@ $signature = [
   '',
 ];
 $remedy = [
-  ['text' => 'Rechtsbehelfsbelehrung', 'bold' => TRUE],
+  ['text' => 'Rechtsbehelfsbelehrung', 'heading' => 2],
   'Gegen diesen Bescheid kann innerhalb eines Monats nach Bekanntgabe Widerspruch erhoben werden. Der Widerspruch ist schriftlich oder zur Niederschrift bei der Stadt Musterstadt, Bürgerbüro, Rathausplatz 1, 12345 Musterstadt, einzulegen.',
 ];
 // Cell styles of the permit card: banner rows, field captions, large values.
@@ -141,7 +141,7 @@ $templates = [
     'purpose' => 'acknowledgement',
     'filename' => 'eingangsbestaetigung-bewohnerparkausweis.docx',
     'blocks' => array_merge($letterhead, [
-      ['text' => 'Eingangsbestätigung zu Ihrem Antrag auf einen Bewohnerparkausweis', 'bold' => TRUE, 'size' => 28],
+      ['text' => 'Eingangsbestätigung zu Ihrem Antrag auf einen Bewohnerparkausweis', 'heading' => 1, 'size' => 28],
       $salutation,
       'Ihr Antrag auf einen Bewohnerparkausweis ist am {vorgang.eingang} bei uns eingegangen. Wir haben ihn unter dem Aktenzeichen {vorgang.aktenzeichen} erfasst. Bitte geben Sie dieses Aktenzeichen bei Rückfragen an.',
       [
@@ -165,7 +165,7 @@ $templates = [
     'purpose' => 'request_info',
     'filename' => 'anhoerung-bewohnerparkausweis.docx',
     'blocks' => array_merge($letterhead, [
-      ['text' => 'Anhörung nach § 28 VwVfG zu Ihrem Antrag auf einen Bewohnerparkausweis', 'bold' => TRUE, 'size' => 28],
+      ['text' => 'Anhörung nach § 28 VwVfG zu Ihrem Antrag auf einen Bewohnerparkausweis', 'heading' => 1, 'size' => 28],
       $salutation,
       'Sie haben am {vorgang.eingang} einen Bewohnerparkausweis für das Bewohnerparkgebiet {antrag.parkzone} und das Fahrzeug mit dem amtlichen Kennzeichen {antrag.kennzeichen} beantragt.',
       $requirements . ' Anhand der bisher vorliegenden Angaben und Unterlagen können wir nicht feststellen, dass alle Voraussetzungen erfüllt sind. Nach dem derzeitigen Stand kommt deshalb eine Ablehnung Ihres Antrags in Betracht.',
@@ -182,7 +182,7 @@ $templates = [
     'purpose' => 'approval',
     'filename' => 'bewilligung-bewohnerparkausweis.docx',
     'blocks' => array_merge($letterhead, [
-      ['text' => 'Gebührenbescheid über die Erteilung eines Bewohnerparkausweises', 'bold' => TRUE, 'size' => 28],
+      ['text' => 'Gebührenbescheid über die Erteilung eines Bewohnerparkausweises', 'heading' => 1, 'size' => 28],
       $salutation,
       'auf Ihren Antrag vom {vorgang.eingang} erteilen wir Ihnen einen Bewohnerparkausweis für das Bewohnerparkgebiet {antrag.parkzone}.',
       [
@@ -208,11 +208,11 @@ $templates = [
     'purpose' => 'rejection',
     'filename' => 'ablehnung-bewohnerparkausweis.docx',
     'blocks' => array_merge($letterhead, [
-      ['text' => 'Bescheid über Ihren Antrag auf einen Bewohnerparkausweis', 'bold' => TRUE, 'size' => 28],
+      ['text' => 'Bescheid über Ihren Antrag auf einen Bewohnerparkausweis', 'heading' => 1, 'size' => 28],
       $salutation,
       'über Ihren Antrag vom {vorgang.eingang} auf einen Bewohnerparkausweis für das Bewohnerparkgebiet {antrag.parkzone} und das Fahrzeug mit dem amtlichen Kennzeichen {antrag.kennzeichen} entscheiden wir wie folgt:',
       ['text' => 'Ihr Antrag wird abgelehnt.', 'bold' => TRUE],
-      ['text' => 'Begründung', 'bold' => TRUE],
+      ['text' => 'Begründung', 'heading' => 2],
       $requirements . ' Wir haben Ihre Angaben, die eingereichten Unterlagen und Ihre Äußerung im Anhörungsverfahren geprüft. Danach sind die Voraussetzungen für die Erteilung nicht erfüllt.',
       'Für diese Entscheidung erheben wir keine Gebühr. Sie können jederzeit einen neuen Antrag stellen, wenn sich die Verhältnisse ändern.',
     ], $remedy, $signature, [
@@ -224,7 +224,7 @@ $templates = [
     'purpose' => 'other',
     'filename' => 'bewohnerparkausweis-zum-auslegen.docx',
     'blocks' => [
-      ['text' => 'Ihr Bewohnerparkausweis', 'bold' => TRUE, 'size' => 28],
+      ['text' => 'Ihr Bewohnerparkausweis', 'heading' => 1, 'size' => 28],
       'Bitte schneiden Sie den Ausweis entlang des Rahmens aus und legen Sie ihn von außen gut lesbar hinter die Windschutzscheibe.',
       '',
       [

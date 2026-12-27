@@ -6,6 +6,7 @@
 
 import { parentPort, workerData } from 'node:worker_threads';
 import { DocgenError } from './errors.js';
+import { ensureDocumentTitle } from './document-title.js';
 import { guardDocx } from './docx-guard.js';
 import { inspectTemplate, renderTemplate } from './templating.js';
 
@@ -19,8 +20,10 @@ function run({ operation, docx, data, limits }) {
       const { docx: rendered, missing } = renderTemplate(guarded.zip, data, limits.maxRenderedDocxBytes);
       return { docx: rendered, missing, sanitized };
     }
-    case 'sanitize':
-      return { docx: guarded.toBuffer(), sanitized };
+    case 'sanitize': {
+      const titled = ensureDocumentTitle(guarded.zip, data?.title ?? '');
+      return { docx: guarded.toBuffer(), titled, sanitized };
+    }
     default:
       throw new Error(`Unknown job operation: ${operation}`);
   }

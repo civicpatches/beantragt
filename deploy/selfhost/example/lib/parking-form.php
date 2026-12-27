@@ -211,7 +211,6 @@ function beantragt_product_smoke_parking_form_payload(): array {
             'format' => 'postal_code',
             'crm_key' => 'person.postal_code',
             'privacy' => ['kind' => 'contact'],
-            'validation' => ['maxLength' => 12],
           ],
           [
             'id' => 'parkzone',

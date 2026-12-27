@@ -119,7 +119,7 @@ class CoverPrintService {
         throw new NachreichungException('nachreichung.cover_sheet_unavailable', 503);
       }
       try {
-        $printed = $this->documents->printable($application, $issued['docx'], $account);
+        $printed = $this->documents->printable($application, $issued['docx'], DocumentService::COVER_TITLE, $account);
       }
       catch (DocgenApiException $exception) {
         throw match ($exception->errorCode) {

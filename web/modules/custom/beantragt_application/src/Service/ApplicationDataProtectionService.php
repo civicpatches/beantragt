@@ -846,26 +846,41 @@ final class ApplicationDataProtectionService {
   }
 
   /**
-   * Returns candidate applicant email fields from schema plus synthetic keys.
+   * Returns the data keys that hold the applicant's own email address.
+   *
+   * The synthetic key comes first: it stores the address of the sign-in or
+   * the contact block. Other email fields (business, landlord, representative)
+   * belong to third parties and never receive mail about the case.
    *
    * @return string[]
    *   Field IDs.
    */
   private static function emailIdentityFieldIds(array $schema): array {
-    $ids = ['applicant_email', 'email', 'e_mail'];
+    $ids = ['applicant_email'];
     foreach (self::schemaFields($schema) as $field) {
       $field_id = $field['id'] ?? NULL;
-      if (!is_string($field_id) || $field_id === '') {
-        continue;
-      }
-      $normalized_id = self::normalizedFieldId($field_id);
-      if (($field['crm_key'] ?? NULL) === 'person.email'
-        || ($field['type'] ?? NULL) === 'email'
-        || in_array($normalized_id, ['email', 'e_mail', 'mail', 'applicant_email'], TRUE)) {
+      if (is_string($field_id) && $field_id !== '' && self::isApplicantEmailField($field)) {
         $ids[] = $field_id;
       }
     }
     return array_values(array_unique($ids));
+  }
+
+  /**
+   * Returns TRUE when a schema field asks for the applicant's own email.
+   *
+   * Shared by the submission and by every later lookup, so both always mean
+   * the same person. A sensitive field is never the applicant's address.
+   *
+   * @param array<string, mixed> $field
+   *   Schema field.
+   */
+  public static function isApplicantEmailField(array $field): bool {
+    if (self::isSensitiveSchemaField($field)) {
+      return FALSE;
+    }
+    return ($field['crm_key'] ?? NULL) === 'person.email'
+      || in_array(self::normalizedFieldId($field['id'] ?? NULL), ['email', 'e_mail', 'applicant_email'], TRUE);
   }
 
   /**

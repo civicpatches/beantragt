@@ -128,6 +128,34 @@ describe('docgen against the real containers', { skip }, () => {
     assert.match(text, /pdfaid:conformance(?:>|=")B/u);
   });
 
+  it('finalizes a titled document into confirmed PDF/UA-1', SLOW, async () => {
+    const docx = buildDocx({ paragraphs: ['Bescheid', 'Ihr Antrag wird bewilligt.'] });
+    const { status, body } = await call('POST', '/finalize', { docx: docx.toString('base64'), title: 'Bescheid „Müller & Söhne“' });
+    assert.equal(status, 200, JSON.stringify(body));
+    assert.equal(body.validation.compliant, true, body.validation.summary);
+    assert.deepEqual(body.accessibility, {
+      profile: 'ua1',
+      compliant: true,
+      failedRules: 0,
+      failedChecks: 0,
+      summary: 'PDF file is compliant with Validation Profile requirements.',
+    });
+    const text = Buffer.from(body.pdf, 'base64').toString('utf8');
+    assert.match(text, /pdfuaid:part(?:>|=")1/u);
+    assert.match(text, /Bescheid „Müller &amp; Söhne“/u);
+  });
+
+  it('claims no PDF/UA for a document with a skipped heading level', SLOW, async () => {
+    const heading = level => `<w:p><w:pPr><w:outlineLvl w:val="${level - 1}"/></w:pPr><w:r><w:t>Ebene ${level}</w:t></w:r></w:p>`;
+    const docx = buildDocx({ paragraphs: ['Bescheid'], bodyXml: heading(1) + heading(4) });
+    const { status, body } = await call('POST', '/finalize', { docx: docx.toString('base64'), title: 'Bescheid' });
+    assert.equal(status, 200, JSON.stringify(body));
+    assert.equal(body.validation.compliant, true, 'the document stays releasable');
+    assert.equal(body.accessibility.compliant, false);
+    assert.match(body.accessibility.summary, /7\.4\.2-1/u);
+    assert.doesNotMatch(Buffer.from(body.pdf, 'base64').toString('latin1'), /pdfuaid/u);
+  });
+
   it('finalizes a draft with external relationships after removing them', SLOW, async () => {
     const draft = buildDocx({
       paragraphs: ['Bitte beachten Sie die Hinweise auf unserer Webseite.'],

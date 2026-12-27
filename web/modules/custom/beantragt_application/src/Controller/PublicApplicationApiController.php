@@ -393,14 +393,20 @@ final class PublicApplicationApiController extends ControllerBase {
       }
 
       $full_name_source_sensitive = isset($full_name_match['fieldId']) && isset($sensitive_ids[$full_name_match['fieldId']]);
-      $email_source_sensitive = isset($email_match['fieldId']) && isset($sensitive_ids[$email_match['fieldId']]);
 
       $supplemental = [];
       if ($submitted_full_name !== NULL && !$context['hasCrmFullNameField'] && !$full_name_source_sensitive) {
         $supplemental[] = 'applicant_full_name';
         $sanitized_data['applicant_full_name'] = $submitted_full_name;
       }
-      if ($schema_email !== NULL && !$context['hasCrmEmailField'] && !$email_source_sensitive) {
+      // A protected case keeps no clear address column. Store the address of
+      // the sign-in or contact block with the encrypted answers, or later mail
+      // and lookups would not know the applicant. A form that declares a
+      // sensitive field of the same name keeps that field untouched.
+      $store_email = $schema_email === NULL
+        ? $applicant_email !== NULL && $context['protectIdentityLinkage'] && !isset($sensitive_ids['applicant_email'])
+        : !$context['hasCrmEmailField'];
+      if ($store_email) {
         $supplemental[] = 'applicant_email';
         $sanitized_data['applicant_email'] = $applicant_email;
       }
@@ -651,7 +657,7 @@ final class PublicApplicationApiController extends ControllerBase {
         if ($this->isFullNameField($field)) {
           $full_name_ids[] = (string) $field['id'];
         }
-        if ($this->isApplicantEmailField($field) && !$this->isSensitiveSchemaField($field)) {
+        if (ApplicationDataProtectionService::isApplicantEmailField($field)) {
           $email_ids[] = (string) $field['id'];
         }
       }
@@ -1131,17 +1137,6 @@ final class PublicApplicationApiController extends ControllerBase {
     return in_array($label, ['name', 'vollstaendiger name', 'vollständiger name', 'ihr name'], TRUE)
         || preg_match('/^name der antragsteller/u', $label) === 1
         || preg_match('/^antragsteller.*name/u', $label) === 1;
-  }
-
-  /**
-   * Detects email fields from schema metadata.
-   */
-  private function isApplicantEmailField(array $field): bool {
-    if (($field['crm_key'] ?? NULL) === 'person.email') {
-      return TRUE;
-    }
-    $id = $this->normalizedFieldId($field['id'] ?? NULL);
-    return in_array($id, ['email', 'e_mail', 'applicant_email'], TRUE);
   }
 
   /**

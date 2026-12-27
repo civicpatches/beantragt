@@ -227,6 +227,7 @@ final class StaffApplicationApiControllerTest extends UnitTestCase {
     $this->assertSame('musterstadt', $payload['data'][0]['workspace']['jurisdiction']['slug']);
     $this->assertSame('building-department', $payload['data'][0]['workspace']['organisation']['slug']);
     $this->assertSame('ada@example.org', $payload['data'][0]['applicant']['email']);
+    $this->assertArrayNotHasKey('applicantEmailProtected', $payload['data'][0]);
     $this->assertSame('Ada Lovelace', $payload['data'][0]['crmData']['person.full_name']);
     $this->assertSame('10000000-0000-4000-8000-000000000100', $payload['data'][0]['status']['id']);
     $this->assertSame('in_review', $payload['data'][0]['status']['code']);
@@ -744,12 +745,14 @@ final class StaffApplicationApiControllerTest extends UnitTestCase {
 
   /**
    * Staff detail hides applicant linkage for sensitive non-file facts.
+   *
+   * @dataProvider protectedAddressProvider
    */
-  public function testDetailHidesProtectedIdentityLinkage(): void {
+  public function testDetailHidesProtectedIdentityLinkage(bool $has_address): void {
     $account = $this->account(21, ['authenticated', 'case_worker'], ['view published application entities']);
     $jurisdiction = $this->group(3, 'jur', 'musterstadt', 'Stadt Musterstadt');
     $organisation = $this->group(4, 'org', 'building-department', 'Bauamt', $jurisdiction);
-    $application = $this->application($jurisdiction, $organisation, TRUE);
+    $application = $this->application($jurisdiction, $organisation, TRUE, has_protected_address: $has_address);
 
     $application_storage = $this->createMock(EntityStorageInterface::class);
     $application_storage->method('getQuery')->willReturn($this->query([44 => 44]));
@@ -774,6 +777,7 @@ final class StaffApplicationApiControllerTest extends UnitTestCase {
     $this->assertSame(Response::HTTP_OK, $response->getStatusCode(), (string) $response->getContent());
     $this->assertTrue($payload['meta']['protectedDataRedacted']);
     $this->assertArrayNotHasKey('applicant', $payload['data']);
+    $this->assertSame($has_address ? TRUE : NULL, $payload['data']['applicantEmailProtected'] ?? NULL);
     $this->assertArrayNotHasKey('crmData', $payload['data']);
     $this->assertSame(
       [ApplicationDataProtectionService::REDACTED_MARKER => TRUE],
@@ -783,6 +787,16 @@ final class StaffApplicationApiControllerTest extends UnitTestCase {
       [ApplicationDataProtectionService::REDACTED_MARKER => TRUE],
       $payload['data']['submittedData']['diagnosis'],
     );
+  }
+
+  /**
+   * Provides protected cases with and without a stored address.
+   *
+   * @return array<string, array{bool}>
+   *   Whether the case has an address.
+   */
+  public static function protectedAddressProvider(): array {
+    return ['address given' => [TRUE], 'paper case without address' => [FALSE]];
   }
 
   /**
@@ -1318,6 +1332,7 @@ final class StaffApplicationApiControllerTest extends UnitTestCase {
     string $application_uuid = '9a67f32b-93cc-48c5-8899-9d5470f57f44',
     int $schema_version = 0,
     bool $has_workflow_status = TRUE,
+    bool $has_protected_address = TRUE,
   ): ApplicationInterface {
     $schema = $this->schema($protected_identity_linkage);
     $status = $workflow_status ?? $this->workflowStatus();
@@ -1331,7 +1346,10 @@ final class StaffApplicationApiControllerTest extends UnitTestCase {
       'field_organisation' => $this->entityReference($organisation),
       'field_assigned_to' => $this->entityReference($assignee),
       'field_assigned_team' => $this->entityReference($organisation),
-      'field_applicant_email' => $this->fieldValue('ADA@example.org'),
+      'field_applicant_email' => $protected_identity_linkage ? $this->emptyField() : $this->fieldValue('ADA@example.org'),
+      'field_applicant_email_hash' => $protected_identity_linkage && $has_protected_address
+        ? $this->fieldValue(str_repeat('a', 64))
+        : $this->emptyField(),
       'field_crm_data' => $this->fieldValue(json_encode([
         'person.full_name' => 'Ada Lovelace',
         'person.email' => 'crm-ada@example.org',

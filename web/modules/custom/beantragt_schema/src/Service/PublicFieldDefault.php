@@ -147,7 +147,7 @@ final class PublicFieldDefault {
     }
     return match ($field['format'] ?? NULL) {
       'postal_code' => preg_match('/^[0-9]{5}$/D', $value) === 1,
-      'iban' => preg_match('/^[A-Za-z]{2}[0-9]{2}[A-Za-z0-9 ]{11,30}$/D', $value) === 1,
+      'iban' => PublicFieldContract::isValidIban($value),
       'bic' => preg_match('/^[A-Za-z]{6}[A-Za-z0-9]{2}([A-Za-z0-9]{3})?$/D', $value) === 1,
       'tax_id' => preg_match('/^[0-9]{11}$/D', $value) === 1,
       'url' => filter_var($value, FILTER_VALIDATE_URL) !== FALSE

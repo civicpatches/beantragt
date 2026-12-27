@@ -17,7 +17,7 @@ tenant; JSON in, JSON out. 429 `tenant_busy` and 503 `docgen_busy` carry
 | `GET /health` | (no token) | `{status, gotenberg, verapdf}` |
 | `POST /inspect` | `{template}` (base64 DOCX) | `{placeholders, loops, errors}` |
 | `POST /render` | `{template, data}` | `{docx, sha256, missing}` |
-| `POST /finalize` | `{docx}` | `{pdf, sha256, docxSha256, validation}` |
+| `POST /finalize` | `{docx, title?}` | `{pdf, sha256, docxSha256, validation, accessibility}` |
 
 ## Configuration
 

@@ -113,6 +113,7 @@ function beantragt_notification_mail(string $key, array &$message, array $params
     (string) $mail_config['body'],
     $replacements,
   );
+  $body = _beantragt_notification_strip_empty_person_lines($body, $replacements);
   // The standalone reason line is optional in both shipped and saved
   // rejection templates. Keep surrounding text and inline token uses intact.
   if ($key === 'rejection' && trim((string) ($replacements['@rejection_reason'] ?? '')) === '') {
@@ -535,6 +536,36 @@ function _beantragt_notification_strip_empty_link_token_lines(string $body, arra
   }
 
   return rtrim($body);
+}
+
+/**
+ * Removes lines that would only show a label without a name.
+ *
+ * The applicant's name stays out of mail about protected cases, and a case can
+ * be unassigned. "Antragsteller:" without a value reads like missing data.
+ *
+ * @param string $body
+ *   Mail template body before token replacement.
+ * @param array<string, mixed> $replacements
+ *   Token replacements keyed by Drupal mail token.
+ *
+ * @return string
+ *   Body without lines whose name tokens are all empty.
+ */
+function _beantragt_notification_strip_empty_person_lines(string $body, array $replacements): string {
+  return preg_replace_callback(
+    '/^[^\r\n@]+:\h*((?:@(?:full_name|assigned_to|assigned_team)\b\h*)+)(?:\R|$)/mu',
+    static function (array $line) use ($replacements): string {
+      preg_match_all('/@\w+/', $line[1], $tokens);
+      foreach ($tokens[0] as $token) {
+        if (trim((string) ($replacements[$token] ?? '')) !== '') {
+          return $line[0];
+        }
+      }
+      return '';
+    },
+    $body,
+  ) ?? $body;
 }
 
 /**

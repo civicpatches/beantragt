@@ -64,6 +64,7 @@ class DocumentService {
 
   public const DIRECTORY = 'private://docgen/cases';
   public const MAX_RELEASE_DOCUMENTS = 10;
+  public const COVER_TITLE = 'Deckblatt für Ihre Unterlagen';
   private const LOCK_SECONDS = 300.0;
   private const REQUEST_REQUIRED = [
     'empfaenger.anschrift', 'nachforderung.frist', 'nachforderung.mitwirkungshinweis',
@@ -266,7 +267,7 @@ class DocumentService {
    */
   private function renderCover(ApplicationInterface $application, string $docx, AccountInterface $account): array {
     try {
-      return $this->printable($application, $docx, $account);
+      return $this->printable($application, $docx, self::COVER_TITLE, $account);
     }
     catch (DocgenApiException $exception) {
       if (in_array($exception->errorCode, ['docgen.busy', 'docgen.application_anonymized', 'docgen.letterhead_missing'], TRUE)) {
@@ -291,14 +292,14 @@ class DocumentService {
    * @throws \Drupal\beantragt_docgen\Exception\DocgenApiException
    *   Code docgen.pdf_not_compliant (422) and every docgen failure.
    */
-  public function printable(ApplicationInterface $application, string $docx, AccountInterface $account): array {
+  public function printable(ApplicationInterface $application, string $docx, string $title, AccountInterface $account): array {
     DocxPrecheck::assertDocx($docx);
     $letterhead = $this->letterhead ?? throw new DocgenApiException('docgen.letterhead_missing', 409);
     $bytes = $letterhead->apply($application, $docx);
     $inspection = $this->client->inspect($bytes);
     $data = $this->dataBuilder->build($application, $account, $inspection, FALSE);
     $rendered = $this->client->render($bytes, $data['data']);
-    $result = $this->client->finalize($rendered['docx']);
+    $result = $this->client->finalize($rendered['docx'], $title);
     if ($result['validation']['compliant'] !== TRUE) {
       throw new DocgenApiException('docgen.pdf_not_compliant', 422, ['validation' => $result['validation']]);
     }
@@ -449,7 +450,7 @@ class DocumentService {
         $row = $this->rerenderDraft($application, $row, $account);
       }
       $docx = $this->readFile($this->loadFile($application, $row['docx_file_id']), (string) $row['docx_sha256'], DocgenClient::MAX_DOCX_BYTES);
-      $result = $this->client->finalize($docx);
+      $result = $this->client->finalize($docx, (string) $row['title']);
       if (!hash_equals((string) $row['docx_sha256'], $result['docxSha256'])) {
         throw new DocgenApiException('docgen.integrity_failed', 502);
       }

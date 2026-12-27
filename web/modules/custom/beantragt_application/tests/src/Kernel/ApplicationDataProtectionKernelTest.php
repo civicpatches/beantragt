@@ -197,7 +197,7 @@ final class ApplicationDataProtectionKernelTest extends GroupKernelTestBase {
       ],
     ];
     $schema->set('field_schema', json_encode($definition, JSON_THROW_ON_ERROR))->save();
-    $values = ['bank_value' => 'DE00000000000000000000', 'id_value' => '00000000000'];
+    $values = ['bank_value' => 'DE02120300000000202051', 'id_value' => '00000000000'];
     $application = $this->createApplication($schema, $organisation, $jurisdiction, $status, $values);
     $first_revision = $application->getRevisionId();
     $application->set('field_reference_number', 'SYNTHETIC-REVISED')->save();

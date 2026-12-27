@@ -42,7 +42,7 @@ final class CoverSheetDocxTest extends UnitTestCase {
     $this->assertSame(1, substr_count($document, '<w:sectPr'));
     $this->assertStringNotContainsString('oddPage', $document);
     $this->assertStringContainsString('w:name="' . CoverSheetDocx::BOOKMARK . '"', $document);
-    $this->assertStringContainsString('Deckblatt für Ihre Unterlagen', $document);
+    $this->assertMatchesRegularExpression('#<w:pStyle w:val="Heading1"/>(?:(?!</w:p>).)*Deckblatt für Ihre Unterlagen#', $document);
     $this->assertStringContainsString('Aktenzeichen: MS-WG-2026-00042', $document);
     // Braces become parentheses (no placeholder), XML is escaped.
     $this->assertStringContainsString('Antrag: Wohngeld (Mietzuschuss) &amp; &lt;Lastenzuschuss&gt;', $document);

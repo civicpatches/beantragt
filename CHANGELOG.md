@@ -2,6 +2,27 @@
 
 Changes of the open edition. Earlier releases were not published.
 
+## 0.21.0 (2026-12-27)
+
+### Features
+
+* **docgen:** deliver notices as accessible PDF/UA-1 when veraPDF confirms it
+* **docgen:** use real headings and table header rows in generated letters
+
+### Bug Fixes
+
+* **application:** send mail about protected cases to the applicant
+* **application:** tell staff lists when the applicant address is protected
+* **casework:** name the protected address in the list contract and cover cases without a form version
+* **casework:** report a protected applicant address only when one was given
+* **docgen:** fall back to plain PDF/A-2b when the PDF/UA-1 attempt fails or takes too long
+* **docgen:** keep finalize callable without a title
+* **docgen:** log a failed PDF/UA-1 attempt and keep every part of the document
+* **docgen:** require Gotenberg 9 in the stack tool and finish the renamed fields
+* **notification:** match the mail button to the link in the text and drop empty person lines
+* **schema:** verify the check digits of an IBAN
+* **selfhost:** let the postcode rule of the demo form speak for itself
+
 ## 0.20.2 (2026-12-26)
 
 Maintenance release without changes to this component.
