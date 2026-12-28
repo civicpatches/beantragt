@@ -154,6 +154,17 @@ jobs:
             --build-arg "DRUPAL_IMAGE=ghcr.io/civicpatches/beantragt@$drupal"
           publish_image docgen services/docgen
 
+  publiccode:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: italia/publiccode-parser-action@f370d239aa3ec57b819909b467ff77679b6dc721 # v1.7.0
+        with:
+          publiccode: publiccode.yml
+
   gitleaks:
     runs-on: ubuntu-latest
     timeout-minutes: 20

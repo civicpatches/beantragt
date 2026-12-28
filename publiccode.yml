@@ -1,0 +1,84 @@
+publiccodeYmlVersion: 0.4.0
+name: beantragt.ai
+url: https://github.com/civicpatches/beantragt
+landingURL: https://beantragt.ai
+softwareVersion: 0.21.1
+releaseDate: 2026-12-28
+platforms:
+  - web
+  - linux
+categories:
+  - digital-citizenship
+  - document-management
+  - workflow-management
+  - data-collection
+intendedAudience:
+  scope:
+    - local-authorities
+    - government
+developmentStatus: beta
+softwareType: standalone/web
+description:
+  de:
+    localisedName: beantragt.ai
+    shortDescription: Plattform für kommunale Online-Anträge mit Bürgerportal und Sachbearbeitung.
+    documentation: https://docs.beantragt.ai
+    longDescription: >-
+      beantragt.ai ist eine Plattform für kommunale Online-Anträge. Das
+      Bürgerportal enthält Formulare für die Antragstellung. Die Sachbearbeitung
+      verwaltet Anträge, Fristen, Nachforderungen und Bescheide aus Vorlagen.
+      Formulare und Vorgänge lassen sich nach
+      Kommunen und Dienststellen trennen.
+
+      Dieses Repository enthält das Drupal-Backend unter GPL-2.0-or-later, den
+      Dokumentendienst Docgen unter MIT und das Paket für den Eigenbetrieb mit
+      Docker Compose. Die zugehörige Oberfläche mit Bürgerportal und
+      Sachbearbeitung liegt unter AGPL-3.0-only im Repository
+      https://github.com/civicpatches/beantragt-ui-base. Das Paket startet beide
+      Teile zusammen mit der Beispielkommune Musterstadt.
+    features:
+      - Online-Anträge im Bürgerportal
+      - Sachbearbeitung mit Status, Zuständigkeit und Fristen
+      - Nachforderung von Unterlagen
+      - Bescheide aus Word-Vorlagen als PDF/A
+      - Trennung nach Kommunen und Dienststellen
+      - Anmeldung ohne Passwort mit Einmalcode
+      - Eigenbetrieb mit Docker Compose
+  en:
+    localisedName: beantragt.ai
+    shortDescription: Platform for municipal online applications with a citizen portal and casework.
+    documentation: https://docs.beantragt.ai/en
+    longDescription: >-
+      beantragt.ai is a platform for municipal online applications. The citizen
+      portal contains forms for submitting applications. Municipal staff use the
+      casework interface to manage applications, deadlines, requests for
+      additional information and decision notices generated from templates. Forms
+      and cases can be separated by municipality and department.
+
+      This repository contains the Drupal backend under GPL-2.0-or-later, the
+      Docgen document service under MIT and the self-hosting package for Docker
+      Compose. The corresponding interface with the citizen portal and casework
+      is available under AGPL-3.0-only at
+      https://github.com/civicpatches/beantragt-ui-base. The package starts both
+      parts together with the example municipality of Musterstadt.
+    features:
+      - Online applications in the citizen portal
+      - Casework with status, assignment and deadlines
+      - Requests for additional documents
+      - Decision notices from Word templates as PDF/A
+      - Separation by municipality and department
+      - Passwordless sign-in with one-time codes
+      - Self-hosting with Docker Compose
+legal:
+  license: GPL-2.0-or-later
+maintenance:
+  type: internal
+  contacts:
+    - name: Holger Kreis
+      email: holger.kreis@civicpatches.de
+      affiliation: Civic Patches GmbH
+localisation:
+  localisationReady: true
+  availableLanguages:
+    - de
+    - en

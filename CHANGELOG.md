@@ -2,6 +2,10 @@
 
 Changes of the open edition. Earlier releases were not published.
 
+## 0.21.1 (2026-12-28)
+
+Maintenance release without changes to this component.
+
 ## 0.21.0 (2026-12-27)
 
 ### Features
