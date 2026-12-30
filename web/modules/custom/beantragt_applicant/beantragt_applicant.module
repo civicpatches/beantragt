@@ -230,11 +230,12 @@ function _beantragt_applicant_sync_from_application(ApplicationInterface $applic
     && $owner_email !== ''
     && hash_equals($owner_email, $crm_email)
     && !BeantragtRoles::isServiceAccount($owner);
-  // A signed-in account may submit with an address that is not its own, and
-  // only anonymous submissions prove the address by a confirmation link. A
-  // profile under such an unproven foreign address could later be taken
-  // over by the real mailbox owner (claimUnclaimedByVerifiedEmail()), with
-  // consents that person never gave. So nothing is synced in that case.
+  // A signed-in account may submit with an address that is not its own. The
+  // confirmation link then proves that the mailbox received the mail, not that
+  // its owner gave the consents. A profile under such a foreign address could
+  // later be taken over by the real mailbox owner
+  // (claimUnclaimedByVerifiedEmail()), with consents that person never gave.
+  // So nothing is synced in that case.
   // Anonymous applications (service account owner, confirmed by link) and
   // forms without an email field (matched by uid) are not affected.
   $owner_is_citizen = $uid !== NULL && !BeantragtRoles::isServiceAccount($owner);

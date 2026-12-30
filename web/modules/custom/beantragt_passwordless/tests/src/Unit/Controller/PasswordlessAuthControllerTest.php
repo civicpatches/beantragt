@@ -6,6 +6,7 @@ namespace Drupal\Tests\beantragt_passwordless\Unit\Controller;
 
 use Drupal\beantragt_passwordless\Controller\PasswordlessAuthController;
 use Drupal\beantragt_passwordless\Service\OtpService;
+use Drupal\beantragt_passwordless\Service\VerifiedAccountMail;
 use Drupal\Core\Access\CsrfTokenGenerator;
 use Drupal\Core\Config\Config;
 use Drupal\Core\Config\ConfigFactoryInterface;
@@ -20,6 +21,7 @@ use Drupal\Tests\UnitTestCase;
 use Drupal\user\UserInterface;
 use PHPUnit\Framework\Attributes\CoversMethod;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\TestWith;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -499,6 +501,35 @@ final class PasswordlessAuthControllerTest extends UnitTestCase {
   }
 
   /**
+   * The session tells the form whether the account mailbox is proven.
+   */
+  #[TestWith(['citizen@example.org', TRUE])]
+  #[TestWith([NULL, FALSE])]
+  public function testStatusReportsProvenMailbox(?string $verified, bool $expected): void {
+    $user = $this->createMock(UserInterface::class);
+    $user->method('uuid')->willReturn('0fd39160-68e0-42aa-a5ea-f22c4545f877');
+    $storage = $this->createMock(EntityStorageInterface::class);
+    $storage->method('load')->with(123)->willReturn($user);
+    $entity_type_manager = $this->createMock(EntityTypeManagerInterface::class);
+    $entity_type_manager->method('getStorage')->with('user')->willReturn($storage);
+    $container = new ContainerBuilder();
+    $container->set('entity_type.manager', $entity_type_manager);
+    \Drupal::setContainer($container);
+    $account = $this->createMock(AccountInterface::class);
+    $account->method('isAuthenticated')->willReturn(TRUE);
+    $account->method('id')->willReturn(123);
+    $mail = $this->createMock(VerifiedAccountMail::class);
+    $mail->method('getVerifiedEmail')->with($user)->willReturn($verified);
+    $request = Request::create('/auth/status', 'GET');
+    $this->attachSession($request);
+
+    $response = $this->controller($this->createMock(OtpService::class), $account, verifiedMail: $mail)->status($request);
+
+    $payload = json_decode((string) $response->getContent(), TRUE);
+    $this->assertSame($expected, $payload['user']['email_verified']);
+  }
+
+  /**
    * Public v1 logout returns JSON errors for missing CSRF tokens.
    */
   public function testLogoutV1MissingCsrfUsesErrorEnvelope(): void {
@@ -604,6 +635,7 @@ final class PasswordlessAuthControllerTest extends UnitTestCase {
     ?AccountInterface $account = NULL,
     ?FloodInterface $flood = NULL,
     ?CsrfTokenGenerator $csrf = NULL,
+    ?VerifiedAccountMail $verifiedMail = NULL,
   ): PasswordlessAuthController {
     $config = $this->createMock(Config::class);
     $config->method('get')
@@ -638,6 +670,7 @@ final class PasswordlessAuthControllerTest extends UnitTestCase {
       $config_factory,
       $this->createMock(SessionConfigurationInterface::class),
       $csrf ?? $this->createMock(CsrfTokenGenerator::class),
+      $verifiedMail,
     );
   }
 

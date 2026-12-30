@@ -180,7 +180,7 @@ final class DocxWriter {
   }
 
   /**
-   * Renders one paragraph.
+   * Renders one paragraph; a line feed in the text becomes a line break.
    *
    * @param string|array<string, mixed> $block
    *   Text or ['text' => string, 'heading' => 1|2|3 (bold by its style),
@@ -216,7 +216,8 @@ final class DocxWriter {
     }
     $paragraph_properties = $paragraph_properties === '' ? '' : '<w:pPr>' . $paragraph_properties . '</w:pPr>';
     $run_properties = $properties === '' ? '' : '<w:rPr>' . $properties . '</w:rPr>';
-    return '<w:p>' . $paragraph_properties . '<w:r>' . $run_properties . '<w:t xml:space="preserve">' . self::escape($text) . '</w:t></w:r></w:p>';
+    $lines = str_replace("\n", '</w:t><w:br/><w:t xml:space="preserve">', self::escape($text));
+    return '<w:p>' . $paragraph_properties . '<w:r>' . $run_properties . '<w:t xml:space="preserve">' . $lines . '</w:t></w:r></w:p>';
   }
 
   /**

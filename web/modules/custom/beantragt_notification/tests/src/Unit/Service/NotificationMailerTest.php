@@ -2214,6 +2214,19 @@ class NotificationMailerTest extends UnitTestCase {
     $without = $this->createMock(ApplicationInterface::class);
     $without->method('hasProfileConsent')->willReturn(FALSE);
     $this->assertSame('', NotificationMailer::consentConfirmationNotice($without, 'de'));
+
+    // The link to a foreign address of a signed-in person syncs no profile.
+    foreach ([['authenticated'], ['authenticated', 'service_account']] as $roles) {
+      $owner = $this->createMock(UserInterface::class);
+      $owner->method('getRoles')->willReturn($roles);
+      $owned = $this->createMock(ApplicationInterface::class);
+      $owned->method('getOwnerId')->willReturn(7);
+      $owned->method('getOwner')->willReturn($owner);
+      $owned->method('hasProfileConsent')->willReturn(TRUE);
+      $owned->method('getProfileConsentRecord')->willReturn([]);
+      $notice = NotificationMailer::consentConfirmationNotice($owned, 'de');
+      $this->assertSame(!in_array('service_account', $roles, TRUE), $notice === '');
+    }
   }
 
 }

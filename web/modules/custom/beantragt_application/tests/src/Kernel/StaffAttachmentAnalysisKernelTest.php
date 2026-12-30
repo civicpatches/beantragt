@@ -84,6 +84,7 @@ final class StaffAttachmentAnalysisKernelTest extends GroupKernelTestBase {
     $this->container->get('stream_wrapper_manager')->register();
     $this->container->set('beantragt_application.attachment_scanner', new AttachmentScanService());
     $this->installConfig(['user', 'beantragt_group', 'beantragt_application']);
+    $this->config('beantragt_group.settings')->set('frontend_base_url', 'https://portal.example')->save();
     foreach (['file', 'form_schema', 'workflow_status', 'application', 'application_attachment'] as $type) {
       $this->installEntitySchema($type);
     }
@@ -387,6 +388,8 @@ final class StaffAttachmentAnalysisKernelTest extends GroupKernelTestBase {
     $application = $application_storage->loadByProperties(['uuid' => $uuid]);
     $application = reset($application);
     $this->assertInstanceOf(ApplicationInterface::class, $application);
+    // Staff see the case once the applicant has opened the link.
+    $application->set('field_email_confirmed', TRUE)->save();
     $route = 'beantragt_application.admin_application_attachments';
     $access = $this->container->get('access_manager');
     $parameters = ['application' => $application->id()];

@@ -69,6 +69,7 @@ final class StaffRevisionSignInKernelTest extends StaffApiKernelTestBase {
     [$case] = $this->createWorkflowCase();
     $form = $case->get('field_schema')->entity;
     $form->set('field_publication_scope', 'internet')->save();
+    $this->config('beantragt_group.settings')->set('frontend_base_url', 'https://portal.example')->save();
     $citizen = $this->createUser();
     $this->signInWithSso($citizen, 'bundid_mock');
     $this->assertSame('sso', $this->browserSession->get('beantragt_sso.last_login')['method']);
@@ -98,7 +99,10 @@ final class StaffRevisionSignInKernelTest extends StaffApiKernelTestBase {
     }
 
     $this->assertSame(201, $response->getStatusCode(), (string) $response->getContent());
-    $uuid = json_decode((string) $response->getContent(), TRUE, flags: JSON_THROW_ON_ERROR)['data']['id'];
+    $payload = json_decode((string) $response->getContent(), TRUE, flags: JSON_THROW_ON_ERROR);
+    // The mock provider does not verify the mailbox it releases.
+    $this->assertSame(['required' => TRUE], $payload['confirmation']);
+    $uuid = $payload['data']['id'];
     $saved = $this->container->get('entity.repository')->loadEntityByUuid('application', $uuid);
     $this->assertInstanceOf(ApplicationInterface::class, $saved);
     $this->assertSame($citizen->id(), $saved->getOwnerId());

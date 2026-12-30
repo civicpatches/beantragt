@@ -176,6 +176,7 @@ final class CitizenErasureTest extends GroupKernelTestBase {
     $this->assertSame(3650, $kept['retention']['days']);
     $this->assertSame('jurisdiction', $kept['retention']['source']);
     $this->assertSame(date(\DateTimeInterface::ATOM, self::CREATED + 3650 * 86400), $kept['retention']['deleteAfter']);
+    $this->assertFalse($kept['retention']['held']);
 
     $this->assertInstanceOf(UserInterface::class, $this->reload('user', (int) $this->citizen->id()));
     $this->assertInstanceOf(ApplicationInterface::class, $this->reload('application', (int) $fixture['unconfirmed']->id()));

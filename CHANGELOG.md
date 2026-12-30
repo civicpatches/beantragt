@@ -2,6 +2,29 @@
 
 Changes of the open edition. Earlier releases were not published.
 
+## 0.22.1 (2026-12-30)
+
+### Bug Fixes
+
+* **docgen:** install current Alpine security updates in the image
+* **security:** run Mailpit 1.35.1 in the self-host package and the deploy examples
+
+### Documentation
+
+* **docgen:** name the package access the image build needs
+
+## 0.22.0 (2026-12-29)
+
+### Features
+
+* confirm a contact address other than the account's own by link
+* **docgen:** turn line feeds into line breaks in generated Word files
+* list status changes and corrections of a case without values
+
+### Bug Fixes
+
+* **security:** update email-validator to 4.0.7 and html5 to 2.13.1
+
 ## 0.21.1 (2026-12-28)
 
 Maintenance release without changes to this component.

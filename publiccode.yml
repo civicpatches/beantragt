@@ -2,8 +2,8 @@ publiccodeYmlVersion: 0.4.0
 name: beantragt.ai
 url: https://github.com/civicpatches/beantragt
 landingURL: https://beantragt.ai
-softwareVersion: 0.21.1
-releaseDate: 2026-12-28
+softwareVersion: 0.22.1
+releaseDate: 2026-12-30
 platforms:
   - web
   - linux

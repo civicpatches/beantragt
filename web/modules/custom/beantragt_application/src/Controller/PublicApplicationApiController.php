@@ -33,6 +33,7 @@ use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Flood\FloodInterface;
 use Drupal\Core\KeyValueStore\KeyValueStoreExpirableInterface;
 use Drupal\Core\Lock\LockBackendInterface;
+use Drupal\Core\Session\AccountInterface;
 use Drupal\group\Entity\GroupInterface;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\DependencyInjection\ContainerInterface;
@@ -285,8 +286,8 @@ final class PublicApplicationApiController extends ControllerBase {
       return $this->errorResponse('form.not_found', 'Form not found.', Response::HTTP_NOT_FOUND);
     }
 
-    $trusted_owner_id = $this->trustedSubmittedOwnerId($request, $attributes['ownerUuid'] ?? NULL);
-    $confirmation_required = $trusted_owner_id === NULL;
+    $trusted_owner = $this->trustedSubmittedOwner($request, $attributes['ownerUuid'] ?? NULL);
+    $trusted_owner_id = $trusted_owner === NULL ? NULL : (int) $trusted_owner->id();
     if (($context['auth']['mode'] ?? 'anonymous') === 'required' && $trusted_owner_id === NULL) {
       return $this->errorResponse('auth.required', 'This form requires authenticated submission.', Response::HTTP_UNAUTHORIZED);
     }
@@ -368,6 +369,7 @@ final class PublicApplicationApiController extends ControllerBase {
     if ($applicant_email !== NULL && preg_match(self::EMAIL_PATTERN, $applicant_email) !== 1) {
       return $this->errorResponse('identity.email_invalid', 'Applicant email is invalid.', Response::HTTP_BAD_REQUEST);
     }
+    $confirmation_required = $this->emailConfirmationTokens->requiresConfirmation($trusted_owner, $applicant_email);
     if ($confirmation_required && $applicant_email === NULL) {
       return $this->errorResponse('identity.email_required', 'Applicant email is required for public email confirmation.', Response::HTTP_BAD_REQUEST);
     }
@@ -1191,7 +1193,7 @@ final class PublicApplicationApiController extends ControllerBase {
   /**
    * Resolves a citizen owner passed by the trusted Nuxt proxy.
    */
-  private function trustedSubmittedOwnerId(Request $request, mixed $owner_uuid): ?int {
+  private function trustedSubmittedOwner(Request $request, mixed $owner_uuid): ?AccountInterface {
     $uuid = $this->normalizeUuid($owner_uuid);
     if ($uuid === NULL || !$this->isTrustedServiceRequest($request)) {
       return NULL;
@@ -1207,8 +1209,7 @@ final class PublicApplicationApiController extends ControllerBase {
       || BeantragtRoles::isServiceAccount($user)) {
       return NULL;
     }
-    $owner_id = (int) $user->id();
-    return $owner_id > 0 ? $owner_id : NULL;
+    return (int) $user->id() > 0 ? $user : NULL;
   }
 
   /**

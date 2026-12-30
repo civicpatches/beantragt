@@ -5,12 +5,14 @@ declare(strict_types=1);
 namespace Drupal\beantragt_application\Service;
 
 use Drupal\beantragt_application\Entity\ApplicationInterface;
+use Drupal\beantragt_passwordless\Service\VerifiedAccountMail;
 use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Core\Config\ConfigFactoryInterface;
 use Drupal\Core\Database\Connection;
 use Drupal\Core\Database\Transaction;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Extension\ModuleHandlerInterface;
+use Drupal\Core\Session\AccountInterface;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -38,10 +40,29 @@ class EmailConfirmationTokenService {
     protected readonly LoggerInterface $logger,
     protected readonly ?ApplicationDataProtectionService $dataProtection = NULL,
     protected readonly ?ModuleHandlerInterface $moduleHandler = NULL,
+    protected readonly ?VerifiedAccountMail $verifiedMail = NULL,
   ) {}
 
   /**
-   * Returns field values for a newly pending anonymous submission.
+   * Tells whether the submitted address must be confirmed by link first.
+   *
+   * A sign-in proves the account, not the address typed into the form. Only
+   * the verified mailbox of that account needs no link. Without an address no
+   * mail is sent, so there is nothing to confirm.
+   */
+  public function requiresConfirmation(?AccountInterface $owner, ?string $email): bool {
+    if ($owner === NULL) {
+      return TRUE;
+    }
+    if ($email === NULL) {
+      return FALSE;
+    }
+    $verified = $this->verifiedMail?->getVerifiedEmail($owner);
+    return $verified === NULL || $verified !== $this->normalizeEmail($email);
+  }
+
+  /**
+   * Returns field values for a submission that waits for confirmation.
    *
    * @return array{token: string, values: array<string, mixed>, expires: int}
    *   The plaintext token for mail only, application field values, and expiry.

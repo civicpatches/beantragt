@@ -14,10 +14,12 @@ use Drupal\beantragt_application\ProfileConsentScope;
 use Drupal\beantragt_application\ProfileConsentText;
 use Drupal\beantragt_application\Service\ApplicantProfileSwitch;
 use Drupal\beantragt_application\Service\AttachmentStorageQuota;
+use Drupal\beantragt_application\Service\EmailConfirmationTokenService;
 use Drupal\beantragt_application\Service\PublicApplicationAttachmentClaimService;
 use Drupal\beantragt_application\Service\PublicApplicationIdempotencyService;
 use Drupal\beantragt_application\Service\PublicApplicationSubmissionValidator;
 use Drupal\beantragt_compute_api\ComputedFieldEvaluatorInterface;
+use Drupal\beantragt_passwordless\Service\VerifiedAccountMail;
 use Drupal\beantragt_schema\Entity\FormSchemaInterface;
 use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Core\Config\ConfigFactoryInterface;
@@ -41,6 +43,7 @@ use Drupal\Tests\UnitTestCase;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\TestWith;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -410,9 +413,11 @@ final class PublicApplicationApiControllerTest extends UnitTestCase {
   }
 
   /**
-   * Trusted authenticated submissions bypass email confirmation.
+   * A signed-in person confirms every address but the account's own.
    */
-  public function testCreateApplicationAuthenticatedSubmissionBypassesConfirmation(): void {
+  #[TestWith(['ada@example.org', FALSE])]
+  #[TestWith(['grace@example.org', TRUE])]
+  public function testCreateApplicationConfirmsForeignAddressOfSignedInPerson(string $account_mail, bool $required): void {
     putenv('NUXT_DRUPAL_SERVICE_PASSWORD=proxy-secret');
     $jurisdiction = $this->mockGroup('jur', 3, NULL, 'musterstadt');
     $organisation = $this->mockGroup('org', 4, $jurisdiction, 'citizen-services');
@@ -433,18 +438,40 @@ final class PublicApplicationApiControllerTest extends UnitTestCase {
     $application->method('getReferenceNumber')->willReturn('MS-BB-2026-00004');
     $this->applicationStorage->expects($this->once())
       ->method('create')
-      ->with($this->callback(function (array $values): bool {
+      ->with($this->callback(function (array $values) use ($required): bool {
         $this->assertSame(99, $values['uid']);
-        $this->assertTrue($values['field_email_confirmed']);
-        $this->assertNull($values['field_email_confirmation_token_hash']);
-        $this->assertNull($values['field_email_confirmation_expires']);
+        $this->assertSame(!$required, $values['field_email_confirmed']);
+        $this->assertSame($required, $values['field_email_confirmation_token_hash'] !== NULL);
+        $this->assertSame($required, $values['field_email_confirmation_expires'] !== NULL);
         return TRUE;
       }))
       ->willReturn($application);
 
     $payload = $this->validApplicationPayload();
     $payload['data']['attributes']['ownerUuid'] = '7d362857-0cc2-48f5-a75e-04a270de1840';
-    $response = $this->controller->createApplication(
+    $verified_mail = $this->createMock(VerifiedAccountMail::class);
+    $verified_mail->method('getVerifiedEmail')->with($citizen_user)->willReturn($account_mail);
+    $config = $this->configFactory();
+    $controller = new PublicApplicationApiController(
+      $this->entityTypeManager,
+      $this->database,
+      $this->flood,
+      $this->createMock(LoggerInterface::class),
+      $this->time,
+      $this->lock,
+      $this->idempotencyStore,
+      $config,
+      attachment_claims: $this->attachmentClaimService($config),
+      email_confirmation_tokens: new EmailConfirmationTokenService(
+        $this->entityTypeManager,
+        $this->database,
+        $config,
+        $this->time,
+        $this->createMock(LoggerInterface::class),
+        verifiedMail: $verified_mail,
+      ),
+    );
+    $response = $controller->createApplication(
       $this->jsonRequest(
         $payload,
         '198.51.100.22',
@@ -457,7 +484,7 @@ final class PublicApplicationApiControllerTest extends UnitTestCase {
     $response_payload = json_decode((string) $response->getContent(), TRUE);
 
     $this->assertSame(Response::HTTP_CREATED, $response->getStatusCode(), (string) $response->getContent());
-    $this->assertSame(['required' => FALSE], $response_payload['confirmation']);
+    $this->assertSame(['required' => $required], $response_payload['confirmation']);
   }
 
   /**

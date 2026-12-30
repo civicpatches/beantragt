@@ -9,6 +9,7 @@ use Drupal\beantragt_application\ApplicationConsentProjection;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_application\EntityQuery\ScopedAggregateSelectQuery;
 use Drupal\beantragt_application\PublicSubmissionReceipt;
+use Drupal\beantragt_application\RevisionLog;
 use Drupal\beantragt_application\Service\ApplicationDataCorrectionHistory;
 use Drupal\beantragt_application\Service\ApplicationDataEditAccess;
 use Drupal\beantragt_application\Service\ApplicationDataProtectionService;
@@ -22,6 +23,7 @@ use Drupal\beantragt_application\Service\StaffApplicationVersion;
 use Drupal\beantragt_application\Service\TenantScopedEntityQuery;
 use Drupal\beantragt_application\Service\UnreadMessageCursor;
 use Drupal\beantragt_application\StaffApiResponse;
+use Drupal\beantragt_roles_api\BeantragtRoles;
 use Drupal\beantragt_schema\Entity\FormSchemaInterface;
 use Drupal\beantragt_workflow_status\Entity\WorkflowStatusInterface;
 use Drupal\Component\Uuid\Uuid;
@@ -838,7 +840,10 @@ final class StaffApplicationApiController extends ControllerBase {
   }
 
   /**
-   * Internal event counters and, on request, the scoped correction history.
+   * Internal event counters and, on request, one of the case histories.
+   *
+   * "includeHistory" lists status changes and corrections from metadata only.
+   * "includeDataCorrections" reveals the corrected values and is audited.
    */
   public function events(string $application_uuid, Request $request): JsonResponse {
     $binding = $this->staffAccess->bindApplication($request, $application_uuid);
@@ -850,6 +855,9 @@ final class StaffApplicationApiController extends ControllerBase {
       'resource' => 'staffApplicationEvents',
       'events' => $this->eventReadState->detail($application, $this->account),
     ];
+    if ($request->query->get('includeHistory') === '1') {
+      $meta['history'] = $this->buildHistory($application);
+    }
     if ($request->query->get('includeDataCorrections') === '1') {
       $before = $request->query->all()['dataCorrectionsBefore'] ?? NULL;
       if ($before !== NULL && (!is_string($before) || !ctype_digit($before) || (int) $before <= 0)) {
@@ -1683,25 +1691,9 @@ final class StaffApplicationApiController extends ControllerBase {
    *   Timeline entries.
    */
   private function buildTimeline(ApplicationInterface $application): array {
-    $storage = $this->manager->getStorage('application');
-    if (!$storage instanceof RevisionableStorageInterface) {
-      return [];
-    }
-
-    $revision_ids = $storage->getQuery()
-      ->accessCheck(FALSE)
-      ->allRevisions()
-      ->condition('id', $application->id())
-      ->sort('revision_id', 'ASC')
-      ->execute();
-
     $timeline = [];
     $previous_status = NULL;
-    foreach (array_keys($revision_ids) as $revision_id) {
-      $revision = $storage->loadRevision($revision_id);
-      if (!$revision instanceof EntityInterface || !$revision->access('view', $this->currentUser())) {
-        continue;
-      }
+    foreach ($this->visibleRevisions($application) as $revision) {
       $presentation = $this->projectWorkflowStatus($this->workflowStatusEntity($revision));
       $status_id = $presentation['id'] ?? 'unknown';
       if ($status_id === $previous_status) {
@@ -1713,10 +1705,118 @@ final class StaffApplicationApiController extends ControllerBase {
       ] + ($presentation ?? []);
       $previous_status = $status_id;
     }
+    if ($timeline === []) {
+      return [];
+    }
 
     $langcode = NULL;
     $this->moduleHandler()->alter('beantragt_application_timeline', $timeline, $application, $langcode);
     return $timeline;
+  }
+
+  /**
+   * Lists status changes and data corrections, newest first.
+   *
+   * Reads revision metadata only: nothing is decrypted, and reasons, field
+   * names and values stay in the audited correction history.
+   *
+   * @return list<array<string, mixed>>
+   *   Entries with "kind" (status_changed or data_edited), "timestamp" and
+   *   "author"; status changes add "status", "label", "color" and "icon".
+   */
+  private function buildHistory(ApplicationInterface $application): array {
+    $history = [];
+    $previous_status = NULL;
+    foreach ($this->visibleRevisions($application) as $revision) {
+      $log = RevisionLog::decode((string) $revision->getRevisionLogMessage()) ?? [];
+      $entry = [
+        'timestamp' => $this->revisionTimestamp($revision),
+        'author' => $this->historyAuthor($revision, $log),
+      ];
+      if (in_array('data_edited', $log['events'] ?? [], TRUE)) {
+        $history[] = ['kind' => 'data_edited'] + $entry;
+      }
+      $status = $this->projectWorkflowStatus($this->workflowStatusEntity($revision));
+      // Not the ID: a hand-over swaps the status for its namesake in the
+      // catalogue of the receiving organisation.
+      $status_name = $status['machineName'] ?? 'unknown';
+      if ($status_name === $previous_status) {
+        continue;
+      }
+      // The first visible revision is the receipt, not a change by a person.
+      if ($previous_status === NULL) {
+        $entry['author'] = NULL;
+      }
+      $history[] = [
+        'kind' => 'status_changed',
+        'status' => $status_name,
+        'label' => $status['label'] ?? '',
+        'color' => $status['color'] ?? '',
+        'icon' => $status['icon'] ?? '',
+      ] + $entry;
+      $previous_status = $status_name;
+    }
+
+    return array_reverse($history);
+  }
+
+  /**
+   * Names the author of a revision without exposing applicants.
+   *
+   * @param \Drupal\beantragt_application\Entity\ApplicationInterface $revision
+   *   The revision.
+   * @param array<string, mixed> $log
+   *   The decoded revision log.
+   *
+   * @return array{role: string, name?: string}|null
+   *   Staff by name, applicants and automatic steps by role only. NULL when
+   *   the author is unknown or the reader may not see assignments.
+   */
+  private function historyAuthor(ApplicationInterface $revision, array $log): ?array {
+    $reference = $revision->get('revision_user');
+    if ($reference->isEmpty() || !$reference->access('view', $this->account)) {
+      return NULL;
+    }
+    $author = $revision->getRevisionUser();
+    if ((int) $revision->getRevisionUserId() === 0
+      || ($author !== NULL && BeantragtRoles::isServiceAccount($author))) {
+      return ['role' => 'system'];
+    }
+    if ($author === NULL) {
+      return NULL;
+    }
+    // A recorded sign-in method proves that a former employee acted as staff.
+    if (StaffApplicationAccess::supportsAccount($author)
+      || RevisionLog::signInSummary($log)['signInMethod'] !== 'unknown') {
+      return $author->access('view label', $this->account)
+        ? ['role' => 'staff', 'name' => $author->getDisplayName()]
+        : NULL;
+    }
+    return (int) $author->id() === (int) $revision->getOwnerId() ? ['role' => 'applicant'] : NULL;
+  }
+
+  /**
+   * Loads the revisions the account may view, oldest first.
+   *
+   * @return iterable<\Drupal\beantragt_application\Entity\ApplicationInterface>
+   *   Visible revisions.
+   */
+  private function visibleRevisions(ApplicationInterface $application): iterable {
+    $storage = $this->manager->getStorage('application');
+    if ($storage instanceof RevisionableStorageInterface) {
+      $revision_ids = $storage->getQuery()
+        ->accessCheck(FALSE)
+        ->allRevisions()
+        ->condition('id', $application->id())
+        ->sort('revision_id', 'ASC')
+        ->execute();
+      foreach (array_keys($revision_ids) as $revision_id) {
+        $revision = $storage->loadRevision($revision_id);
+        if ($revision instanceof ApplicationInterface && $revision->access('view', $this->currentUser())) {
+          yield $revision;
+        }
+      }
+    }
   }
 
   /**

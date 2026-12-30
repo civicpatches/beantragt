@@ -34,6 +34,7 @@
         "drupal/key": "^1.22",
         "drupal/real_aes": "^2.6",
         "drush/drush": "^13",
+        "masterminds/html5": "2.13.1 as 2.12.1",
         "onelogin/php-saml": "^4.3",
         "opis/json-schema": "^2.6",
         "web-token/jwt-library": "^4"

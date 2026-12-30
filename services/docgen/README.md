@@ -79,3 +79,9 @@ empty and npm fetches the four locked packages. Without registry access the
 cache mount can be seeded once from a local npm cache that holds the locked
 tarballs (a throwaway Dockerfile that copies a `_cacache` directory from a
 `--build-context` into the same cache mount id).
+
+The runtime stage also runs `apk upgrade --no-cache` and needs access to the
+Alpine package repositories. To build without network access, remove that line
+or point `/etc/apk/repositories` to a local mirror. Without the upgrade the
+image keeps the packages of the pinned base image, including open security
+fixes.

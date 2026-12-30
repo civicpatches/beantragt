@@ -733,6 +733,10 @@ final class RetentionCleanupService {
         ->condition('field_organisation', $policy['excludedOrganisationIds'], 'NOT IN'));
     }
 
+    // Lets other modules keep applications they still need. It has to happen in
+    // the query, or kept applications would use up the limit of the run.
+    $query->addTag('beantragt_application_retention');
+
     return $this->positiveIds($query->execute());
   }
 

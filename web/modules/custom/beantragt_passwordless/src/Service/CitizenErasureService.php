@@ -305,6 +305,9 @@ final class CitizenErasureService {
       $organisation = $this->referencedGroup($application, 'field_organisation');
       $jurisdiction = $this->referencedGroup($application, 'field_jurisdiction');
       $retention = $this->retention->retentionForApplication($application);
+      $delete_after = $retention['deleteAfter'];
+      $arguments = [$application, $delete_after];
+      $held = $delete_after === NULL ? [] : $this->moduleHandler->invokeAll('beantragt_application_held', $arguments);
       $entries[] = [
         'id' => (string) $application->uuid(),
         'referenceNumber' => $application->getReferenceNumber() ?: strtoupper(substr((string) $application->uuid(), 0, 8)),
@@ -319,7 +322,8 @@ final class CitizenErasureService {
         'retention' => [
           'days' => $retention['days'],
           'source' => $retention['source'],
-          'deleteAfter' => $retention['deleteAfter'] !== NULL ? $this->formatTimestamp($retention['deleteAfter']) : NULL,
+          'deleteAfter' => $delete_after !== NULL ? $this->formatTimestamp($delete_after) : NULL,
+          'held' => in_array(TRUE, $held, TRUE),
         ],
       ];
     }

@@ -7,6 +7,7 @@ namespace Drupal\beantragt_notification\Service;
 use Drupal\beantragt_schema\Service\FrontendLinks;
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_application\Service\ApplicationDataProtectionService;
+use Drupal\beantragt_roles_api\BeantragtRoles;
 use Drupal\beantragt_workflow_status\Entity\WorkflowStatusInterface;
 use Drupal\Core\Config\ConfigFactoryInterface;
 use Drupal\Core\Entity\EntityInterface;
@@ -839,10 +840,14 @@ class NotificationMailer {
    * application into effective ones. The person who proves the mailbox must
    * learn that, because the mail otherwise only speaks of processing the
    * submission. Appended by code, not by a template token, so customised
-   * and stored templates carry it as well. Empty without consent.
+   * and stored templates carry it as well. Empty without consent, and for a
+   * signed-in owner: an address other than the account's own never syncs a
+   * profile, so the click makes no consent effective.
    */
   public static function consentConfirmationNotice(ApplicationInterface $application, string $langcode): string {
-    if (!$application->hasProfileConsent()) {
+    $owner_is_citizen = (int) $application->getOwnerId() > 0
+      && !BeantragtRoles::isServiceAccount($application->getOwner());
+    if ($owner_is_citizen || !$application->hasProfileConsent()) {
       return '';
     }
     $record = $application->getProfileConsentRecord();

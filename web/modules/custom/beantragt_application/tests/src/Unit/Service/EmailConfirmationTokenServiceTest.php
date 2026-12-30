@@ -6,6 +6,7 @@ namespace Drupal\Tests\beantragt_application\Unit\Service;
 
 use Drupal\beantragt_application\Entity\ApplicationInterface;
 use Drupal\beantragt_application\Service\EmailConfirmationTokenService;
+use Drupal\beantragt_passwordless\Service\VerifiedAccountMail;
 use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Core\Config\ConfigFactoryInterface;
 use Drupal\Core\Config\ImmutableConfig;
@@ -18,9 +19,11 @@ use Drupal\Core\Database\Transaction;
 use Drupal\Core\Entity\EntityStorageInterface;
 use Drupal\Core\Entity\EntityTypeManagerInterface;
 use Drupal\Core\Extension\ModuleHandlerInterface;
+use Drupal\Core\Session\AccountInterface;
 use Drupal\Tests\UnitTestCase;
 use PHPUnit\Framework\Assert;
 use PHPUnit\Framework\Attributes\CoversClass;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use Psr\Log\LoggerInterface;
 
@@ -43,6 +46,41 @@ final class EmailConfirmationTokenServiceTest extends UnitTestCase {
     $this->assertSame(hash('sha256', $pending['token']), $pending['values']['field_email_confirmation_token_hash']);
     $this->assertSame(1781431200 + (72 * 3600), $pending['values']['field_email_confirmation_expires']);
     $this->assertStringNotContainsString($pending['token'], json_encode($pending['values'], JSON_THROW_ON_ERROR));
+  }
+
+  /**
+   * Only the verified mailbox of the account needs no confirmation link.
+   */
+  #[DataProvider('confirmationAddresses')]
+  public function testOnlyTheVerifiedMailboxSkipsConfirmation(bool $signed_in, ?string $verified, ?string $submitted, bool $required): void {
+    $mail = $this->createMock(VerifiedAccountMail::class);
+    $mail->method('getVerifiedEmail')->willReturn($verified);
+    $service = new EmailConfirmationTokenService(...[...$this->dependencies(), $mail]);
+    $owner = $signed_in ? $this->createMock(AccountInterface::class) : NULL;
+
+    $this->assertSame($required, $service->requiresConfirmation($owner, $submitted));
+  }
+
+  /**
+   * Accounts, submitted addresses and whether a link is needed.
+   */
+  public static function confirmationAddresses(): array {
+    return [
+      'no sign-in' => [FALSE, NULL, 'ada@example.org', TRUE],
+      'own address' => [TRUE, 'ada@example.org', 'ada@example.org', FALSE],
+      'own address in another spelling' => [TRUE, 'ada@example.org', ' Ada@Example.ORG ', FALSE],
+      'different address' => [TRUE, 'ada@example.org', 'grace@example.org', TRUE],
+      'account without a verified mailbox' => [TRUE, NULL, 'ada@example.org', TRUE],
+      'invalid address' => [TRUE, 'ada@example.org', 'ada', TRUE],
+      'no address, no mail' => [TRUE, NULL, NULL, FALSE],
+    ];
+  }
+
+  /**
+   * Without the proof store nobody can skip the link.
+   */
+  public function testMissingProofStoreRequiresConfirmation(): void {
+    $this->assertTrue($this->service()->requiresConfirmation($this->createMock(AccountInterface::class), 'ada@example.org'));
   }
 
   /**

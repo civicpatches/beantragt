@@ -58,6 +58,8 @@ final class PublicFormConditionContractKernelTest extends GroupKernelTestBase {
     }
     parent::setUp();
     $this->installConfig(['user', 'beantragt_group', 'beantragt_application']);
+    // The submitted address is not proven here, so every case gets a link.
+    $this->config('beantragt_group.settings')->set('frontend_base_url', 'https://portal.example')->save();
     foreach (['file', 'form_schema', 'workflow_status', 'application', 'application_attachment'] as $type) {
       $this->installEntitySchema($type);
     }

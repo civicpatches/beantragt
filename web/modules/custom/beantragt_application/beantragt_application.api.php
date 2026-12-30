@@ -38,6 +38,26 @@ function hook_beantragt_application_timeline_alter(array &$timeline, Application
 }
 
 /**
+ * Tells whether an application is kept beyond its retention period.
+ *
+ * A module that keeps applications also has to alter the query with the tag
+ * "beantragt_application_retention", which selects what the retention run
+ * deletes. This hook only lets applicants know that the date alone does not
+ * decide.
+ *
+ * @param \Drupal\beantragt_application\Entity\ApplicationInterface $application
+ *   The application.
+ * @param int $delete_after
+ *   End of the retention period as a timestamp.
+ *
+ * @return bool
+ *   TRUE when the office has to file the case before it is deleted.
+ */
+function hook_beantragt_application_held(ApplicationInterface $application, int $delete_after): bool {
+  return $application->getReferenceNumber() !== NULL && $delete_after > \Drupal::time()->getRequestTime();
+}
+
+/**
  * Sends the confirmation request for an application.
  *
  * The recipient argument can carry a plain email address

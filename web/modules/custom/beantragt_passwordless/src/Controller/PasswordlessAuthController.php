@@ -12,7 +12,9 @@ use Drupal\Core\Flood\FloodInterface;
 use Drupal\Core\Session\AccountInterface;
 use Drupal\Core\Session\SessionConfigurationInterface;
 use Drupal\beantragt_passwordless\Service\OtpService;
+use Drupal\beantragt_passwordless\Service\VerifiedAccountMail;
 use Drupal\beantragt_roles_api\BeantragtRoles;
+use Drupal\user\UserInterface;
 use Symfony\Component\DependencyInjection\ContainerInterface;
 use Symfony\Component\HttpFoundation\Cookie;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -96,6 +98,8 @@ class PasswordlessAuthController extends ControllerBase {
    *   The session configuration.
    * @param \Drupal\Core\Access\CsrfTokenGenerator $csrf_token
    *   The CSRF token generator.
+   * @param \Drupal\beantragt_passwordless\Service\VerifiedAccountMail|null $verifiedMail
+   *   Knows whether the account mailbox is proven.
    */
   public function __construct(
     OtpService $otp_service,
@@ -104,6 +108,7 @@ class PasswordlessAuthController extends ControllerBase {
     ConfigFactoryInterface $config_factory,
     SessionConfigurationInterface $session_configuration,
     CsrfTokenGenerator $csrf_token,
+    protected readonly ?VerifiedAccountMail $verifiedMail = NULL,
   ) {
     $this->otpService = $otp_service;
     $this->currentUser = $current_user;
@@ -124,6 +129,7 @@ class PasswordlessAuthController extends ControllerBase {
       $container->get('config.factory'),
       $container->get('session_configuration'),
       $container->get('csrf_token'),
+      $container->get('beantragt_passwordless.verified_mail'),
     );
   }
 
@@ -290,6 +296,7 @@ class PasswordlessAuthController extends ControllerBase {
         $this->markPasswordlessLogin($request, $user_payload);
         $user_payload['auth_provider'] = 'passwordless';
         $user_payload['assurance_level'] = NULL;
+        $user_payload['email_verified'] = $this->emailVerified((int) ($user_payload['uid'] ?? 0));
 
         $this->flood->clear('passwordless.verify.lockout', $identifier);
         $this->flood->clear('passwordless.verify.backoff', $identifier);
@@ -418,6 +425,7 @@ class PasswordlessAuthController extends ControllerBase {
           'roles' => $account->getRoles(),
           'auth_provider' => $auth_context['provider'],
           'assurance_level' => $auth_context['assurance_level'],
+          'email_verified' => $this->emailVerified((int) $account->id()),
         ],
       ]);
     }
@@ -691,6 +699,19 @@ class PasswordlessAuthController extends ControllerBase {
       'authProvider' => (string) ($legacy_user['auth_provider'] ?? $auth_context['provider']),
       'assuranceLevel' => $this->nullableString($legacy_user['assurance_level'] ?? $auth_context['assurance_level']),
     ];
+  }
+
+  /**
+   * Tells whether the account's own mailbox is proven.
+   *
+   * The form announces a confirmation link for every other address.
+   */
+  private function emailVerified(int $uid): bool {
+    if ($uid <= 0 || $this->verifiedMail === NULL) {
+      return FALSE;
+    }
+    $user = $this->entityTypeManager()->getStorage('user')->load($uid);
+    return $user instanceof UserInterface && $this->verifiedMail->getVerifiedEmail($user) !== NULL;
   }
 
   /**

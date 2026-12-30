@@ -170,6 +170,7 @@ services:
       - '@logger.channel.beantragt_application'
       - '@beantragt_application.data_protection'
       - '@module_handler'
+      - '@?beantragt_passwordless.verified_mail'
   beantragt_application.tenant_scoped_entity_query:
     class: Drupal\beantragt_application\Service\TenantScopedEntityQuery
     arguments:
